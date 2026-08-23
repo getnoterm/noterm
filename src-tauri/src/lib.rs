@@ -1,0 +1,765 @@
+//! Tauri 壳层：把 noterm-engine 暴露为前端 command，并把引擎事件转发为全局事件。
+//!
+//! 状态权威源原则：GUI 进程内的 Engine 实例是唯一事实来源（Phase 2 的
+//! `noterm-mcp` 将作为瘦客户端经本地 HTTP 与本实例对话）。
+
+use noterm_engine::{
+    DetectedCommand, Engine, LiveDetail, LogLine, ProjectConfig, ServiceSnapshot, ServiceState,
+};
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager};
+
+mod menu;
+mod tray;
+
+/// 托盘菜单文案语言（跟随前端设置页；持久化到应用数据目录 locale 文件）
+pub const DEFAULT_LOCALE: &str = "zh";
+
+/// 托管的应用状态。命令入口先克隆 Arc 再释放锁，避免守卫跨越 await。
+pub struct AppState {
+    pub engine: Arc<Engine>,
+    /// 令牌落盘路径（0600），设置页展示接入信息用
+    pub token_path: std::path::PathBuf,
+    /// 本地 API 端口（NOTERM_API_PORT 可覆盖默认值）
+    pub api_port: u16,
+    /// UI 语言（zh / en），托盘菜单文案跟随
+    pub locale: String,
+}
+
+fn engine_of(state: &tauri::State<'_, Mutex<AppState>>) -> Arc<Engine> {
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .engine
+        .clone()
+}
+
+type CmdResult<T> = Result<T, String>;
+
+#[tauri::command]
+fn engine_info() -> String {
+    noterm_engine::engine_info()
+}
+
+/// "打开已有项目"流程：从目录的清单/入口文件推断启动命令（识别不到返回 None，交给用户手填）
+#[tauri::command]
+fn detect_project_command(path: String) -> Option<DetectedCommand> {
+    noterm_engine::manifest::detect_command(std::path::Path::new(&path))
+}
+
+/// 容器目录：只扫一层列举可运行的子项目候选，交由用户选择导入
+#[tauri::command]
+fn detect_subprojects(path: String) -> Vec<DetectedCommand> {
+    noterm_engine::manifest::detect_subprojects(std::path::Path::new(&path))
+}
+
+/// 系统强调色（System Settings → Appearance）：读取全局偏好换算十六进制色值。
+/// AppleAccentColor：0 红 / 1 橙 / 2 黄 / 3 绿 / 4 蓝 / 5 紫 / 6 粉；
+/// -1 或未设置（多彩色）→ 再看 AppleAquaColorVariant（6 = 石墨）；其余回退默认蓝。
+/// 第一版只在启动时由前端调用一次，不做实时监听。
+#[tauri::command]
+fn read_accent_color() -> Option<String> {
+    fn read_int(key: &str) -> Option<i32> {
+        let out = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", key])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
+    let hex = match read_int("AppleAccentColor") {
+        Some(0) => "#FF3B30",
+        Some(1) => "#FF9500",
+        Some(2) => "#FFCC00",
+        Some(3) => "#34C759",
+        Some(4) => "#007AFF",
+        Some(5) => "#BF5AF2",
+        Some(6) => "#FF2D55",
+        _ => {
+            if read_int("AppleAquaColorVariant") == Some(6) {
+                "#8E8E93" // 石墨
+            } else {
+                return None; // 多彩色 / 未设置：保留应用默认蓝
+            }
+        }
+    };
+    Some(hex.to_string())
+}
+
+#[tauri::command]
+fn list_projects(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<Vec<ServiceSnapshot>> {
+    Ok(engine_of(&state).list())
+}
+
+#[tauri::command]
+async fn add_project(
+    state: tauri::State<'_, Mutex<AppState>>,
+    config: ProjectConfig,
+) -> CmdResult<String> {
+    engine_of(&state)
+        .add_project(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_project(
+    state: tauri::State<'_, Mutex<AppState>>,
+    config: ProjectConfig,
+) -> CmdResult<()> {
+    engine_of(&state)
+        .update_project(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_project(state: tauri::State<'_, Mutex<AppState>>, id: String) -> CmdResult<()> {
+    engine_of(&state)
+        .remove_project(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_service(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+) -> CmdResult<ServiceState> {
+    engine_of(&state)
+        .start(&id, noterm_engine::Actor::Gui)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_service(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+) -> CmdResult<ServiceState> {
+    engine_of(&state)
+        .stop(&id, noterm_engine::Actor::Gui)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restart_service(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+) -> CmdResult<ServiceState> {
+    engine_of(&state)
+        .restart(&id, noterm_engine::Actor::Gui)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 详情页右栏实时体检回填：资源采样环 / 进程树 / 探活环 / 动态事件。
+/// 历史归引擎持有，前端按 3s 轮询同一命令，切页签不丢曲线
+#[tauri::command]
+fn live_detail(state: tauri::State<'_, Mutex<AppState>>, id: String) -> CmdResult<LiveDetail> {
+    engine_of(&state).live_detail(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_project_logs(
+    state: tauri::State<'_, Mutex<AppState>>,
+    project_id: String,
+) -> CmdResult<()> {
+    engine_of(&state)
+        .clear_logs(&project_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn tail_logs(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+    n: u32,
+) -> CmdResult<Vec<LogLine>> {
+    engine_of(&state)
+        .tail_logs(&id, n as usize)
+        .map_err(|e| e.to_string())
+}
+
+/// 拖拽落点校验：路径是否为目录
+#[tauri::command]
+fn path_is_dir(path: String) -> bool {
+    std::path::Path::new(&path).is_dir()
+}
+
+/// 设置页展示的 MCP 接入信息：端口、令牌、随应用分发的 noterm-mcp 二进制路径
+#[derive(serde::Serialize)]
+struct McpInfo {
+    port: u16,
+    token: String,
+    bin_path: String,
+}
+
+#[tauri::command]
+fn mcp_info(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<McpInfo> {
+    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+    let bin_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("noterm-mcp")))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "noterm-mcp".into());
+    let token = noterm_server::load_or_create_token(&s.token_path).map_err(|e| e.to_string())?;
+    Ok(McpInfo {
+        port: s.api_port,
+        token,
+        bin_path,
+    })
+}
+
+/// 前端语言切换同步：持久化到应用数据目录（跨重启生效），并立即重建托盘菜单文案
+#[tauri::command]
+fn set_locale(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<AppState>>,
+    locale: String,
+) -> CmdResult<()> {
+    // 目前仅中英两语；未知值归一到中文
+    let locale = if locale == "en" { "en" } else { "zh" }.to_string();
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::write(data_dir.join("locale"), &locale).map_err(|e| e.to_string())?;
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .locale
+        .clone_from(&locale);
+    // 文案跟随语言的有两处：托盘菜单 + 系统菜单栏（App/View 组自定义项）。
+    // 只重建托盘会让菜单栏滞留在旧语言直到重启
+    tray::rebuild(&app).map_err(|e| e.to_string())?;
+    menu::build_and_set(&app, &locale).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 旧 id（run.noterm.app）遗留目录的一次性迁移，见 setup 处注释。
+/// 存档（projects.json / locale / agent-token）搬进新 id 的数据目录后删除旧目录；
+/// WebKit / Caches 下的旧 id 目录是系统按 id 生成的缓存态，直接删除。
+fn migrate_legacy_identifier_dirs(app: &tauri::App) {
+    let Ok(new_dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let Ok(home) = app.path().home_dir() else {
+        return;
+    };
+    let legacy_data = home.join("Library/Application Support/run.noterm.app");
+    if legacy_data.is_dir() {
+        let _ = std::fs::create_dir_all(&new_dir);
+        let mut all_moved = true;
+        if let Ok(entries) = std::fs::read_dir(&legacy_data) {
+            for entry in entries.flatten() {
+                let to = new_dir.join(entry.file_name());
+                // 目标已存在（新数据更新）时跳过：绝不覆盖新目录里的内容
+                if to.exists() || std::fs::rename(entry.path(), &to).is_err() {
+                    all_moved = false;
+                }
+            }
+        }
+        if all_moved {
+            let _ = std::fs::remove_dir_all(&legacy_data);
+        } else {
+            eprintln!(
+                "旧数据目录迁移不完整，已保留供人工处理：{}",
+                legacy_data.display()
+            );
+        }
+    }
+    for stale in [
+        home.join("Library/WebKit/run.noterm.app"),
+        home.join("Library/Caches/run.noterm.app"),
+    ] {
+        if stale.is_dir() {
+            let _ = std::fs::remove_dir_all(&stale);
+        }
+    }
+}
+
+/// 红绿灯位置自愈（macOS）：强制 tao 内容视图重绘。
+/// tao 在自身视图 drawRect 里重应用 trafficLightPosition（见 tao view.rs draw_rect），
+/// 但 macOS 重排标题栏（hide/show、激活切换等）后不会再触发它的 drawRect，
+/// 按钮就停留在被重排后的默认贴顶位。setNeedsDisplay 让 tao 立即重跑一次布局。
+#[cfg(target_os = "macos")]
+fn force_content_redraw(ns_view: *mut std::ffi::c_void) {
+    if ns_view.is_null() {
+        return;
+    }
+    unsafe {
+        let view = ns_view as *mut objc2::runtime::AnyObject;
+        let _: () = objc2::msg_send![view, setNeedsDisplay: true];
+    }
+}
+
+/// 系统辅助功能「降低透明度」是否开启（macOS 10.10+）。
+/// 开启时摘除 vibrancy、前端把半透明背景降级为实色——用户显式要求降低
+/// 合成开销与视觉透明。CSS 媒体查询（prefers-reduced-transparency）要
+/// Safari 17 的 WKWebView 才有，macOS 13 基线不可依赖，故直读 NSWorkspace。
+#[cfg(target_os = "macos")]
+fn read_reduce_transparency() -> bool {
+    unsafe {
+        let workspace: *mut objc2::runtime::AnyObject =
+            objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+        if workspace.is_null() {
+            return false;
+        }
+        let reduced: bool = objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
+        reduced
+    }
+}
+
+/// 按设置应用/摘除窗口毛玻璃（前端背景实色化由 CSS 类负责）
+#[cfg(target_os = "macos")]
+fn apply_window_vibrancy(window: &tauri::WebviewWindow, enabled: bool) {
+    use window_vibrancy::{NSVisualEffectMaterial, apply_vibrancy, clear_vibrancy};
+    if enabled {
+        if let Err(e) = apply_vibrancy(window, NSVisualEffectMaterial::Sidebar, None, None) {
+            eprintln!("vibrancy 应用失败（降级为实色）：{e}");
+        }
+    } else {
+        let _ = clear_vibrancy(window);
+    }
+}
+
+/// 前端启动时的初始值查询（变化事件只在翻转时发，前端错过首发也不能卡旧态）
+#[tauri::command]
+fn reduce_transparency() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        read_reduce_transparency()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        // 单实例保护必须最先注册：第二个实例激活已有窗口后直接退出，
+        // 不进入 setup——否则会 Engine::load 抢接管/交错写同一存档
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        // macOS 规范：点红色关闭键只隐藏窗口（应用常驻 Dock，服务监督不中断），
+        // 点击 Dock 图标经 RunEvent::Reopen 恢复窗口；Cmd+Q 仍完整退出
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+            // 红绿灯自愈：macOS 会在 hide/show、失焦等时机重排标题栏，把按钮打回
+            // 默认贴顶位；tao 只在自家内容视图重绘时应用 trafficLightPosition，
+            // 不会跟着重排——这里借事件时机强制重绘，让 inset 重新生效
+            tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) => {
+                #[cfg(target_os = "macos")]
+                force_content_redraw(window.ns_view().unwrap_or(std::ptr::null_mut()));
+            }
+            _ => {}
+        })
+        .setup(|app| {
+            // 旧 identifier（run.noterm.app）以 .app 结尾：Tauri 按它命名的数据目录
+            // （Application Support / WebKit / Caches 下的同名目录）在 LaunchServices
+            // 眼里长得像 App 壳，会被注册成幽灵 bundle 与真身争抢通知投递身份——
+            // 打包版系统通知静默失效的根因。换 id 后必须搬走存档并删除旧目录，
+            // 让 LS 无从认领（详见 AGENTS.md 已知坑）。必须先于其余初始化执行。
+            migrate_legacy_identifier_dirs(app);
+
+            // 通知投递身份：mac-notification-sys 内部默认查询必然失败，回退
+            // com.apple.Terminal（dev 下通知挂终端图标）。显式声明本应用身份后，
+            // LaunchServices 须能解析该 id——dev 环境靠图标壳 App
+            // （~/Applications/NoTerm-dev-icon.app，见 AGENTS.md 已知坑），
+            // 打包安装正式版后即真身。须在首条通知前调用，且全程仅此一次。
+            if let Err(e) = mac_notification_sys::set_application(&app.config().identifier) {
+                eprintln!("通知身份未设置，通知将显示终端图标（修复方式见 AGENTS.md 已知坑）：{e}");
+            }
+
+            // 引擎状态持久化到应用数据目录：~/Library/Application Support/run.noterm.desktop/
+            let data_dir = app.path().app_data_dir()?;
+            let store_path = data_dir.join("projects.json");
+            // 日志持久化：logs/<project_id>.log（1MB 上限截半压实），启动时回填内存环
+            let engine = Arc::new(Engine::load_with_logs(store_path, data_dir.join("logs")));
+
+            // UI 语言：从应用数据目录恢复（set_locale 持久化），缺省中文
+            let locale = std::fs::read_to_string(data_dir.join("locale"))
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default();
+            let locale = if locale == "en" { "en" } else { "zh" }.to_string();
+
+            // 退出清理与托盘事件循环仍需引用引擎：manage 前先克隆 Arc
+            let engine_state = Arc::clone(&engine);
+
+            // 接管看门狗：核对幸存进程组，被接管进程消亡时把状态落回 stopped
+            tauri::async_runtime::spawn(Arc::clone(&engine).run_adopt_watch());
+            // 实时体检观察任务：资源采样 / 访问探活 / 引擎自主行为归档
+            tauri::async_runtime::spawn(Arc::clone(&engine).run_metrics_watch());
+
+            // 应用菜单栏（macOS）：App/Edit/View/Window 四组；自定义项回传前端分发
+            if let Err(e) = menu::build_and_set(app.handle(), &locale) {
+                eprintln!("菜单栏构建失败：{e}");
+            }
+            {
+                let handle = app.handle().clone();
+                app.on_menu_event(move |_app, event| menu::on_menu_event(&handle, &event));
+            }
+
+            // 毛玻璃材质（macOS）：sidebar 材质 + 窗口透明（CSS 侧配合半透明底色）。
+            // 失败静默降级为实色窗口。系统辅助功能「降低透明度」开启时不挂材质，
+            // 并持续观察该设置：翻转即摘除/恢复 vibrancy 并广播前端（CSS 类
+            // 同步把半透明背景降级为实色）。轮询而非通知中心：一个 bool 的
+            // 直读成本可忽略，免去 block2/通知中心的原生桥接
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                let reduced = read_reduce_transparency();
+                apply_window_vibrancy(&window, !reduced);
+                let window = window.clone();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last = reduced;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        let now = read_reduce_transparency();
+                        if now != last {
+                            last = now;
+                            apply_window_vibrancy(&window, !now);
+                            let _ = handle.emit("reduce-transparency", now);
+                        }
+                    }
+                });
+            }
+
+            // 本地 HTTP API（Phase 2）：GUI 进程内 Engine 是唯一状态权威源，
+            // Agent / curl / noterm-mcp 经 127.0.0.1 API 驱动同一实例。
+            // 令牌落盘应用数据目录（0600），跨重启稳定；端口绑定失败只降级日志提示，
+            // GUI 功能不受影响。NOTERM_API_PORT 可覆盖默认端口。
+            // 令牌读写失败同样降级（禁用 API、GUI 照常）而非阻断启动——
+            // 一个权限异常的 token 文件不该把整个应用砖掉
+            let token_path = app.path().app_data_dir()?.join("agent-token");
+            let api_port = std::env::var("NOTERM_API_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(noterm_server::DEFAULT_PORT);
+            match noterm_server::load_or_create_token(&token_path) {
+                Ok(token) => {
+                    let router = noterm_server::build_router(Arc::clone(&engine), token);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = noterm_server::serve(router, api_port).await {
+                            eprintln!("本地 API（127.0.0.1:{api_port}）启动失败：{e}");
+                        }
+                    });
+                }
+                Err(e) => {
+                    eprintln!("本地 API 已禁用（令牌读写失败：{e}）；GUI 功能不受影响")
+                }
+            }
+
+            // 事件/日志广播 → 前端全局事件
+            let event_rx = engine.subscribe_events();
+            let config_rx = engine.subscribe_config_events();
+            let log_rx = engine.subscribe_logs();
+            let event_handle = app.handle().clone();
+            let config_handle = app.handle().clone();
+            let log_handle = app.handle().clone();
+
+            tauri::async_runtime::spawn(async move {
+                let mut rx = event_rx;
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let _ = event_handle.emit("service-event", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("事件广播积压，丢弃 {n} 条；前端将通过 list_projects 自愈")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            // 访问入口自动识别等配置变更 → 前端刷新对应项目
+            tauri::async_runtime::spawn(async move {
+                let mut rx = config_rx;
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let _ = config_handle.emit("service-config", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("配置事件广播积压，丢弃 {n} 条")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            tauri::async_runtime::spawn(async move {
+                let mut rx = log_rx;
+                loop {
+                    match rx.recv().await {
+                        Ok(lg) => {
+                            let _ = log_handle.emit("service-log", &lg);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("日志广播积压，丢弃 {n} 行")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            // 系统通知（P1）：状态"变为" Error（启动失败 / 崩溃）或进入 Running
+            // （启动成功 / 自动恢复）时发系统级通知；持续停留的状态不重复打扰。
+            let notify_engine = Arc::clone(&engine);
+            let notify_handle = app.handle().clone();
+            let notify_rx = engine.subscribe_events();
+            tauri::async_runtime::spawn(async move {
+                use noterm_engine::ServiceStatus;
+                use tauri_plugin_notification::NotificationExt;
+
+                enum Kind {
+                    Started,
+                    Recovered,
+                    Failed,
+                }
+
+                let mut rx = notify_rx;
+                let mut last: std::collections::HashMap<String, ServiceStatus> = Default::default();
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let prev = last.insert(ev.project_id.clone(), ev.state.status);
+                            let kind = match (ev.state.status, prev) {
+                                (ServiceStatus::Running, Some(ServiceStatus::Running)) => None,
+                                (ServiceStatus::Running, _) => {
+                                    Some(if prev == Some(ServiceStatus::Error) {
+                                        Kind::Recovered
+                                    } else {
+                                        Kind::Started
+                                    })
+                                }
+                                (ServiceStatus::Error, Some(ServiceStatus::Error)) => None,
+                                (ServiceStatus::Error, _) => Some(Kind::Failed),
+                                _ => None,
+                            };
+                            let Some(kind) = kind else {
+                                continue;
+                            };
+                            let snapshot = notify_engine
+                                .list()
+                                .into_iter()
+                                .find(|s| s.config.id == ev.project_id);
+                            let name = snapshot
+                                .as_ref()
+                                .map(|s| s.config.name.clone())
+                                .unwrap_or_else(|| ev.project_id.clone());
+                            let url = snapshot.and_then(|s| s.config.url);
+                            let (title, body) = match kind {
+                                Kind::Started => (
+                                    format!("NoTerm · {name} 已启动"),
+                                    url.unwrap_or_else(|| "服务正常运行".to_string()),
+                                ),
+                                Kind::Recovered => (
+                                    format!("NoTerm · {name} 已自动恢复"),
+                                    url.unwrap_or_else(|| "崩溃后已自动重启".to_string()),
+                                ),
+                                Kind::Failed => {
+                                    let phase = if prev == Some(ServiceStatus::Running) {
+                                        "已崩溃退出"
+                                    } else {
+                                        "无法启动"
+                                    };
+                                    (
+                                        format!("NoTerm · {name} {phase}"),
+                                        ev.state
+                                            .message
+                                            .unwrap_or_else(|| "打开 NoTerm 查看详情".to_string()),
+                                    )
+                                }
+                            };
+                            let _ = notify_handle
+                                .notification()
+                                .builder()
+                                .title(title)
+                                .body(body)
+                                .show();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("通知事件广播积压，丢弃 {n} 条")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            // 开发/验收辅助：NOTERM_SEED_DEMO=1 时注入演示项目并自启。
+            // 仅在显式设置该环境变量时生效，正式包不受影响。
+            // 必须在系统通知任务订阅事件之后执行：广播通道只投递给已订阅者，
+            // 提前自启的 Running 事件会错过通知（2026-09-14 实测踩过）。
+            if std::env::var("NOTERM_SEED_DEMO").is_ok() {
+                let demo = ProjectConfig {
+                    id: "demo-http".into(),
+                    name: "demo-http".into(),
+                    note: None,
+                    path: "/tmp".into(),
+                    command: "python3 -m http.server 8123 --directory /tmp/noterm-demo".into(),
+                    env: Default::default(),
+                    url: Some("http://127.0.0.1:8123".into()),
+                    url_auto: false,
+                    restart: noterm_engine::RestartPolicy::Never,
+                    tags: Vec::new(),
+                    stacks: Vec::new(),
+                };
+                let e2 = engine.clone();
+                tauri::async_runtime::block_on(async move {
+                    let _id = match e2.add_project(demo).await {
+                        Ok(id) => id,
+                        Err(_) => return, // 已存在则跳过
+                    };
+                    let _ = e2.start("demo-http", noterm_engine::Actor::System).await;
+                });
+            }
+
+            // 退出清理：Ctrl+C（SIGINT）/ kill（SIGTERM）时先停掉全部托管服务再退出，
+            // 防止孤儿进程继续占用端口；正常退出（Cmd+Q）走下方 RunEvent::ExitRequested。
+            // 走 halt_all（只发信号不等终态）——stop_all 的终态确认最多再拖 5s，
+            // 曾把退出卡到 ~9s 无响应
+            let shutdown_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                use tokio::signal::unix::{SignalKind, signal};
+                let mut term = match signal(SignalKind::terminate()) {
+                    Ok(t) => t,
+                    Err(_) => return,
+                };
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+                eprintln!("收到退出信号：正在停止全部托管服务…");
+                shutdown_engine.halt_all().await;
+                std::process::exit(0);
+            });
+
+            app.manage(Mutex::new(AppState {
+                engine,
+                token_path,
+                api_port,
+                locale,
+            }));
+
+            // 托盘（菜单栏常驻）：聚合运行状态 + 单项目启停/打开。
+            // 放在 manage 之后，首次 rebuild 才能读到 AppState。
+            {
+                // 专用模板图（黑形 + alpha，icons/tray.png）：模板渲染下颜色由
+                // 系统按菜单栏明暗自动着色，比应用彩图剪影更干净
+                let icon = tauri::include_image!("icons/tray.png");
+                tauri::tray::TrayIconBuilder::with_id(tray::TRAY_ID)
+                    .icon(icon)
+                    // macOS 菜单栏模板渲染（单色自适应明暗模式）
+                    .icon_as_template(true)
+                    .show_menu_on_left_click(true)
+                    .on_menu_event(tray::handle_menu_event)
+                    .build(app)?;
+                tray::rebuild(app.handle())?;
+            }
+
+            // 托盘菜单重建：状态事件 + 项目集合结构事件（增/删/改）合并驱动，
+            // 一轮只重建一次，避免同帧多事件连续刷菜单。
+            {
+                let engine = Arc::clone(&engine_state);
+                let mut events = engine.subscribe_events();
+                let mut structural = engine.subscribe_projects_changed();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::sync::broadcast::error::RecvError;
+                    loop {
+                        tokio::select! {
+                            r = events.recv() => {
+                                if let Err(RecvError::Lagged(n)) = r {
+                                    eprintln!("托盘状态事件积压，丢弃 {n} 条")
+                                }
+                                if matches!(r, Err(RecvError::Closed)) {
+                                    break;
+                                }
+                            }
+                            r = structural.recv() => {
+                                if let Err(RecvError::Lagged(n)) = r {
+                                    eprintln!("托盘结构事件积压，丢弃 {n} 条")
+                                }
+                                if matches!(r, Err(RecvError::Closed)) {
+                                    break;
+                                }
+                            }
+                        }
+                        while events.try_recv().is_ok() {}
+                        while structural.try_recv().is_ok() {}
+                        let _ = tray::rebuild(&handle);
+                    }
+                });
+            }
+
+            // 红绿灯自愈的启动补刀：首帧绘制可能早于 macOS 的标题栏重排，
+            // 延迟各补一次强制重绘，确保 inset 在启动路径上也生效
+            #[cfg(target_os = "macos")]
+            if let Some(main) = app.get_webview_window("main") {
+                for delay_ms in [600u64, 2000u64] {
+                    let main = main.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        force_content_redraw(main.ns_view().unwrap_or(std::ptr::null_mut()));
+                    });
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            engine_info,
+            detect_project_command,
+            detect_subprojects,
+            read_accent_color,
+            list_projects,
+            add_project,
+            update_project,
+            remove_project,
+            start_service,
+            stop_service,
+            restart_service,
+            tail_logs,
+            clear_project_logs,
+            live_detail,
+            path_is_dir,
+            mcp_info,
+            set_locale,
+            reduce_transparency,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::Reopen { .. } => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            // 正常退出（Cmd+Q 等）：进程结束前停掉全部托管服务，避免孤儿。
+            // halt_all 只发信号不等终态（宽限 1.5s 后 SIGKILL），退出不被拖住
+            tauri::RunEvent::ExitRequested { .. } => {
+                let engine = app
+                    .try_state::<Mutex<AppState>>()
+                    .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).engine.clone());
+                if let Some(engine) = engine {
+                    eprintln!("应用退出：正在停止全部托管服务…");
+                    tauri::async_runtime::block_on(engine.halt_all());
+                }
+            }
+            _ => {}
+        });
+}

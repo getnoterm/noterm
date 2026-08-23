@@ -1,0 +1,626 @@
+/*
+ * NoTerm 设计系统（Tailwind v4 CSS-first 配置）
+ * 权威规范：docs/design/v5/DESIGN-SPEC.md（macOS 原生工具质感，取代 v4）
+ *
+ * 主题策略：语义色全部走 --nt-* CSS 变量（:root 浅色 + prefers-color-scheme 暗色覆盖），
+ * @theme inline 让 Tailwind 工具类直接引用变量——双主题零改动跟随。
+ * 注意：基于变量的 token 不要在模板里用 /alpha 修饰符（会编译成 color-mix，
+ * macOS 13.0 的 Safari 16.1 不支持）；需要透明度变体时在此处定义专用变量。
+ * 状态基色（running/error/warning）为字面量，/alpha 修饰符安全。
+ */
+@import "tailwindcss";
+
+/* ---------- 双主题变量 ---------- */
+:root {
+  /* 分层背景（v5 §2）：app 平铺底色（内容区无外框）、sidebar 侧栏浮岛、
+     card 卡片、panel 内嵌面板。红绿灯所在的侧栏岛是唯一常驻浮层。
+     毛玻璃（vibrancy sidebar 材质）：表面带 alpha 让系统模糊透出；
+     alpha 保持较高水位，小字号文本可读性优先 */
+  --nt-bg-window: rgba(251, 251, 252, 0.6);
+  --nt-bg-sidebar: rgba(246, 246, 247, 0.55);
+  --nt-bg-content: rgba(251, 251, 252, 0.6);
+  --nt-bg-card: rgba(255, 255, 255, 0.78);
+  --nt-bg-panel: rgba(246, 246, 247, 0.6);
+  --nt-accent-soft: rgba(0, 0, 0, 0.08);
+
+  /* 中性填充：凹陷轨道（搜索/页签/日志底）与 hover 底 */
+  --nt-fill: rgba(0, 0, 0, 0.05);
+  --nt-fill-hover: rgba(0, 0, 0, 0.06);
+  --nt-fill-active: rgba(0, 0, 0, 0.04);
+
+  /* 表单/代码字段底（settings 页 kv 字段与代码块，settings.html --bg-field） */
+  --nt-field: #ececed;
+
+  /* hairline：0.5px 细线（强变体给 hover 边/窗口边） */
+  --nt-hairline: rgba(0, 0, 0, 0.08);
+  --nt-hairline-strong: rgba(0, 0, 0, 0.16);
+
+  /* 文本三级 */
+  --nt-ink: #1d1d1f;
+  --nt-ink-secondary: #55555a;
+  --nt-ink-muted: #8e8e93;
+
+  /* 强调与中性控件（启停按钮材质，v5 §6） */
+  --nt-accent: #007aff;
+  --nt-control: #ebebeb;
+  --nt-control-hover: #e0e0e2;
+  --nt-control-active: rgba(0, 122, 255, 0.14);
+
+  /* 选中底（侧栏导航项） */
+  --nt-selected: rgba(0, 0, 0, 0.06);
+
+  /* 状态文字用加深变体（浅色底对比度）；暗色下回到基色即可 */
+  --nt-status-running-deep: #1e7c34;
+  --nt-status-error-deep: #d70015;
+  --nt-status-warning-deep: #c26a00;
+
+  /* 拖拽遮罩（窗口底色半透，避免 /alpha 修饰符） */
+  --nt-window-veil: rgba(240, 240, 241, 0.72);
+
+  /* 阴影（暗色下加重） */
+  --nt-shadow-card-hover: 0 2px 10px rgba(0, 0, 0, 0.06);
+  --nt-shadow-float: 0 8px 32px rgba(0, 0, 0, 0.08);
+  --nt-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.08);
+
+  /* 弹窗遮罩与 HUD 反色浮层（tooltip 等小浮层，两态都保持深底白字；
+     近乎不透明——承载密集帮助文本，可读性优先） */
+  --nt-overlay: rgba(0, 0, 0, 0.3);
+  --nt-hud: rgba(29, 29, 31, 0.92);
+  /* 全局 toast 专用：比 hud 更透，配合浮层的 backdrop-blur 呈现系统
+     HUD 质感（半透明深色 + 轻微模糊，浮层下内容隐约可见） */
+  --nt-toast: rgba(29, 29, 31, 0.75);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nt-bg-window: rgba(30, 30, 30, 0.62);
+    --nt-bg-sidebar: rgba(38, 38, 40, 0.55);
+    --nt-bg-content: rgba(30, 30, 30, 0.62);
+    --nt-bg-card: rgba(44, 44, 46, 0.78);
+    --nt-bg-panel: rgba(38, 38, 40, 0.6);
+    --nt-accent-soft: rgba(255, 255, 255, 0.12);
+
+    --nt-fill: rgba(255, 255, 255, 0.07);
+    --nt-fill-hover: rgba(255, 255, 255, 0.08);
+    --nt-fill-active: rgba(255, 255, 255, 0.05);
+
+    --nt-field: #2f2f31;
+
+    --nt-hairline: rgba(255, 255, 255, 0.08);
+    --nt-hairline-strong: rgba(255, 255, 255, 0.16);
+
+    --nt-ink: #f5f5f7;
+    --nt-ink-secondary: #c7c7cc;
+    --nt-ink-muted: #8e8e93;
+
+    --nt-accent: #0a84ff;
+    --nt-control: rgba(255, 255, 255, 0.12);
+    --nt-control-hover: rgba(255, 255, 255, 0.18);
+    --nt-control-active: rgba(10, 132, 255, 0.22);
+
+    --nt-selected: rgba(255, 255, 255, 0.08);
+
+    --nt-status-running-deep: #34c759;
+    --nt-status-error-deep: #ff453a;
+    --nt-status-warning-deep: #ff9500;
+
+    --nt-window-veil: rgba(30, 30, 30, 0.72);
+
+    --nt-shadow-card-hover: 0 2px 10px rgba(0, 0, 0, 0.3);
+    --nt-shadow-float: 0 8px 32px rgba(0, 0, 0, 0.5);
+    --nt-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.3);
+
+    --nt-overlay: rgba(0, 0, 0, 0.5);
+    --nt-hud: rgba(48, 48, 50, 0.92);
+    /* 暗色下底色与内容同色系，透明度略高保对比 */
+    --nt-toast: rgba(48, 48, 50, 0.8);
+  }
+
+  /* 系统辅助功能「降低透明度」（App.vue 挂 reduce-transparency 类，Rust 侧同步
+     摘除 vibrancy）：分层背景与 HUD 全部实色化，模糊整体禁用——用户显式要求
+     降低合成开销。色值 = 各 token 去掉 alpha 的不透明底 */
+  :root.reduce-transparency {
+    --nt-bg-window: #fbfbfc;
+    --nt-bg-sidebar: #f6f6f7;
+    --nt-bg-content: #fbfbfc;
+    --nt-bg-card: #ffffff;
+    --nt-bg-panel: #f6f6f7;
+    --nt-hud: #1d1d1f;
+    --nt-toast: #1d1d1f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root.reduce-transparency {
+      --nt-bg-window: #1e1e1e;
+      --nt-bg-sidebar: #262628;
+      --nt-bg-content: #1e1e1e;
+      --nt-bg-card: #2c2c2e;
+      --nt-bg-panel: #262628;
+      --nt-hud: #303032;
+      --nt-toast: #303032;
+    }
+  }
+  :root.reduce-transparency *,
+  :root.reduce-transparency *::before,
+  :root.reduce-transparency *::after {
+    /* 未层级规则在级联中压过 @layer utilities 的 backdrop-blur，无需 !important */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@theme inline {
+  /* 分层背景 */
+  --color-app-bg: var(--nt-bg-window);
+  --color-sidebar-bg: var(--nt-bg-sidebar);
+  --color-content-bg: var(--nt-bg-content);
+  --color-card-bg: var(--nt-bg-card);
+  --color-panel-bg: var(--nt-bg-panel);
+
+  /* 中性填充 */
+  --color-fill: var(--nt-fill);
+  --color-fill-hover: var(--nt-fill-hover);
+  --color-fill-active: var(--nt-fill-active);
+  --color-selected: var(--nt-selected);
+
+  /* hairline（宽度用 border-[0.5px] 类显式给） */
+  --color-hairline: var(--nt-hairline);
+  --color-hairline-strong: var(--nt-hairline-strong);
+
+  /* 文本三级 */
+  --color-ink: var(--nt-ink);
+  --color-ink-secondary: var(--nt-ink-secondary);
+  --color-ink-muted: var(--nt-ink-muted);
+
+  /* 强调与控件 */
+  --color-accent: var(--nt-accent);
+  --color-control: var(--nt-control);
+  --color-control-hover: var(--nt-control-hover);
+  --color-control-active: var(--nt-control-active);
+
+  /* 状态色基色为字面量（/alpha 修饰符安全）；deep 为文字用变体（双主题跟变量） */
+  --color-status-running: #34c759;
+  --color-status-running-deep: var(--nt-status-running-deep);
+  --color-status-error: #ff3b30;
+  --color-status-error-deep: var(--nt-status-error-deep);
+  --color-status-warning: #ff9500;
+  --color-status-warning-deep: var(--nt-status-warning-deep);
+  --color-status-stopped: #8e8e93;
+
+  /* 遮罩与 HUD */
+  --color-overlay: var(--nt-overlay);
+  --color-hud: var(--nt-hud);
+  --color-toast: var(--nt-toast);
+
+  /* 表单/代码字段底 */
+  --color-field: var(--nt-field);
+
+  /* 字体：强制系统字体栈（v5：中文回退 PingFang SC） */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* 动效：macOS 非对称平滑曲线（设计系统第 4 节） */
+  --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* 列表视图运行中状态点的脉冲外环（v5 project-list-view.html pulse-dot） */
+  --animate-pulse-ring: pulse-ring 2s ease-out infinite;
+}
+
+/* pulse-ring 关键帧：外环自原点扩散淡出 */
+@keyframes pulse-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-app-bg text-ink text-[13px] antialiased select-none;
+    margin: 0;
+    overflow: hidden;
+  }
+
+  input {
+    @apply select-text;
+  }
+
+  /* 日志区选区配色：弱化的蓝。WKWebView 默认选区会在行间隙绘制残条，
+     显式指定选区底色后绘制路径归一（配合日志行改用内联流布局） */
+  .log-selectable ::selection {
+    background: rgb(59 130 246 / 0.25);
+  }
+
+  /* 原型约定：隐藏滚动条，滚动区域自带视觉暗示 */
+  ::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}
+
+@layer components {
+  /* ---------- v5 组件模式 ---------- */
+
+  /* 图标按钮（v5 §6）：28×28 透明底，直接坐工具栏/岛底色上，hover 出灰底 */
+  .icon-btn {
+    @apply flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
+  }
+  .icon-btn:focus-visible {
+    @apply outline-none;
+    box-shadow: 0 0 0 2px var(--nt-accent);
+    /* v5：焦点环用 accent 实色 2px，不用半透 */
+  }
+
+  /* 中性实心控件（卡片启停按钮，v5 §6）：灰底、图标随 currentColor，
+     仅按压瞬间透 accent——禁止按运行状态着色 */
+  .control-btn {
+    @apply flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] bg-control text-ink transition-colors hover:bg-control-hover active:bg-control-active disabled:opacity-40;
+  }
+
+  /* 次要按钮：凹陷填充 + hairline（v5 edit-btn 形制） */
+  .btn-secondary {
+    @apply h-7 cursor-pointer rounded-[6px] border-[0.5px] border-hairline bg-fill px-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
+  }
+
+  /* 主按钮（对话框确认）：accent 蓝实底（macOS 默认按钮惯例） */
+  .btn-primary {
+    @apply flex h-8 cursor-pointer items-center justify-center rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
+  }
+
+  /* ---------- 键盘焦点环（v5：accent 实色 2px，不用半透；box-shadow 随圆角，
+     WKWebView 16.1 的 outline 不跟圆角）。组件类内置，模板里的一次性按钮挂 .focus-ring ---------- */
+  .control-btn:focus-visible,
+  .btn-secondary:focus-visible,
+  .btn-primary:focus-visible,
+  .focus-ring:focus-visible {
+    @apply outline-none;
+    box-shadow: 0 0 0 2px var(--nt-accent);
+  }
+
+  /* 下拉菜单项：focus-visible 与 hover 同款底色，键盘可达 */
+  .menu-item {
+    @apply flex w-full cursor-pointer items-center justify-between gap-3 rounded-[6px] px-2.5 py-1.5 text-[13px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink focus-visible:bg-fill-hover focus-visible:text-ink focus-visible:outline-none;
+  }
+
+  /* 分段页签（Info/Logs 等）：灰轨 + 白块激活（v5 §6，禁黑底填充）。
+     白块由 SegGroup 的 .seg-thumb 滑动承载，活动项只负责文字色 */
+  .seg-track {
+    @apply relative flex items-center gap-0.5 rounded-[6px] bg-fill p-0.5;
+  }
+  .seg-item {
+    @apply relative z-[1] cursor-pointer rounded-[5px] px-2.5 py-[3px] text-[12px] font-medium text-ink-secondary transition-colors hover:text-ink;
+  }
+  .seg-item.is-active {
+    @apply text-ink;
+  }
+  .seg-item:focus-visible {
+    @apply outline-none;
+    box-shadow: 0 0 0 2px var(--nt-accent);
+  }
+  .seg-item.is-active:focus-visible {
+    box-shadow:
+      var(--nt-shadow-seg),
+      0 0 0 2px var(--nt-accent);
+  }
+
+  /* 分段滑块：白块，活动项切换时左右滑动（设计系统缓动 0.2s） */
+  .seg-thumb {
+    @apply absolute bottom-0.5 left-0 top-0.5 rounded-[5px] bg-card-bg;
+    box-shadow: var(--nt-shadow-seg);
+    width: 0;
+  }
+  .seg-thumb-ready {
+    transition:
+      left 0.2s var(--ease-smooth),
+      width 0.2s var(--ease-smooth);
+  }
+
+  /* 表单标签 + 输入框：凹陷质感、聚焦浮起。边框必须常驻可见（hairline）——
+     面板是半透明白，叠在遮罩压暗的内容上时有效底色恰好漂到与 --nt-field 几乎
+     相同，纯灰底无边界会让"可输入区域"彻底隐形（2026-09-17 踩过） */
+  .field-label {
+    @apply mb-1.5 block text-[12px] font-medium text-ink-secondary;
+  }
+  /* 输入框：灰底 + 常驻 hairline 边框（可输入区域的兜底线索——半透明面板的
+     有效底色会随透出内容漂移，纯灰底会撞色隐形）。聚焦浮起：纯白底 +
+     accent 外圈焦点环（与 icon-btn/focus-ring 同款语言）。聚焦时边框透明、
+     底色不透明白——0.5px 边框 + 半透明白 + 外圈三层叠加会在圆角处抗锯齿
+     出错位的双线（2026-09-17 踩过），单环最干净 */
+  .field-input {
+    @apply w-full rounded-[6px] border-[0.5px] border-hairline bg-field px-3 py-1.5 text-[13px] text-ink transition-colors placeholder:text-ink-muted focus:bg-white focus:outline-none;
+  }
+  .field-input:focus {
+    border-color: transparent;
+    box-shadow: 0 0 0 2px var(--nt-accent);
+  }
+
+  /* 详情基本信息可复制值：点击/回车直接复制 */
+  /* 多选/键盘选中态：与聚焦环同款的强调色描边（无深色底）。
+     用 outline 而非 box-shadow——不被卡片 hover 阴影工具类覆盖；
+     inset 负偏移贴边，列表行与卡片通用；失焦自动转灰
+     （窗口失焦 app-window-blurred / 卡片区失去活动区域 gallery-unfocused /
+     带选中按压空白 is-pressing——防按压期间闪强调色，松手清除选中） */
+  .is-selected {
+    outline: 2px solid var(--nt-accent);
+    outline-offset: -2px;
+  }
+  .app-window-blurred .is-selected,
+  .gallery-unfocused .is-selected,
+  .is-pressing .is-selected {
+    outline-color: var(--nt-hairline-strong);
+  }
+
+  /* 悬停提示（ⓘ / 条带格 / 树行）：WKWebView 不渲染 title 原生提示
+     （Tauri macOS 全应用皆然），用纯 CSS tooltip 替代——深底 HUD 与
+     toast 同语言。.nt-tip-end 右对齐变体：贴窗缘的全宽元素（条带格/
+     树行）气泡向左展开，永不溢出窗口被裁；hover 延迟 0.35s，扫过
+     条带时不闪烁，移出即消失（基态 delay=0） */
+  .nt-tip {
+    position: relative;
+  }
+  .nt-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 6px);
+    left: -6px;
+    z-index: 60;
+    width: max-content;
+    max-width: 240px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--nt-toast);
+    color: #fff; /* HUD 反色浮层：白字与 toast 同语言 */
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.6;
+    text-align: left;
+    white-space: normal;
+    box-shadow: var(--nt-shadow-float);
+    opacity: 0;
+    transform: translateY(-2px);
+    pointer-events: none;
+    transition:
+      opacity 0.15s var(--ease-smooth),
+      transform 0.15s var(--ease-smooth);
+  }
+  .nt-tip:hover::after {
+    opacity: 1;
+    transform: translateY(0);
+    transition-delay: 0.35s;
+  }
+  .nt-tip-end::after {
+    left: auto;
+    right: -4px;
+  }
+
+  .copy-item {
+    @apply -mx-1.5 w-fit cursor-pointer rounded-[6px] px-1.5 transition-colors hover:bg-fill-hover focus-visible:bg-fill-hover focus-visible:outline-none;
+  }
+
+  /* 点击复制文本的尾部提示（CopyValue）：hover 淡入复制图标；成功换绿色对勾
+     气泡停留片刻后淡出。pointer-events-none 保证不截断文本选区 */
+  .copy-affordance {
+    @apply pointer-events-none ml-1 inline-flex h-3.5 w-3.5 items-center justify-center align-[-2px] opacity-0 transition-opacity duration-200;
+  }
+  .copy-item:hover > .copy-affordance,
+  .copy-item:focus-visible > .copy-affordance {
+    @apply opacity-60;
+  }
+  .copy-affordance.is-check {
+    @apply opacity-100;
+  }
+  .copy-affordance.is-fading {
+    @apply opacity-0;
+  }
+
+  /* 列表视图六列网格（v5 project-list-view.html + 操作列）：状态点/名称列/路径列/
+     端口/时长/操作。列宽封顶：名称窄、路径宽（2:3.2）；时长列 92px 须容下最长
+     "99h 59m 59s"，否则 nowrap 文本向右溢出贴窗缘；操作列 64px 容两个 28px 图标钮
+     （常驻打开 + hover 启停共存，不替换时长信息）；列间距 16px 收紧名称前的空档；
+     fr 列必须 minmax(0,…) 才能内部截断，超宽文本由各自 truncate 出省略号 */
+  .list-grid {
+    @apply grid grid-cols-[14px_minmax(0,2fr)_minmax(0,3.2fr)_60px_92px_64px] items-center gap-4;
+  }
+
+  /* 浮层面板（菜单/弹窗）：卡片底 + hairline + 浮层阴影 */
+  .float-panel {
+    @apply rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-1;
+    box-shadow: var(--nt-shadow-float);
+  }
+
+  /* 拖拽遮罩（见 --nt-window-veil 注释） */
+  .drag-veil {
+    background: var(--nt-window-veil);
+  }
+
+  /* 状态徽标圆点脉冲（启动中态） */
+  .badge-dot-pulse {
+    animation: dot-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+/* 列表行选中态（备忘录式）：圆角灰底填充、无描边。置于 layer 外——
+   非分层样式在级联上压过 utilities 层，选中行 hover 不被 fill-active
+   盖掉、错误行淡染让位于选中填充；失焦（窗口/区域）填充转浅 */
+.row-selected {
+  background: var(--nt-selected);
+}
+.app-window-blurred .row-selected,
+.gallery-unfocused .row-selected,
+.is-pressing .row-selected {
+  background: var(--nt-fill);
+}
+
+@keyframes dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* 前庭敏感用户：关闭全部无限脉冲/闪烁动画（形变过渡在 vt.ts 内降级为直接切换）。
+   列表行的 pulse-ring（运行外环）与 animate-pulse（启动中闪烁）必须一并覆盖 */
+@media (prefers-reduced-motion: reduce) {
+  .badge-dot-pulse,
+  .animate-pulse-ring,
+  .animate-pulse {
+    animation: none;
+  }
+}
+
+/* 弹窗过渡（添加项目对话框）：缩放 + 淡入 */
+.modal-enter-active,
+.modal-leave-active {
+  transition:
+    opacity 0.2s var(--ease-smooth),
+    transform 0.2s var(--ease-smooth);
+}
+
+.modal-enter-from,
+.modal-leave-to {
+  opacity: 0;
+}
+
+.modal-enter-from .modal-panel,
+.modal-leave-to .modal-panel {
+  transform: scale(0.97) translateY(6px);
+}
+
+/* 渐隐过渡：日志面板等普通 UI 元素的显隐 */
+.fade-enter-active,
+.fade-leave-active {
+  transition:
+    opacity 0.2s var(--ease-smooth),
+    transform 0.2s var(--ease-smooth);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+/* 纵向浮现过渡：与滚动方向同轴的元素（如日志"回到底部"按钮） */
+.fade-y-enter-active,
+.fade-y-leave-active {
+  transition:
+    opacity 0.2s var(--ease-smooth),
+    transform 0.2s var(--ease-smooth);
+}
+
+.fade-y-enter-from,
+.fade-y-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+/* 形变锚点：卡片与详情页共用同名（类由 App.vue 在过渡前后挂到被点卡片 / 详情容器上）。
+   缺了这条规则，浏览器找不到形变配对，只做整页交叉淡入淡出。 */
+.vt-project-card {
+  view-transition-name: active-project-card;
+}
+
+/* 标题区锚点：内容岛头部（工具行 + 大标题行）整体提为一个命名图层（挂在
+   TitleBar 根容器上）——留在 root 图层会参与整屏交叉淡化，两态文字
+   叠加期发虚、节奏与形变组错位。图层压在形变组上方，内容岛从标题区
+   底下涨过。
+   两态大标题行高度有差（画廊两行 / 详情一行），组会插值这段高度：
+   快照 object-fit:none 防文字纵向拉伸（同卡片形变），组兜底内容岛底色
+   防高度插值期露底。 */
+.vt-header {
+  view-transition-name: app-header;
+}
+
+::view-transition-group(app-header) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+  z-index: 1;
+  overflow: hidden;
+  background-color: var(--color-sidebar-bg);
+}
+
+::view-transition-old(app-header),
+::view-transition-new(app-header) {
+  height: 100%;
+  width: 100%;
+  object-fit: none;
+  object-position: top left;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(app-header) {
+  /* 文字图层：旧快照极速淡出（对齐卡片快照节奏），杜绝两态文字叠加发虚 */
+  animation-duration: 0.12s;
+  animation-timing-function: var(--ease-smooth);
+}
+
+::view-transition-new(app-header) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+}
+
+/* View Transitions：卡片 ↔ 详情页形变——参数与原型 v4 逐帧一致
+   快照 object-fit:none（内容不缩放、防拉伸）+ object-position:top left，
+   形变盒（group）用浏览器默认的 top/left/width/height 插值：内容被长大的
+   盒子裁剪揭示，任何时刻画面上只有一份内容。0.15s 足够快，默认插值的
+   四边速率差不可感知；旧快照 0.08s 淡出，杜绝双重曝光。
+   （注：0.15s 低于设计文档"0.2s–0.3s"下限，为对齐原型观感有意为之。） */
+::view-transition-group(active-project-card) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+  overflow: hidden;
+  /* 兜底底色 = 详情终态底色（详情内容直接坐在内容岛上） */
+  background-color: var(--color-content-bg);
+}
+
+::view-transition-old(active-project-card),
+::view-transition-new(active-project-card) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+  height: 100%;
+  width: 100%;
+  object-fit: none;
+  object-position: top left;
+  mix-blend-mode: normal;
+}
+
+@keyframes vt-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes vt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 旧快照极速淡出，让位给向外扩张的形变盒 */
+::view-transition-old(active-project-card) {
+  animation: vt-fade-out 0.12s ease-out forwards;
+}
+
+/* 新快照随形变盒同步淡入，动画同时结束 */
+::view-transition-new(active-project-card) {
+  animation: vt-fade-in 0.25s ease-in forwards;
+}

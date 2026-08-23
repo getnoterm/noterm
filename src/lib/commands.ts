@@ -1,0 +1,63 @@
+import { invoke } from "@tauri-apps/api/core"
+import type {
+  DetectedCommand,
+  LiveDetail,
+  LogLine,
+  McpInfo,
+  NewProjectInput,
+  ServiceSnapshot,
+  ServiceState,
+} from "./types"
+
+/**
+ * 类型化的 Tauri command 封装。
+ * 命令名与 src-tauri/src/lib.rs 的 generate_handler 清单一一对应。
+ */
+export const api = {
+  engineInfo: () => invoke<string>("engine_info"),
+
+  /** "打开已有项目"：从目录清单文件推断启动命令（无把握时返回 null） */
+  detectProjectCommand: (path: string) =>
+    invoke<DetectedCommand | null>("detect_project_command", { path }),
+
+  /** 容器目录：只扫一层列举可运行的子项目候选（用户选择导入哪个） */
+  detectSubprojects: (path: string) => invoke<DetectedCommand[]>("detect_subprojects", { path }),
+
+  /** 系统强调色（十六进制）；未设置/读取失败返回 null（保留应用默认蓝） */
+  readAccentColor: () => invoke<string | null>("read_accent_color"),
+
+  listProjects: () => invoke<ServiceSnapshot[]>("list_projects"),
+
+  addProject: (config: NewProjectInput) => invoke<string>("add_project", { config }),
+
+  updateProject: (config: NewProjectInput & { id: string }) =>
+    invoke<void>("update_project", { config }),
+
+  removeProject: (id: string) => invoke<void>("remove_project", { id }),
+
+  startService: (id: string) => invoke<ServiceState>("start_service", { id }),
+
+  stopService: (id: string) => invoke<ServiceState>("stop_service", { id }),
+
+  restartService: (id: string) => invoke<ServiceState>("restart_service", { id }),
+
+  tailLogs: (id: string, n = 300) => invoke<LogLine[]>("tail_logs", { id, n }),
+
+  /** 清空项目日志：内存环 + 持久化文件一起清 */
+  clearProjectLogs: (id: string) => invoke<void>("clear_project_logs", { id }),
+
+  /** 详情页右栏实时体检回填：资源曲线 / 进程树 / 探活 / 动态（3s 轮询） */
+  liveDetail: (id: string) => invoke<LiveDetail>("live_detail", { id }),
+
+  /** 拖拽落点校验：路径是否为目录 */
+  pathIsDir: (path: string) => invoke<boolean>("path_is_dir", { path }),
+
+  /** 设置页：MCP 接入信息（端口 / 令牌 / noterm-mcp 二进制路径） */
+  mcpInfo: () => invoke<McpInfo>("mcp_info"),
+
+  /** 语言切换同步（托盘菜单文案跟随；未知值 Rust 侧归一到 zh） */
+  setLocale: (locale: string) => invoke<void>("set_locale", { locale }),
+
+  /** 系统辅助功能「降低透明度」当前值（变化经 reduce-transparency 事件推送） */
+  reduceTransparency: () => invoke<boolean>("reduce_transparency"),
+}

@@ -1,0 +1,436 @@
+//! NoTerm 本地 HTTP API 层：Agent / curl / 未来的 `noterm-mcp` 经它驱动引擎。
+//!
+//! 架构铁律（AGENTS.md / 开发规划 Phase 2 第一优先决策）：`noterm-mcp` 是瘦客户端，
+//! GUI 进程内的 Engine 实例是唯一状态权威源，本 crate 就是它的对外通道。
+//! 独立于 Tauri（纯 Rust + axum），GUI 壳与未来的无头宿主都能挂载同一实现。
+//!
+//! 安全面（Phase 2 验收项，仅绑定 127.0.0.1 之外的三道防线）：
+//! - 带 Origin/Referer 且来源不在白名单 → 403（恶意网页无法跨站 fetch 打进来）；
+//! - 令牌只认自定义 header `x-noterm-token`，URL 参数与 cookie 一律无效
+//!   （cookie 会被浏览器自动携带使防护失效）；
+//! - 令牌落盘 0600，仅本机用户可读。
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, Request, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use noterm_engine::{Actor, Engine, ProjectConfig};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::broadcast;
+
+/// 默认监听端口（可用环境变量 `NOTERM_API_PORT` 覆盖）
+pub const DEFAULT_PORT: u16 = 19858;
+
+const TOKEN_HEADER: &str = "x-noterm-token";
+
+/// 允许携带的浏览器来源（GUI 壳自身）。curl / Agent 不带 Origin，天然放行。
+const ALLOWED_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+];
+
+/// GUI 壳注入的共享状态
+#[derive(Clone)]
+pub struct ApiState {
+    engine: Arc<Engine>,
+    token: Arc<str>,
+}
+
+// ---------- 统一响应结构 ----------
+
+#[derive(serde::Serialize)]
+struct ApiErrorBody {
+    ok: bool,
+    error: ApiError,
+}
+
+#[derive(serde::Serialize)]
+struct ApiError {
+    code: &'static str,
+    message: String,
+}
+
+fn ok<T: serde::Serialize>(data: T) -> Response {
+    Json(json!({ "ok": true, "data": data })).into_response()
+}
+
+fn err(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ApiErrorBody {
+            ok: false,
+            error: ApiError {
+                code,
+                message: message.into(),
+            },
+        }),
+    )
+        .into_response()
+}
+
+fn engine_err(e: noterm_engine::EngineError) -> Response {
+    use noterm_engine::EngineError;
+    let (status, code) = match &e {
+        EngineError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+        EngineError::AlreadyRunning | EngineError::NotRunning | EngineError::Starting => {
+            (StatusCode::CONFLICT, "conflict")
+        }
+        // 撞 id 是冲突不是"不存在"——404 会误导调用方以为对方项目丢了
+        EngineError::IdExists(_) => (StatusCode::CONFLICT, "id_exists"),
+        EngineError::Spawn(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
+        EngineError::Io(_) | EngineError::Json(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+        }
+    };
+    err(status, code, e.to_string())
+}
+
+// ---------- 鉴权与跨站防护 ----------
+
+/// 来源是否在白名单。对 Referer 这类带路径的值做安全前缀匹配：
+/// `http://localhost:1420/xxx` 放行，`http://localhost:1420.evil.com` 拒绝。
+fn origin_allowed(value: &str) -> bool {
+    ALLOWED_ORIGINS.iter().any(|o| {
+        value
+            .strip_prefix(o)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
+    })
+}
+
+async fn auth_middleware(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    // 跨站防护：浏览器会自动带 Origin/Referer，非白名单来源直接拒绝；
+    // curl / Agent（无浏览器语义）不带这些 header，天然放行。
+    for key in ["origin", "referer"] {
+        if let Some(value) = headers.get(key).and_then(|v| v.to_str().ok())
+            && !origin_allowed(value)
+        {
+            return err(
+                StatusCode::FORBIDDEN,
+                "cross_site_origin",
+                format!("非预期来源: {value}"),
+            );
+        }
+    }
+
+    // 令牌鉴权：仅认自定义 header（URL 参数与 cookie 不认）
+    let provided = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok());
+    match provided {
+        Some(t) if t == state.token.as_ref() => next.run(request).await,
+        _ => err(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            format!("缺少或错误的 {TOKEN_HEADER} header"),
+        ),
+    }
+}
+
+// ---------- 路由与处理器 ----------
+
+/// 组装 API 路由。`engine` 是唯一状态权威源，`token` 为本机令牌。
+pub fn build_router(engine: Arc<Engine>, token: String) -> Router {
+    let state = ApiState {
+        engine,
+        token: token.into(),
+    };
+    Router::new()
+        .route("/api/status", get(status))
+        .route("/api/projects", get(list_projects).post(add_project))
+        .route(
+            "/api/projects/{id}",
+            get(get_project).put(update_project).delete(remove_project),
+        )
+        .route("/api/projects/{id}/start", post(start_project))
+        .route("/api/projects/{id}/stop", post(stop_project))
+        .route("/api/projects/{id}/restart", post(restart_project))
+        .route("/api/projects/{id}/logs", get(tail_logs))
+        .route("/api/projects/{id}/live", get(live_detail))
+        .route("/api/ws", get(ws_upgrade))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn status(State(state): State<ApiState>) -> Response {
+    ok(json!({
+        "engine": noterm_engine::engine_info(),
+        "projects": state.engine.list().len(),
+    }))
+}
+
+async fn list_projects(State(state): State<ApiState>) -> Response {
+    ok(state.engine.list())
+}
+
+async fn get_project(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+    match state.engine.list().into_iter().find(|s| s.config.id == id) {
+        Some(snapshot) => ok(snapshot),
+        None => err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("项目不存在: {id}"),
+        ),
+    }
+}
+
+async fn add_project(
+    State(state): State<ApiState>,
+    payload: Result<Json<ProjectConfig>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Json(config) = match payload {
+        Ok(p) => p,
+        Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
+    };
+    match state.engine.add_project(config).await {
+        Ok(id) => ok(json!({ "id": id })),
+        Err(e) => engine_err(e),
+    }
+}
+
+async fn update_project(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    payload: Result<Json<ProjectConfig>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Json(mut config) = match payload {
+        Ok(p) => p,
+        Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
+    };
+    // 路径中的 id 是权威：防止 body 里夹带别的 id 覆盖他人项目
+    config.id = id;
+    match state.engine.update_project(config).await {
+        Ok(()) => ok(json!({ "updated": true })),
+        Err(e) => engine_err(e),
+    }
+}
+
+async fn remove_project(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+    match state.engine.remove_project(&id).await {
+        Ok(()) => ok(json!({ "removed": true })),
+        Err(e) => engine_err(e),
+    }
+}
+
+/// 操作者归因：MCP 瘦客户端带 `x-noterm-client: mcp` 标识自己，
+/// 其余 API 调用方（curl / Agent 脚本）归为 api。动态时间线据此区分人机
+fn actor_from_headers(headers: &HeaderMap) -> Actor {
+    match headers.get("x-noterm-client").and_then(|v| v.to_str().ok()) {
+        Some("mcp") => Actor::Mcp,
+        _ => Actor::Api,
+    }
+}
+
+async fn start_project(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    match state.engine.start(&id, actor_from_headers(&headers)).await {
+        Ok(st) => ok(st),
+        Err(e) => engine_err(e),
+    }
+}
+
+async fn stop_project(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    match state.engine.stop(&id, actor_from_headers(&headers)).await {
+        Ok(st) => ok(st),
+        Err(e) => engine_err(e),
+    }
+}
+
+async fn restart_project(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    match state
+        .engine
+        .restart(&id, actor_from_headers(&headers))
+        .await
+    {
+        Ok(st) => ok(st),
+        Err(e) => engine_err(e),
+    }
+}
+
+/// 实时体检回填：资源采样环 / 进程树 / 探活环 / 动态事件（Agent 可直接读）
+async fn live_detail(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+    match state.engine.live_detail(&id) {
+        Ok(detail) => ok(detail),
+        Err(e) => engine_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    n: Option<u32>,
+}
+
+async fn tail_logs(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<LogsQuery>,
+) -> Response {
+    match state
+        .engine
+        .tail_logs(&id, q.n.unwrap_or(200).min(2000) as usize)
+    {
+        Ok(lines) => ok(lines),
+        Err(e) => engine_err(e),
+    }
+}
+
+// ---------- WebSocket 推送 ----------
+
+/// 连接即推当前全量快照，之后增量推状态变更（service-event）与日志行（service-log）。
+/// 鉴权复用同一中间件层（握手请求先过 token / Origin 检查才允许升级）。
+async fn ws_upgrade(State(state): State<ApiState>, websocket: WebSocketUpgrade) -> Response {
+    websocket.on_upgrade(move |socket| ws_forward(state, socket))
+}
+
+async fn ws_forward(state: ApiState, mut socket: WebSocket) {
+    // 先订阅后快照：若顺序相反，快照与订阅之间隔着一次网络 await，窗口内的
+    // 状态变更对该客户端永久丢失（安静服务的最后一次翻转再无后续事件纠正）。
+    // 先订阅的代价只是可能收到快照已包含的事件——ServiceState.seq 单调，
+    // 客户端按 seq 丢弃乱序即可。
+    let mut events = state.engine.subscribe_events();
+    let mut logs = state.engine.subscribe_logs();
+    let mut configs = state.engine.subscribe_config_events();
+
+    // 首帧：当前全量快照，客户端无需先拉列表
+    let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
+    if socket
+        .send(Message::text(snapshot.to_string()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let mut ping = tokio::time::interval(std::time::Duration::from_secs(30));
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // interval 的首个 tick 立即完成：吃掉它，握手后不立刻 ping
+    ping.tick().await;
+
+    loop {
+        tokio::select! {
+            // 半开连接自愈：安静服务可能长时间无事件可推，周期 ping 让对端
+            // 死亡时 send 失败、连接及时回收（浏览器/reqwest 都会自动回 pong）
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                    break;
+                }
+            }
+            ev = events.recv() => match ev {
+                Ok(ev) => {
+                    let msg = json!({ "type": "service-event", "payload": ev });
+                    if socket.send(Message::text(msg.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                // 广播积压：丢弃并继续，客户端可经 HTTP 全量拉取自愈
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            lg = logs.recv() => match lg {
+                Ok(lg) => {
+                    let msg = json!({ "type": "service-log", "payload": lg });
+                    if socket.send(Message::text(msg.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            cfg = configs.recv() => match cfg {
+                Ok(cfg) => {
+                    let msg = json!({ "type": "service-config", "payload": cfg });
+                    if socket.send(Message::text(msg.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            // 客户端断开（recv 返回 None）即退出
+            _ = socket.recv() => break,
+        }
+    }
+}
+
+// ---------- 令牌管理与宿主辅助 ----------
+
+/// 生成 256 位随机令牌（优先 /dev/urandom；失败退化为时间熵，macOS 上基本
+/// 不会走到。随机源语义见 noterm_engine::random_bytes_or_time：绝不半随机半零）
+pub fn generate_token() -> String {
+    let buf = noterm_engine::random_bytes_or_time::<32>();
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 覆盖写入令牌文件（0600，仅本机用户可读）。GUI 重置令牌后调用，
+/// noterm-mcp 二进制下次启动读取即拿到新值。
+pub fn write_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(token.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, token)?;
+    Ok(())
+}
+
+/// 读取或创建令牌文件（0600，仅本机用户可读）。令牌跨重启稳定，
+/// Agent / MCP 配置一次即可长期使用。
+pub fn load_or_create_token(path: &std::path::Path) -> std::io::Result<String> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let token = generate_token();
+    write_token(path, &token)?;
+    Ok(token)
+}
+
+/// 绑定 127.0.0.1 并启动服务（GUI 壳 / 无头宿主在后台任务里调用）
+pub async fn serve(router: Router, port: u16) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    axum::serve(listener, router)
+        .await
+        .map_err(|e| std::io::Error::other(format!("HTTP 服务异常退出: {e}")))
+}
