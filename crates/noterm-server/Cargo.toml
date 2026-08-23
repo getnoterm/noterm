@@ -1,0 +1,17 @@
+[package]
+name = "noterm-server"
+description = "NoTerm 本地 HTTP API 层（127.0.0.1 + 令牌鉴权，GUI 壳挂载，Agent/curl 消费）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+noterm-engine.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

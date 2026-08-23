@@ -1,0 +1,1192 @@
+//! 引擎注册表：项目集合 + 生命周期操作 + 持久化 + 事件/日志广播
+
+use std::collections::{HashMap, VecDeque};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::broadcast;
+
+use crate::error::{EngineError, EngineResult};
+use crate::logfile::LogPersistor;
+use crate::metrics::{
+    EVENTS_RING_CAP, METRICS_RING_CAP, PROBE_RING_CAP, Actor, AuditEvent, LiveDetail,
+    MetricsSample, ProcRow, ProbeRecord, sample_tree,
+};
+use crate::service::{
+    DEFAULT_RESTART_DELAY_MS, DEFAULT_STOP_GRACE_MS, SPAWN_FAIL_PREFIX, Managed, start_service,
+    stop_service,
+};
+use crate::types::{
+    ConfigEvent, LogEvent, PersistedStore, ProjectConfig, ServiceEvent, ServiceSnapshot,
+    ServiceStatus, new_id,
+};
+
+/// NoTerm 引擎：人和 Agent 共用的"服务是否存活"唯一事实来源（本实例内）。
+///
+/// 不依赖 Tauri；GUI 壳与未来的 `noterm-mcp` 通过同一引擎实例获得一致状态。
+pub struct Engine {
+    services: StdMutex<HashMap<String, Arc<Managed>>>,
+    order: StdMutex<Vec<String>>,
+    events_tx: broadcast::Sender<ServiceEvent>,
+    config_events_tx: broadcast::Sender<ConfigEvent>,
+    logs_tx: broadcast::Sender<LogEvent>,
+    /// 项目集合结构变化（增/删/改配置；不含运行状态）——托盘菜单重建等消费方用
+    projects_changed_tx: broadcast::Sender<()>,
+    /// 持久化互斥：不同项目的启停持各自 op 锁、会并发走到 persist，交错的
+    /// tmp 写入 + rename 可能提交被截断的半档（下次启动回退 .bak = 丢全部配置）
+    persist_lock: StdMutex<()>,
+    /// 日志行单调序号（跨项目共享，注入每个 Managed）：行序全局唯一，
+    /// 项目删除重建也不会回绕（前端按 seq 去重依赖这一点）
+    log_seq: Arc<AtomicU64>,
+    persist_path: Option<PathBuf>,
+    /// 每项目日志持久化目录（logs/<id>.log）；None 时日志只进内存环
+    logs_dir: Option<PathBuf>,
+    stop_grace_ms: AtomicU64,
+    restart_delay_ms: AtomicU64,
+    /// 接管线索：运行中进程的 pgid 快照（随 persist 落盘，重启后认领幸存进程用）
+    runtime_hints: StdMutex<HashMap<String, crate::types::RuntimeHint>>,
+    /// sysinfo 采样器：跨调用持有，保证 CPU% 有可比对的上一帧
+    sys: StdMutex<sysinfo::System>,
+    // ---------- 实时体检（详情页右栏）数据：环全部由后台观察任务填充 ----------
+    /// 每项目资源采样环（3s 一帧，约近 5 分钟）；仅运行中项目进样
+    metrics: StdMutex<HashMap<String, VecDeque<MetricsSample>>>,
+    /// 每项目最近一次采样的进程树行（仅运行中有效；停止后清空）
+    proc_rows: StdMutex<HashMap<String, Vec<ProcRow>>>,
+    /// 每项目访问探活环（约 10s 一次）
+    probes: StdMutex<HashMap<String, VecDeque<ProbeRecord>>>,
+    /// 动态事件环（全局；启动时从事件文件回填，之后内存为准、追加落盘）
+    events: StdMutex<VecDeque<AuditEvent>>,
+    /// 动态事件落盘（persist_path 同目录 events.jsonl；None 时仅内存）
+    events_log: Option<crate::metrics::EventLog>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl Engine {
+    /// `persist_path` 传入时，增删改项目会自动写盘
+    pub fn new(persist_path: Option<PathBuf>) -> Self {
+        Self {
+            services: StdMutex::new(HashMap::new()),
+            order: StdMutex::new(Vec::new()),
+            events_tx: broadcast::channel(256).0,
+            config_events_tx: broadcast::channel(64).0,
+            logs_tx: broadcast::channel(4096).0,
+            projects_changed_tx: broadcast::channel(64).0,
+            persist_lock: StdMutex::new(()),
+            log_seq: Arc::new(AtomicU64::new(0)),
+            persist_path,
+            logs_dir: None,
+            stop_grace_ms: AtomicU64::new(DEFAULT_STOP_GRACE_MS),
+            restart_delay_ms: AtomicU64::new(DEFAULT_RESTART_DELAY_MS),
+            runtime_hints: StdMutex::new(HashMap::new()),
+            sys: StdMutex::new(sysinfo::System::new()),
+            metrics: StdMutex::new(HashMap::new()),
+            proc_rows: StdMutex::new(HashMap::new()),
+            probes: StdMutex::new(HashMap::new()),
+            events: StdMutex::new(VecDeque::new()),
+            events_log: None,
+        }
+    }
+
+    /// 测试专用：覆盖优雅退出宽限期，缩短用例时长
+    pub fn set_stop_grace(&self, d: Duration) {
+        self.stop_grace_ms
+            .store(d.as_millis() as u64, Ordering::SeqCst);
+    }
+
+    /// 测试专用：调短自动重启退避（对既有与后续创建的项目都生效）
+    pub fn set_restart_delay(&self, ms: u64) {
+        self.restart_delay_ms.store(ms, Ordering::SeqCst);
+        let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+        for m in map.values() {
+            m.restart_delay_ms.store(ms, Ordering::SeqCst);
+        }
+    }
+
+    /// 统一的 Managed 构造入口：把当前重启退避延迟、日志序号与日志持久器注入新项目
+    fn new_managed(&self, config: ProjectConfig) -> Arc<Managed> {
+        let logs = self
+            .logs_dir
+            .as_ref()
+            .map(|dir| Arc::new(LogPersistor::new(dir, &config.id)));
+        let m = Arc::new(Managed::new(
+            config,
+            self.config_events_tx.clone(),
+            Arc::clone(&self.log_seq),
+            logs,
+        ));
+        m.restart_delay_ms.store(
+            self.restart_delay_ms.load(Ordering::SeqCst),
+            Ordering::SeqCst,
+        );
+        m
+    }
+
+    /// 从持久化文件恢复项目列表（文件不存在时返回空引擎）。
+    /// stacks 是派生数据：载入时按当前目录重新探测——旧版存档没有该字段也能补齐，
+    /// 应用关闭期间目录清单变化同样自愈。
+    /// 载入后随即认领幸存进程：上次运行拉起、退出后仍存活的进程组以 Running 态接管。
+    pub fn load(persist_path: PathBuf) -> Self {
+        Self::load_inner(persist_path, None)
+    }
+
+    /// 同 [`Engine::load`]，但挂载每项目日志持久化目录：载入项目后把各项目的
+    /// 历史输出从 `logs/<id>.log` 回填进内存环（前端经 tail_logs 拉取展示）。
+    pub fn load_with_logs(persist_path: PathBuf, logs_dir: PathBuf) -> Self {
+        Self::load_inner(persist_path, Some(logs_dir))
+    }
+
+    fn load_inner(persist_path: PathBuf, logs_dir: Option<PathBuf>) -> Self {
+        let mut engine = Self::new(Some(persist_path.clone()));
+        engine.logs_dir = logs_dir;
+        if let Some(dir) = &engine.logs_dir
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            // 目录建不出来就降级为仅内存日志，不阻断启动
+            eprintln!("日志目录创建失败（降级为仅内存日志）：{e}");
+            engine.logs_dir = None;
+        }
+        // 动态事件落盘挂载 + 历史回填（与存档同目录 events.jsonl）
+        engine.events_log = Some(crate::metrics::EventLog::new(
+            persist_path.with_file_name("events.jsonl"),
+        ));
+        {
+            let mut ring = engine.events.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(log) = &engine.events_log {
+                log.load_into(&mut ring, EVENTS_RING_CAP);
+            }
+        }
+        let Ok(json) = std::fs::read_to_string(&persist_path) else {
+            return engine;
+        };
+        let store = match serde_json::from_str::<PersistedStore>(&json) {
+            Ok(store) => store,
+            Err(_) => {
+                // 坏档先改名保留再返回空引擎：直接当空会让首次 persist 静默
+                // 覆盖原文件，单次瞬态坏读就丢掉全部项目配置
+                let bak = persist_path.with_extension("json.bak");
+                let _ = std::fs::rename(&persist_path, &bak);
+                return engine;
+            }
+        };
+        {
+            let mut map = engine.services.lock().unwrap_or_else(|e| e.into_inner());
+            let mut order = engine.order.lock().unwrap_or_else(|e| e.into_inner());
+            for mut config in store.projects {
+                let id = config.id.clone();
+                if map.contains_key(&id) {
+                    continue;
+                }
+                config.stacks = crate::stacks::detect_stacks(std::path::Path::new(&config.path));
+                map.insert(id.clone(), engine.new_managed(config));
+                order.push(id);
+            }
+        }
+        // 历史日志回填：文件 → 内存环（前端启动后经 tail_logs 拉取最近若干行）；
+        // 每行从共享计数器领序号，与之后的实时行保持单调（前端按 seq 去重依赖）
+        {
+            let map = engine.services.lock().unwrap_or_else(|e| e.into_inner());
+            for m in map.values() {
+                if let Some(p) = &m.logs {
+                    p.load_into(&m.ring, &m.log_seq);
+                }
+            }
+        }
+        *engine
+            .runtime_hints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = store.runtime;
+        engine.adopt_survivors();
+        engine
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<ServiceEvent> {
+        self.events_tx.subscribe()
+    }
+
+    /// 配置变更订阅（当前仅访问入口自动识别时发出）
+    pub fn subscribe_config_events(&self) -> broadcast::Receiver<ConfigEvent> {
+        self.config_events_tx.subscribe()
+    }
+
+    /// 项目集合结构变化订阅（增/删/改配置时发出，载荷为空——消费方自行拉取全量）
+    pub fn subscribe_projects_changed(&self) -> broadcast::Receiver<()> {
+        self.projects_changed_tx.subscribe()
+    }
+
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent> {
+        self.logs_tx.subscribe()
+    }
+
+    // ---------- 配置管理 ----------
+
+    /// 新增项目；`config.id` 为空时自动生成。返回最终 id。
+    pub async fn add_project(&self, mut config: ProjectConfig) -> EngineResult<String> {
+        if config.id.is_empty() {
+            config.id = new_id();
+        }
+        let id = config.id.clone();
+        if !valid_id(&id) {
+            return Err(EngineError::Spawn(format!(
+                "项目 id 只能包含字母、数字、下划线或连字符（≤64 字符）：{id}"
+            )));
+        }
+        if config.name.trim().is_empty() {
+            return Err(EngineError::Spawn("项目名称不能为空".into()));
+        }
+        config.stacks = crate::stacks::detect_stacks(std::path::Path::new(&config.path));
+        let managed = self.new_managed(config);
+        {
+            let mut map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            if map.contains_key(&id) {
+                return Err(EngineError::IdExists(id));
+            }
+            map.insert(id.clone(), managed);
+        }
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(id.clone());
+        self.persist();
+        self.notify_projects_changed();
+        Ok(id)
+    }
+
+    /// 更新项目配置（名称/命令/环境变量等）。运行中的服务不受影响，下次启动生效。
+    pub async fn update_project(&self, mut config: ProjectConfig) -> EngineResult<()> {
+        // 与 add 同口径：HTTP API 是第一人格，不能只靠前端表单兜底
+        if config.name.trim().is_empty() {
+            return Err(EngineError::Spawn("项目名称不能为空".into()));
+        }
+        let m = self.get(&config.id)?;
+        config.stacks = crate::stacks::detect_stacks(std::path::Path::new(&config.path));
+        *m.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+        self.persist();
+        self.notify_projects_changed();
+        Ok(())
+    }
+
+    /// 删除项目：运行中则先停止。
+    pub async fn remove_project(&self, id: &str) -> EngineResult<()> {
+        let m = self.take(id)?;
+        let _ = stop_inner(&self.events_tx, m.clone(), self.grace()).await; // 未在运行时忽略 NotRunning
+        if let Some(p) = &m.logs {
+            p.remove_file(); // 项目没了，日志文件一并清掉
+        }
+        self.runtime_hints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        // 实时体检数据一并清掉：采样环/树/探活随项目消失，事件从全局环里滤除
+        // （事件文件里的旧行不动，随截半压实自然老化）
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        self.proc_rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        self.probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|e| e.project_id != id);
+        self.persist();
+        self.notify_projects_changed();
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<ServiceSnapshot> {
+        let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|id| map.get(id))
+            .map(|m| ServiceSnapshot {
+                config: m.config.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                state: m.current_state(),
+            })
+            .collect()
+    }
+
+    pub fn state_of(&self, id: &str) -> EngineResult<crate::types::ServiceState> {
+        Ok(self.get(id)?.current_state())
+    }
+
+    // ---------- 生命周期 ----------
+
+    /// 启动服务。`by` 归因操作者（GUI/API/MCP/系统），进详情页动态时间线。
+    pub async fn start(&self, id: &str, by: Actor) -> EngineResult<crate::types::ServiceState> {
+        let m = self.get(id)?;
+        let _g = m.op.lock().await;
+        let result = start_service(&self.events_tx, &self.logs_tx, &m).await;
+        match &result {
+            Ok(_) => self.record_event(id, by, "start", None),
+            Err(e) => self.record_event(id, by, "start", Some(short_detail(&e.to_string()))),
+        }
+        if result.is_ok() {
+            // persist 派生认领线索：应用无论怎么退出，重启后都能认回幸存进程
+            self.persist();
+        }
+        result
+    }
+
+    pub async fn stop(&self, id: &str, by: Actor) -> EngineResult<crate::types::ServiceState> {
+        let m = self.get(id)?;
+        let state = stop_inner(&self.events_tx, m, self.grace()).await;
+        match &state {
+            Ok(_) => self.record_event(id, by, "stop", None),
+            // 未运行时的"停止"是空操作，不进时间线；超时等真实失败要记
+            Err(e) if !matches!(e, EngineError::NotRunning | EngineError::Starting) => {
+                self.record_event(id, by, "stop", Some(short_detail(&e.to_string())))
+            }
+            _ => {}
+        }
+        // 惰性落盘：清除认领线索，并把日志识别到的访问入口一并写入
+        self.persist();
+        state
+    }
+
+    pub async fn restart(&self, id: &str, by: Actor) -> EngineResult<crate::types::ServiceState> {
+        // 内部走 raw 版本：一次重启在时间线是一条动作，不是 stop+start 两条
+        if let Err(EngineError::NotRunning | EngineError::Starting) = self.stop_raw(id).await {
+            // Error 态的残留 waiter 尚未落地时也允许直接重启
+        }
+        let result = self.start_raw(id).await;
+        match &result {
+            Ok(_) => self.record_event(id, by, "restart", None),
+            Err(e) => self.record_event(id, by, "restart", Some(short_detail(&e.to_string()))),
+        }
+        result
+    }
+
+    /// 不进时间线的启动（restart 内部、自动重启路径经 run_metrics_watch 的
+    /// 状态翻转另有归因策略时使用）
+    async fn start_raw(&self, id: &str) -> EngineResult<crate::types::ServiceState> {
+        let m = self.get(id)?;
+        let _g = m.op.lock().await;
+        let state = start_service(&self.events_tx, &self.logs_tx, &m).await?;
+        self.persist();
+        Ok(state)
+    }
+
+    async fn stop_raw(&self, id: &str) -> EngineResult<crate::types::ServiceState> {
+        let m = self.get(id)?;
+        let state = stop_inner(&self.events_tx, m, self.grace()).await;
+        self.persist();
+        state
+    }
+
+    /// 停止全部运行中/启动中的服务（宿主退出前清理，防止孤儿进程占端口）。
+    /// 并发停止、互不阻塞；未运行的自动跳过。
+    pub async fn stop_all(&self) {
+        let targets: Vec<Arc<Managed>> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.values()
+                .filter(|m| {
+                    matches!(
+                        m.current_state().status,
+                        ServiceStatus::Running | ServiceStatus::Starting
+                    )
+                })
+                .cloned()
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let grace = self.grace();
+        let mut set = tokio::task::JoinSet::new();
+        for m in targets {
+            let tx = self.events_tx.clone();
+            set.spawn(async move { stop_inner(&tx, m, grace).await });
+        }
+        while let Some(res) = set.join_next().await {
+            let _ = res;
+        }
+        // 停止后清 pgid，persist 派生的认领线索随之消失
+        self.persist();
+    }
+
+    /// 应用退出路径的快速停止：只发信号、不等终态（短宽限后 SIGKILL）。
+    /// stop_all 的完整语义（终态确认 + 存档清理）对"进程即将退出"是纯浪费——
+    /// 无视 SIGTERM 的服务曾把 Cmd+Q 拖到 ~9s 无响应
+    pub async fn halt_all(&self) {
+        let targets: Vec<Arc<Managed>> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.values()
+                .filter(|m| {
+                    m.running_pg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some()
+                })
+                .cloned()
+                .collect()
+        };
+        let grace = Duration::from_millis(1500);
+        let mut set = tokio::task::JoinSet::new();
+        for m in targets {
+            set.spawn(async move { crate::service::halt_service(&m, grace).await });
+        }
+        while let Some(res) = set.join_next().await {
+            let _ = res;
+        }
+    }
+
+    /// 清空项目日志：内存环 + 日志文件一起清（UI「清空」/Agent 清理用）
+    pub fn clear_logs(&self, id: &str) -> EngineResult<()> {
+        let m = self.get(id)?;
+        m.ring.clear();
+        if let Some(p) = &m.logs {
+            p.truncate();
+        }
+        Ok(())
+    }
+
+    /// 取某项目最近 n 行日志（旧→新）
+    pub fn tail_logs(&self, id: &str, n: usize) -> EngineResult<Vec<crate::types::LogLine>> {
+        Ok(self.get(id)?.ring.last_n(n))
+    }
+
+    // ---------- 实时体检（详情页右栏：资源/探活/动态） ----------
+
+    /// 记一条动态事件：内存环 + 追加落盘。IO 失败静默（持久化不影响主链路）
+    fn record_event(&self, project_id: &str, actor: Actor, action: &str, detail: Option<String>) {
+        let ev = AuditEvent {
+            ts_ms: crate::types::now_ms(),
+            project_id: project_id.to_string(),
+            actor,
+            action: action.to_string(),
+            detail,
+        };
+        {
+            let mut ring = self.events.lock().unwrap_or_else(|e| e.into_inner());
+            if ring.len() == EVENTS_RING_CAP {
+                ring.pop_front();
+            }
+            ring.push_back(ev.clone());
+        }
+        if let Some(log) = &self.events_log {
+            log.append(&ev);
+        }
+    }
+
+    /// 某项目最近 n 条动态事件（旧→新）
+    pub fn recent_events(&self, id: &str, n: usize) -> Vec<AuditEvent> {
+        let all: Vec<AuditEvent> = self
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|e| e.project_id == id)
+            .cloned()
+            .collect();
+        let skip = all.len().saturating_sub(n);
+        all.into_iter().skip(skip).collect()
+    }
+
+    /// 详情页实时体检回填：打开即有完整历史（曲线/进程树/探活/动态），
+    /// 无热身期。之后前端按 3s 轮询同一接口——历史归引擎所有，视图切页签/
+    /// 返回画廊随便销毁重建，曲线不断线。
+    /// 进程树仅运行中返回；采样环跨停止保留（"停止前的最后曲线"有排查价值）
+    pub fn live_detail(&self, id: &str) -> EngineResult<LiveDetail> {
+        let m = self.get(id)?;
+        let running = matches!(m.current_state().status, ServiceStatus::Running);
+        let metrics =
+            Self::ring_tail(&self.metrics.lock().unwrap_or_else(|e| e.into_inner()), id, METRICS_RING_CAP);
+        let probes =
+            Self::ring_tail(&self.probes.lock().unwrap_or_else(|e| e.into_inner()), id, PROBE_RING_CAP);
+        let processes = if running {
+            self.proc_rows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(LiveDetail {
+            metrics,
+            processes,
+            probes,
+            events: self.recent_events(id, 50),
+        })
+    }
+
+    /// 环尾段读取（旧→新）
+    fn ring_tail<T: Clone>(map: &HashMap<String, VecDeque<T>>, id: &str, n: usize) -> Vec<T> {
+        map.get(id)
+            .map(|q| q.iter().rev().take(n).rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// 实时体检观察任务：宿主在 async 运行时里拉起（GUI 壳 setup 后 spawn）。
+    /// 一个循环三件事：
+    /// ① 每 3s 对运行中项目采样资源（树合计 + 进程行）推进环；
+    /// ② 约每 9s 对配置了访问入口的运行中项目做一次 HTTP 探活；
+    /// ③ 订阅状态/配置事件，把引擎自主行为（崩溃/自行退出/识别入口）记入动态
+    ///    ——GUI/API/MCP 动作由各自调用点归因记录，这里只兜引擎自己的。
+    pub async fn run_metrics_watch(self: Arc<Self>) {
+        let mut ev_rx = self.subscribe_events();
+        let mut cfg_rx = self.subscribe_config_events();
+        let mut tick = tokio::time::interval(Duration::from_secs(3));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .ok();
+        let mut last_status: HashMap<String, ServiceStatus> = HashMap::new();
+        let mut tick_count: u64 = 0;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    tick_count += 1;
+                    self.metrics_tick();
+                    if tick_count.is_multiple_of(3) {
+                        self.probe_tick(http.as_ref()).await;
+                    }
+                }
+                ev = ev_rx.recv() => match ev {
+                    Ok(ev) => self.audit_state_change(ev, &mut last_status),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                cfg = cfg_rx.recv() => match cfg {
+                    Ok(cfg) => {
+                        // 自动识别访问入口：明细只带端口段（:5173），完整地址在配置里
+                        let detail = cfg.url.as_ref().map(|u| {
+                            u.rsplit(':')
+                                .next()
+                                .map(|p| format!(":{p}"))
+                                .unwrap_or_else(|| u.clone())
+                        });
+                        self.record_event(&cfg.project_id, Actor::System, "learn_url", detail);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    }
+
+    /// 一轮资源采样：只对运行中项目进行；无运行项目时不碰进程表（空转零成本）。
+    /// CPU 差值需要全表上一帧，无法只刷目标树（sysinfo 采样机制下限）
+    fn metrics_tick(&self) {
+        let targets: Vec<(String, u32)> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.values()
+                .filter_map(|m| {
+                    if m.current_state().status != ServiceStatus::Running {
+                        return None;
+                    }
+                    let pgid = (*m.running_pg.lock().unwrap_or_else(|e| e.into_inner()))?;
+                    let id = m.config.lock().unwrap_or_else(|e| e.into_inner()).id.clone();
+                    Some((id, pgid))
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut sys = self.sys.lock().unwrap_or_else(|e| e.into_inner());
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rows = self.proc_rows.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, pgid) in targets {
+            match sample_tree(&sys, sysinfo::Pid::from_u32(pgid)) {
+                Some((stats, tree)) => {
+                    let q = metrics.entry(id.clone()).or_default();
+                    if q.len() == METRICS_RING_CAP {
+                        q.pop_front();
+                    }
+                    q.push_back(MetricsSample {
+                        ts_ms: crate::types::now_ms(),
+                        cpu_percent: stats.cpu_percent,
+                        mem_bytes: stats.mem_bytes,
+                    });
+                    rows.insert(id, tree);
+                }
+                // 领头进程瞬时不可见（崩溃瞬间）：树清空，采样环保留——
+                // "停止前的最后一段曲线"有排查价值
+                None => {
+                    rows.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// 一轮访问探活：GET 访问入口，状态码 + 延迟进环。连接失败与 4xx/5xx
+    /// 都记录（能连上但 500 与连接被拒是两种不同的信号）
+    async fn probe_tick(&self, http: Option<&reqwest::Client>) {
+        let Some(http) = http else {
+            return;
+        };
+        let targets: Vec<(String, String)> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.values()
+                .filter_map(|m| {
+                    if m.current_state().status != ServiceStatus::Running {
+                        return None;
+                    }
+                    let cfg = m.config.lock().unwrap_or_else(|e| e.into_inner());
+                    let url = cfg.url.clone()?;
+                    Some((cfg.id.clone(), url))
+                })
+                .collect()
+        };
+        for (id, url) in targets {
+            let started = Instant::now();
+            let result = http.get(&url).send().await;
+            let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            let record = match result {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    ProbeRecord {
+                        ts_ms: crate::types::now_ms(),
+                        ok: status < 400,
+                        status: Some(status),
+                        latency_ms,
+                        error: None,
+                    }
+                }
+                Err(e) => ProbeRecord {
+                    ts_ms: crate::types::now_ms(),
+                    ok: false,
+                    status: None,
+                    latency_ms,
+                    error: Some(short_detail(&e.to_string())),
+                },
+            };
+            let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+            let q = probes.entry(id).or_default();
+            if q.len() == PROBE_RING_CAP {
+                q.pop_front();
+            }
+            q.push_back(record);
+        }
+    }
+
+    /// 状态事件 → 引擎自主行为归档（崩溃/自行退出）。用户与 Agent 的动作
+    /// 由 start/stop/restart 调用点归因，这里只兜引擎自己的：
+    /// - stop 在途 / 接管会话的终态：动作点已记录（接管崩溃在 adopt_watch_tick）；
+    /// - spawn 失败（消息前缀固定）：start 动作自带失败详情，不另记崩溃；
+    /// - 自动恢复不单独记事件：非接管会话的重启不经 engine.start，无法可靠
+    ///   区分"自动"与"用户手动"，按「只做有把握的归因」原则放弃（状态徽章
+    ///   已反映恢复后的 Running）。
+    fn audit_state_change(&self, ev: ServiceEvent, last: &mut HashMap<String, ServiceStatus>) {
+        let prev = last.insert(ev.project_id.clone(), ev.state.status);
+        if prev == Some(ev.state.status) {
+            return; // 无翻转不记
+        }
+        let managed = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&ev.project_id).cloned()
+        };
+        let Some(m) = managed else {
+            return; // 项目已删
+        };
+        if m.stop_req.load(Ordering::SeqCst) || m.adopted.load(Ordering::SeqCst) {
+            return;
+        }
+        match ev.state.status {
+            ServiceStatus::Error => {
+                let is_spawn_fail = ev
+                    .state
+                    .message
+                    .as_deref()
+                    .is_some_and(|msg| msg.starts_with(SPAWN_FAIL_PREFIX));
+                if !is_spawn_fail {
+                    self.record_event(
+                        &ev.project_id,
+                        Actor::System,
+                        "crash",
+                        ev.state.message.map(|msg| short_detail(&msg)),
+                    );
+                }
+            }
+            ServiceStatus::Stopped => {
+                let detail = ev.state.exit_code.map(|c| format!("exit {c}"));
+                self.record_event(&ev.project_id, Actor::System, "exit", detail);
+            }
+            _ => {}
+        }
+    }
+
+    // ---------- 内部 ----------
+
+    fn get(&self, id: &str) -> EngineResult<Arc<Managed>> {
+        self.services
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .ok_or_else(|| EngineError::NotFound(id.to_string()))
+    }
+
+    fn take(&self, id: &str) -> EngineResult<Arc<Managed>> {
+        let m = self
+            .services
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+            .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| x != id);
+        // 标记剥离：阻止在途的自动重启任务把已删除的项目复活
+        m.detach();
+        Ok(m)
+    }
+
+    fn grace(&self) -> Duration {
+        Duration::from_millis(self.stop_grace_ms.load(Ordering::SeqCst))
+    }
+
+    /// 广播项目集合结构变化（无订阅者时静默）
+    fn notify_projects_changed(&self) {
+        let _ = self.projects_changed_tx.send(());
+    }
+
+    fn persist(&self) {
+        let Some(path) = &self.persist_path else {
+            return;
+        };
+        // 互斥整个"写 tmp → fsync → rename"：不同项目的启停会并发走到这里，
+        // 两个任务交错写同一 tmp 文件时，rename 可能提交被后者截断的半档
+        let _persist_guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (projects, runtime) = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            let order = self.order.lock().unwrap_or_else(|e| e.into_inner());
+            let mut projects = Vec::with_capacity(order.len());
+            let mut runtime = HashMap::new();
+            for id in order.iter() {
+                let Some(m) = map.get(id) else { continue };
+                projects.push(m.config.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                // 认领线索从活进程派生（单一事实源）：任何 persist 天然反映
+                // 最新 pgid——自动重启换组、接管、启停都无需另行记账
+                let st = m.current_state();
+                let pgid = *m.running_pg.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(st.status, ServiceStatus::Running | ServiceStatus::Starting)
+                    && let Some(pgid) = pgid
+                {
+                    runtime.insert(
+                        id.clone(),
+                        crate::types::RuntimeHint {
+                            pgid,
+                            started_at_ms: st.started_at_ms.unwrap_or_else(crate::types::now_ms),
+                        },
+                    );
+                }
+            }
+            (projects, runtime)
+        };
+
+        let store = PersistedStore {
+            version: 1,
+            projects,
+            runtime,
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        // 序列化失败保持旧文件不动；临时文件 fsync 后再改名——断电不留空档，
+        // rename 原子性保证读端永远看到完整旧档或完整新档
+        if let Ok(json) = serde_json::to_string_pretty(&store)
+            && let Ok(mut f) = std::fs::File::create(&tmp)
+            && f.write_all(json.as_bytes()).is_ok()
+            && f.sync_all().is_ok()
+            && std::fs::rename(&tmp, path).is_ok()
+        {
+            let _ = std::fs::File::open(path).and_then(|f| f.sync_all());
+        }
+    }
+
+    /// 认领幸存进程：上次运行拉起、应用退出后仍存活的进程组，核实身份后以
+    /// Running 态接管——启停、端口探测、资源采样走同一 pgid，全部继续可用。
+    /// 身份核验 = 进程组存活 且 任一成员工作目录与项目路径吻合（防 pid 复用误认）。
+    /// 同步实现：load 在壳层 setup（无 async 运行时）里调用；lsof 次数 = 候选线索数。
+    /// runtime_hints 仅供 load 期决策，运行期线索一律从活进程派生（见 persist）。
+    pub fn adopt_survivors(&self) -> usize {
+        let hints: Vec<(String, crate::types::RuntimeHint)> = self
+            .runtime_hints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut adopted = 0usize;
+        for (id, hint) in hints {
+            let managed = {
+                let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+                map.get(&id).cloned()
+            };
+            let Some(m) = managed else {
+                continue; // 项目已删：不接管
+            };
+            if !matches!(
+                m.current_state().status,
+                ServiceStatus::Stopped | ServiceStatus::Error
+            ) {
+                continue; // 防御：已在运行的不碰
+            }
+            if !crate::service::group_alive(hint.pgid) {
+                continue; // 进程组已消亡：线索过期
+            }
+            let path = m
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .path
+                .clone();
+            if !group_cwd_matches(hint.pgid, &path) {
+                continue; // 存活但目录不吻合：pid 复用或他人的组
+            }
+            *m.running_pg.lock().unwrap_or_else(|e| e.into_inner()) = Some(hint.pgid);
+            m.adopted.store(true, Ordering::SeqCst);
+            let mut st = m.build_state(ServiceStatus::Running, Some(hint.pgid), None, None);
+            // 保留真实启动时刻：接管不是新启动
+            st.started_at_ms = Some(hint.started_at_ms);
+            crate::service::publish(&self.events_tx, &m, st);
+            self.record_event(&id, Actor::System, "adopt", Some(format!("pgid {}", hint.pgid)));
+            adopted += 1;
+        }
+        // 无条件落盘一次：派生逻辑把死线索/已删项目的 runtime 段天然刷掉
+        self.persist();
+        adopted
+    }
+
+    /// 接管看门狗：宿主在 async 运行时里拉起（GUI 壳 setup 后 spawn）。
+    /// 周期做两件事：① 被接管进程自行消亡 → 按原生 waiter 语义落 Error，
+    /// 并依据 RestartPolicy 重启（NoTerm 重启前后行为一致）；② 派生认领
+    /// 线索（pgid 快照）有变化即落盘——自动重启换组等最多 2s 内入档。
+    pub async fn run_adopt_watch(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_flushed: Option<HashMap<String, crate::types::RuntimeHint>> = None;
+        loop {
+            tick.tick().await;
+            self.adopt_watch_tick(&mut last_flushed).await;
+        }
+    }
+
+    async fn adopt_watch_tick(
+        self: &Arc<Self>,
+        last_flushed: &mut Option<HashMap<String, crate::types::RuntimeHint>>,
+    ) {
+        let managed_list: Vec<Arc<Managed>> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            map.values().cloned().collect()
+        };
+        for m in &managed_list {
+            if !m.adopted.load(Ordering::SeqCst) {
+                continue;
+            }
+            let st = m.current_state();
+            if st.status != ServiceStatus::Running {
+                continue; // 已由 stop/看门狗落过终态
+            }
+            let id = m
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .id
+                .clone();
+            let Some(pgid) = *m.running_pg.lock().unwrap_or_else(|e| e.into_inner()) else {
+                continue;
+            };
+            if crate::service::group_alive(pgid) {
+                continue;
+            }
+            if m.stop_req.load(Ordering::SeqCst) {
+                continue; // stop_service 在途，由它代发终态
+            }
+            // 意外消亡：对齐原生 waiter 的连崩预算与重启资格
+            m.running_pg
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let uptime_ms = crate::types::now_ms()
+                .saturating_sub(st.started_at_ms.unwrap_or_else(crate::types::now_ms));
+            if uptime_ms >= crate::service::FAST_CRASH_WINDOW_MS {
+                m.restart_streak.store(0, Ordering::SeqCst);
+            }
+            let streak = m.restart_streak.fetch_add(1, Ordering::SeqCst) + 1;
+            let policy = m.config.lock().unwrap_or_else(|e| e.into_inner()).restart;
+            let eligible = !matches!(policy, crate::types::RestartPolicy::Never);
+            let gave_up = eligible && streak > crate::service::MAX_FAST_RESTARTS;
+            let message = if gave_up {
+                Some(format!("连续快速崩溃 {streak} 次，已停止自动重启"))
+            } else {
+                Some("进程意外退出（接管会话）".to_string())
+            };
+            crate::service::publish(
+                &self.events_tx,
+                m,
+                m.build_state(ServiceStatus::Error, None, None, message.clone()),
+            );
+            // 接管会话的崩溃：run_metrics_watch 对 adopted 终态让位（无法区分
+            // 用户停止），由这里以引擎身份记录
+            self.record_event(&id, Actor::System, "crash", message.map(|msg| short_detail(&msg)));
+            if !eligible || gave_up {
+                continue;
+            }
+            // 拉起走 engine.start：全新会话（waiter 监督 + adopted 复位），
+            // start 自带状态检查，用户在退避期间的手动操作不会被覆盖。
+            // System 归因：动态时间线显示为引擎自动行为
+            let engine = Arc::clone(self);
+            let id = m
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .id
+                .clone();
+            let delay = m.restart_delay_ms.load(Ordering::SeqCst);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if engine.state_of(&id).is_ok() {
+                    let _ = engine.start(&id, Actor::System).await;
+                }
+            });
+        }
+
+        // 派生线索快照变化即落盘（换组、接管、启停都会改变快照）
+        let current: HashMap<String, crate::types::RuntimeHint> = managed_list
+            .iter()
+            .filter_map(|m| {
+                let st = m.current_state();
+                if !matches!(st.status, ServiceStatus::Running | ServiceStatus::Starting) {
+                    return None;
+                }
+                let pgid = {
+                    let guard = m.running_pg.lock().unwrap_or_else(|e| e.into_inner());
+                    match *guard {
+                        Some(pgid) => pgid,
+                        None => return None,
+                    }
+                };
+                let id = m
+                    .config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .id
+                    .clone();
+                Some((
+                    id,
+                    crate::types::RuntimeHint {
+                        pgid,
+                        started_at_ms: st.started_at_ms.unwrap_or_else(crate::types::now_ms),
+                    },
+                ))
+            })
+            .collect();
+        if last_flushed.as_ref() != Some(&current) {
+            self.persist();
+            *last_flushed = Some(current);
+        }
+    }
+}
+
+/// stop 的自由函数版本：拿到 Arc<Managed> 就能停（remove 时条目已从表中摘除仍可停）
+async fn stop_inner(
+    events_tx: &broadcast::Sender<ServiceEvent>,
+    m: Arc<Managed>,
+    grace: Duration,
+) -> EngineResult<crate::types::ServiceState> {
+    let _g = m.op.lock().await;
+    stop_service(events_tx, &m, grace).await
+}
+
+/// 调用方自带的 id 约束：日志文件名（logs/<id>.log）与 URL 路径段都由它拼成，
+/// 限定字母/数字/下划线/连字符且 ≤64 字符，杜绝路径逃逸与路由歧义
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 动态事件的详情字段截断：时间线是概览不是日志，超长内容去详情日志里看
+fn short_detail(s: &str) -> String {
+    s.chars().take(160).collect()
+}
+
+/// 进程组内任一成员的工作目录是否与项目路径吻合（接管身份核验）。
+/// spawn 时以项目路径为 cwd 启动，目录即身份；lsof 无匹配时返回 false。
+fn group_cwd_matches(pgid: u32, path: &str) -> bool {
+    let Ok(out) = std::process::Command::new(crate::service::lsof_path())
+        .args(["-a", "-nP", "-w", &format!("-g{pgid}"), "-d", "cwd", "-Fn"])
+        .output()
+    else {
+        return false;
+    };
+    // lsof 报告解析符号链接后的真实路径（如 /tmp → /private/tmp），配置路径同样先规范化
+    let want = match std::fs::canonicalize(path) {
+        Ok(p) => p.to_string_lossy().trim_end_matches('/').to_string(),
+        Err(_) => path.trim_end_matches('/').to_string(),
+    };
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        line.strip_prefix('n')
+            .is_some_and(|p| p.trim_end_matches('/') == want)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::RestartPolicy;
+
+    fn cfg(id: &str, command: &str) -> crate::types::ProjectConfig {
+        crate::types::ProjectConfig {
+            id: id.into(),
+            name: id.into(),
+            note: None,
+            path: "/tmp".into(),
+            command: command.into(),
+            env: Default::default(),
+            url: None,
+            url_auto: false,
+            restart: RestartPolicy::Never,
+            tags: Vec::new(),
+            stacks: Vec::new(),
+        }
+    }
+
+    async fn wait_status(engine: &Engine, id: &str, pred: impl Fn(ServiceStatus) -> bool) {
+        for _ in 0..200 {
+            if let Ok(st) = engine.state_of(id)
+                && pred(st.status)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("等待状态超时");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_stop_records_events_with_actor() {
+        let engine = Engine::new(None);
+        engine.add_project(cfg("p1", "sleep 30")).await.unwrap();
+        engine.start("p1", Actor::Mcp).await.unwrap();
+        let events = engine.recent_events("p1", 10);
+        assert_eq!(events.last().unwrap().action, "start");
+        assert_eq!(events.last().unwrap().actor, Actor::Mcp);
+
+        engine.stop("p1", Actor::Gui).await.unwrap();
+        let events = engine.recent_events("p1", 10);
+        assert_eq!(events.last().unwrap().action, "stop");
+        assert_eq!(events.last().unwrap().actor, Actor::Gui);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restart_records_single_event() {
+        let engine = Engine::new(None);
+        engine.add_project(cfg("p2", "sleep 30")).await.unwrap();
+        engine.start("p2", Actor::Gui).await.unwrap();
+        wait_status(&engine, "p2", |s| s == ServiceStatus::Running).await;
+        engine.restart("p2", Actor::Api).await.unwrap();
+        wait_status(&engine, "p2", |s| s == ServiceStatus::Running).await;
+        let events = engine.recent_events("p2", 10);
+        let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, vec!["start", "restart"]);
+        assert_eq!(events.last().unwrap().actor, Actor::Api);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_when_not_running_records_nothing() {
+        let engine = Engine::new(None);
+        engine.add_project(cfg("p3", "sleep 30")).await.unwrap();
+        let _ = engine.stop("p3", Actor::Gui).await; // NotRunning：空操作
+        assert!(engine.recent_events("p3", 10).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metrics_tick_fills_ring_and_tree() {
+        let engine = Engine::new(None);
+        engine.add_project(cfg("p4", "sleep 30")).await.unwrap();
+        engine.start("p4", Actor::System).await.unwrap();
+        wait_status(&engine, "p4", |s| s == ServiceStatus::Running).await;
+        engine.metrics_tick();
+        let detail = engine.live_detail("p4").unwrap();
+        assert_eq!(detail.metrics.len(), 1);
+        assert!(!detail.processes.is_empty(), "进程树应至少含领头进程");
+        assert_eq!(detail.processes[0].depth, 0);
+
+        // 停止后：采样环保留（排查价值），进程树按"运行中才返回"清空
+        engine.stop("p4", Actor::Gui).await.unwrap();
+        let detail = engine.live_detail("p4").unwrap();
+        assert_eq!(detail.metrics.len(), 1);
+        assert!(detail.processes.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probe_tick_records_refused_connection() {
+        let engine = Engine::new(None);
+        let mut c = cfg("p5", "sleep 30");
+        c.url = Some("http://127.0.0.1:9".into()); // discard 端口：必然拒连
+        engine.add_project(c).await.unwrap();
+        engine.start("p5", Actor::Gui).await.unwrap();
+        wait_status(&engine, "p5", |s| s == ServiceStatus::Running).await;
+        let http = reqwest::Client::new();
+        engine.probe_tick(Some(&http)).await;
+        let detail = engine.live_detail("p5").unwrap();
+        assert_eq!(detail.probes.len(), 1);
+        assert!(!detail.probes[0].ok);
+        assert!(detail.probes[0].status.is_none());
+        assert!(detail.probes[0].latency_ms < 3000);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn natural_exit_and_spawn_fail_are_attributed() {
+        let engine = Engine::new(None);
+        let mut rx = engine.subscribe_events();
+
+        // 自然退出：waiter 发布 Stopped，audit_state_change 记 exit 0
+        engine.add_project(cfg("p6", "true")).await.unwrap();
+        engine.start("p6", Actor::Gui).await.unwrap();
+        wait_status(&engine, "p6", |s| s == ServiceStatus::Stopped).await;
+        let mut last: HashMap<String, ServiceStatus> = HashMap::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.project_id == "p6" {
+                engine.audit_state_change(ev, &mut last);
+            }
+        }
+        let events = engine.recent_events("p6", 10);
+        let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, vec!["start", "exit"]);
+        assert_eq!(events.last().unwrap().detail.as_deref(), Some("exit 0"));
+
+        // spawn 失败：start 动作自带失败详情，crash 被 SPAWN_FAIL_PREFIX 抑制
+        let mut bad = cfg("p7", "true");
+        bad.path = "/nonexistent-dir".into();
+        engine.add_project(bad).await.unwrap();
+        assert!(engine.start("p7", Actor::Gui).await.is_err());
+        let mut last: HashMap<String, ServiceStatus> = HashMap::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.project_id == "p7" {
+                engine.audit_state_change(ev, &mut last);
+            }
+        }
+        let events = engine.recent_events("p7", 10);
+        let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, vec!["start"]);
+        assert!(events[0].detail.is_some());
+    }
+}

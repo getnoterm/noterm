@@ -1,0 +1,19 @@
+[package]
+name = "noterm-engine"
+description = "NoTerm 进程管理引擎核心（纯 Rust，不依赖 Tauri；GUI 与 MCP 二进制共同复用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+libc.workspace = true
+jiff.workspace = true
+sysinfo = "0.33"
+# 访问入口探活（详情页「访问体检」）：与 noterm-mcp 同版本同 feature 集，
+# 不引入新的编译单元；rustls-tls 覆盖手动填写的 https 入口
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

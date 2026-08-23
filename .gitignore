@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-ssr
+*.local
+target
+.DS_Store
+
+# impeccable 设计评审快照与本地配置（过程档案，不入库）
+.impeccable/
+
+# ZCode 本地会话产物
+.zcode/

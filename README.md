@@ -1,0 +1,121 @@
+# NoTerm
+
+**No terminal, just run.** A local-service control panel for the AI-coding era (macOS).
+
+AI agents start local servers all day — dev servers, tunnels, workers — and those services are invisible to humans. NoTerm gives you (and your agents) a single, shared source of truth for **whether a local service is alive and how to open it**.
+
+It is not a terminal replacement, and not a server-ops tool. It watches the services on *your* machine.
+
+![NoTerm UI](docs/design/prototype.png)
+
+## Features
+
+- **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
+- **Start, stop, restart** — from the card, the detail page, the menu bar tray, or batch start/stop-all.
+- **Automatic URL detection** — NoTerm reads service logs to learn the URL (and falls back to port probing); URLs you set by hand are never overwritten.
+- **Crash auto-restart** — opt-in per project: never / on failure / always, with backoff and a circuit breaker after repeated crashes.
+- **Manifest detection** — point NoTerm at a folder and it infers the start command (`package.json` with pnpm/yarn/bun lockfiles, `Cargo.toml`, Docker Compose, Python entry points) plus the tech stack and locked versions (`.nvmrc`, `engines.node`, `rust-toolchain`, `requires-python`, `.python-version`).
+- **Live logs** — a floating log panel and per-project log view with search; ANSI codes are stripped automatically.
+- **Menu bar tray** — aggregated running count and per-project start/stop/open without switching windows. Closing the window keeps NoTerm in the Dock and the tray; services keep running.
+- **Tags & search** — group projects with tags, filter by name/command/path/tag.
+- **System notifications** — get notified when a service crashes or recovers.
+- **Built for agents first** — the AI-agent interface is a first-class citizen, not an afterthought (see below).
+
+## MCP integration (for AI agents)
+
+NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 8 tools: `list`, `create`, `update`, `start`, `stop`, `status`, `logs`, `url`.
+
+Open **NoTerm → ⋯ → Settings…** to get the port, the access token, and a ready-to-paste snippet.
+
+**Claude Code (CLI)**
+
+```bash
+claude mcp add noterm -- /path/to/noterm-mcp
+```
+
+**Codex (`~/.codex/config.toml`)**
+
+```toml
+[mcp_servers.noterm]
+command = "/path/to/noterm-mcp"
+```
+
+**ZCode / Cursor (`mcp.json`)**
+
+```json
+{
+  "mcpServers": {
+    "noterm": { "command": "/path/to/noterm-mcp" }
+  }
+}
+```
+
+The MCP server is a thin client: all state lives in the running NoTerm app, so what the agent sees is exactly what you see.
+
+Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in Settings), and rejects cross-site requests.
+
+## Install
+
+> NoTerm requires macOS 13+. Windows/Linux are not supported.
+
+**Download** the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases), drag NoTerm into Applications — done.
+
+**Build from source:**
+
+```bash
+# prerequisites: Rust (stable), pnpm, Xcode Command Line Tools
+pnpm install
+pnpm tauri:build        # produces .app / .dmg under target/release/bundle/
+```
+
+Locally built copies run without any extra steps (nothing is quarantined).
+
+### macOS Gatekeeper note
+
+NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID). When you open a **downloaded** copy for the first time, macOS may say the app "cannot be verified". Either:
+
+- run `xattr -cr /Applications/NoTerm.app` in Terminal, or
+- open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+This warning only appears for downloaded copies — apps you build yourself are unaffected.
+
+## Development
+
+Tech stack: Tauri 2 + Rust + TypeScript + Vue 3 + Vite + Pinia + Tailwind CSS v4.
+
+```bash
+pnpm install          # frontend deps
+pnpm tauri:dev        # run the desktop app in dev mode
+pnpm check:all        # pre-commit gate: Biome + vue-tsc + cargo check
+pnpm lint             # Biome (lint + format check)
+pnpm format           # Biome formatting
+pnpm build            # vue-tsc + vite build
+
+cargo fmt             # Rust formatting
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pnpm test:web         # frontend smoke tests (vitest)
+```
+
+Handy for end-to-end checks without touching the UI:
+
+```bash
+NOTERM_SEED_DEMO=1 pnpm tauri:dev   # seed a demo project and auto-start it
+```
+
+## Architecture
+
+```
+crates/noterm-engine/  # process engine: lifecycle, log pipeline, port probing (pure Rust, no Tauri)
+crates/noterm-server/  # local HTTP/WS API (axum) — the agent-facing surface
+crates/noterm-mcp/     # MCP stdio binary — thin client over the HTTP API
+src-tauri/             # Tauri shell (window, tray, notifications)
+src/                   # Vue 3 frontend
+docs/design/           # UI prototypes (noterm_prototype_vue_v4.html is current)
+```
+
+One engine instance inside the app owns all state; the HTTP API and the UI are views over the same source of truth.
+
+## License
+
+MIT (provisional — subject to change before release).

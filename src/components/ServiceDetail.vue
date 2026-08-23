@@ -1,0 +1,484 @@
+<script setup lang="ts">
+import { Check, ChevronDown, Copy, ExternalLink, Eye, EyeOff, Search } from "@lucide/vue"
+import { writeText } from "@tauri-apps/plugin-clipboard-manager"
+import { computed, nextTick, ref, watch } from "vue"
+import CopyValue from "@/components/CopyValue.vue"
+import DetailLiveRail from "@/components/DetailLiveRail.vue"
+import SegGroup from "@/components/SegGroup.vue"
+import StatusBadge from "@/components/StatusBadge.vue"
+import { t } from "@/lib/i18n"
+import { openExternal } from "@/lib/opener"
+import { stackBg, stackColor } from "@/lib/stacks"
+import type { ServiceSnapshot } from "@/lib/types"
+import { useNow } from "@/lib/useNow"
+import { formatDateTime, formatUptime, portOfUrl } from "@/lib/utils"
+import { useLogsStore } from "@/stores/logs"
+
+const props = defineProps<{
+  snapshot: ServiceSnapshot
+  /** 当前页签（受控：状态归 App，TitleBar 的页签条与之联动） */
+  tab: "info" | "logs"
+}>()
+
+const logs = useLogsStore()
+
+// ---------- 两页签：信息（合并节，高信息密度）/ 日志（全高主体） ----------
+// activeTab 受控（props.tab），App 监听 update:tab 持有状态——
+// TitleBar 页签条与本组件共用同一状态
+const emit = defineEmits<{ "update:tab": [tab: "info" | "logs"] }>()
+const activeTab = computed({
+  get: () => props.tab,
+  set: (v) => emit("update:tab", v),
+})
+
+// 详情页的日志直接复用全局流按项目过滤（无需额外拉取管道）
+const recentLogs = computed(() =>
+  logs.entries.filter((l) => l.project === props.snapshot.config.id).slice(-200),
+)
+
+const logQuery = ref("")
+const logFilter = ref<"all" | "out" | "err">("all")
+
+// 切换项目：搜索词/过滤器是上一个项目的排查上下文，不能带过去
+watch(
+  () => props.snapshot.config.id,
+  () => {
+    logQuery.value = ""
+    logFilter.value = "all"
+    stickBottom = true
+    followPaused.value = false
+  },
+)
+
+const matchedLogs = computed(() => {
+  const q = logQuery.value.trim().toLowerCase()
+  return recentLogs.value.filter((l) => {
+    if (logFilter.value === "out" && l.stream !== "out") return false
+    if (logFilter.value === "err" && !(l.stream === "err" || l.level === "error")) return false
+    return !q || l.msg.toLowerCase().includes(q)
+  })
+})
+
+// 日志自动跟随：贴底时新行到达即滚到底；用户上翻则不打扰。
+// 回底浮标与 LogPanel 同款语义：暂停跟随必须可见、可一键恢复——
+// 否则新日志默默不再滚动，用户会误以为服务停了
+const logBody = ref<HTMLElement | null>(null)
+const followPaused = ref(false)
+let stickBottom = true
+
+function onLogScroll() {
+  const el = logBody.value
+  if (!el) return
+  stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 16
+  followPaused.value = !stickBottom
+}
+
+function backToBottom() {
+  const el = logBody.value
+  if (el) el.scrollTop = el.scrollHeight
+  stickBottom = true
+  followPaused.value = false
+}
+
+watch(
+  () => matchedLogs.value.length,
+  async () => {
+    if (!stickBottom) return
+    await nextTick()
+    const el = logBody.value
+    if (el) el.scrollTop = el.scrollHeight
+  },
+)
+
+// ⌘F 落点：详情态搜日志（App 的全局快捷键经此聚焦），顺带切到日志页签
+const logSearchInput = ref<HTMLInputElement | null>(null)
+
+defineExpose({
+  focusLogSearch: () => {
+    emit("update:tab", "logs")
+    // 受控页签要经父组件回传 props 才会重渲染，一次 nextTick 可能不够；
+    // 双帧兜底确保聚焦目标已挂载
+    nextTick(() => {
+      if (logSearchInput.value) logSearchInput.value.focus()
+      else requestAnimationFrame(() => logSearchInput.value?.focus())
+    })
+  },
+})
+
+/** 端口：与卡片同源（手动填写的访问入口解析） */
+const port = computed(() => portOfUrl(props.snapshot.config.url))
+
+const now = useNow()
+
+const uptime = computed(() => {
+  const startedAt = props.snapshot.state.started_at_ms
+  // 仅运行中计时长：error 态保留的是上次尝试的时刻，显示"运行 x 小时"会与"无法启动"同屏自相矛盾
+  if (!startedAt || props.snapshot.state.status !== "running") return null
+  return formatUptime(startedAt, now.value)
+})
+
+const startTime = computed(() => {
+  const startedAt = props.snapshot.state.started_at_ms
+  return startedAt ? formatDateTime(startedAt) : null
+})
+
+// 错误行的复制内容 = 界面所见全部：人话归因 + 原始 exit code（各占一行）
+const errorCopyText = computed(() => {
+  const s = props.snapshot.state
+  const lines = [s.message ?? ""]
+  if (s.exit_code != null && s.exit_code !== 0) lines.push(`exit ${s.exit_code}`)
+  return lines.filter(Boolean).join("\n")
+})
+
+// 复制走 Tauri 剪贴板插件（WKWebView 无可靠 navigator.clipboard）；
+// 成功反馈由各复制点就地呈现（图标/对勾），失败才记日志或 toast
+
+/** 复制最近输出整段（带时间戳），供贴给 Agent / 同事排查。
+ *  成功后按钮短暂变对勾（1.5s），失败保持复制图标；均不弹 toast */
+const logCopied = ref(false)
+let logCopiedTimer: ReturnType<typeof setTimeout> | undefined
+
+async function copyLogBundle() {
+  const text = recentLogs.value.map((l) => `${l.time} ${l.msg}`).join("\n")
+  try {
+    await writeText(text)
+  } catch (e) {
+    logs.push(props.snapshot.config.id, "error", t("common.copyFailed", { error: String(e) }))
+    return
+  }
+  logCopied.value = true
+  clearTimeout(logCopiedTimer)
+  logCopiedTimer = setTimeout(() => (logCopied.value = false), 1500)
+}
+
+// 环境变量：默认打码（与 MCP 令牌同一保密标准），眼睛按需揭示
+const envMasked = ref(true)
+const envEntries = computed(() => Object.entries(props.snapshot.config.env))
+
+const restartLabel = computed(() => {
+  switch (props.snapshot.config.restart) {
+    case "on_failure":
+      return t("dialog.restartOnFailure")
+    case "always":
+      return t("dialog.restartAlways")
+    default:
+      return t("dialog.restartNever")
+  }
+})
+
+/** URL 行的「打开」：系统浏览器打开访问入口，失败反馈走项目日志 */
+async function openUrl() {
+  const url = props.snapshot.config.url
+  if (!url) return
+  try {
+    await openExternal(url)
+  } catch (e) {
+    logs.push(props.snapshot.config.id, "error", t("detail.logOpenUrlFailed", { error: String(e) }))
+  }
+}
+
+/** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折 */
+const breakablePath = computed(() => props.snapshot.config.path.replaceAll("/", "/\u200b"))
+</script>
+
+<template>
+  <!-- 纯内容区：命令全部上移标题栏，页面只承载信息（vt 锚点保留 View Transition 形变）。
+       v5：详情态全窗覆盖（含侧栏区域），白底直通工具栏下缘；区块靠节标题与 hairline 组织 -->
+  <div class="vt-project-card flex h-full min-h-0 w-full flex-col bg-card-bg">
+    <!-- 详情标题行（v5 page-head）：项目名 + 状态徽章 + 运行时长 + 页签右置；
+         在形变锚点内部，随盒子揭示落位 -->
+    <div class="shrink-0 px-6 pt-4 pb-3 lg:px-8">
+      <div class="flex min-w-0 items-center gap-3">
+        <!-- 截断时 tooltip 兜底：详情态项目名是"我在哪"的最后线索 -->
+        <div
+          class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
+          :title="snapshot.config.name"
+        >
+          {{ snapshot.config.name }}
+        </div>
+        <StatusBadge :status="snapshot.state.status" />
+        <span
+          v-if="snapshot.state.status === 'error' && snapshot.state.started_at_ms"
+          class="shrink-0 text-[12px] text-ink-muted"
+        >
+          {{ t("detail.lastAttempt", { time: formatDateTime(snapshot.state.started_at_ms) }) }}
+        </span>
+        <SegGroup
+          v-model="activeTab"
+          class="ml-auto shrink-0"
+          tablist
+          :options="[
+            { value: 'info', label: t('detail.tabInfo') },
+            { value: 'logs', label: t('detail.tabLogs') },
+          ]"
+        />
+      </div>
+    </div>
+
+    <!-- 信息页签：双栏——左基本信息大表（130px 标签列 + hairline 行分隔，阅读动线
+         收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，见 DetailLiveRail） -->
+    <div v-if="activeTab === 'info'" class="min-h-0 flex-1 overflow-y-auto px-6 pb-8 lg:px-8">
+      <div class="flex items-start gap-6">
+        <section class="min-w-0 max-w-[700px] flex-1">
+          <div class="divide-y divide-[0.5px] divide-hairline">
+            <div
+              v-if="snapshot.state.status === 'error' && snapshot.state.message"
+              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+            >
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.errorLabel") }}</span>
+              <!-- 错误整块点击复制（人话归因 + exit code），排查时直接贴给 Agent / 同事 -->
+              <CopyValue
+                :text="errorCopyText"
+                :project-id="snapshot.config.id"
+                class="block w-fit min-w-0"
+              >
+                <span class="block break-all text-[13px] font-medium text-status-error-deep">
+                  {{ snapshot.state.message }}
+                </span>
+                <span
+                  v-if="snapshot.state.exit_code != null && snapshot.state.exit_code !== 0"
+                  class="font-mono text-[11.5px] text-status-error-deep"
+                >
+                  exit {{ snapshot.state.exit_code }}
+                </span>
+              </CopyValue>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.port") }}</span>
+              <CopyValue
+                v-if="port"
+                :text="port"
+                :project-id="snapshot.config.id"
+                class="w-fit break-all font-mono text-[12.5px] text-ink"
+              >
+                {{ port }}
+              </CopyValue>
+              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.url") }}</span>
+              <span v-if="snapshot.config.url" class="flex min-w-0 items-center gap-1.5">
+                <!-- 纯文本点击复制；「打开」图标尾随其后，行为与禁用态不变 -->
+                <CopyValue
+                  :text="snapshot.config.url ?? ''"
+                  :project-id="snapshot.config.id"
+                  class="w-fit break-all font-mono text-[12.5px] text-ink"
+                >
+                  {{ snapshot.config.url }}
+                </CopyValue>
+                <button
+                  type="button"
+                  class="shrink-0 text-ink-muted transition-colors hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                  :title="t('detail.tipOpenUrl')"
+                  :aria-label="t('detail.tipOpenUrl')"
+                  :disabled="snapshot.state.status !== 'running'"
+                  @click="openUrl"
+                >
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                </button>
+              </span>
+              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.pid") }}</span>
+              <CopyValue
+                v-if="snapshot.state.pid"
+                :text="String(snapshot.state.pid)"
+                :project-id="snapshot.config.id"
+                class="w-fit break-all font-mono text-[12.5px] text-ink"
+              >
+                {{ snapshot.state.pid }}
+              </CopyValue>
+              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.startedAt") }}</span>
+              <span class="break-all font-mono text-[12.5px] text-ink">{{ startTime ?? "—" }}</span>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.uptime") }}</span>
+              <span class="break-all font-mono text-[12.5px] text-ink">{{ uptime ?? "—" }}</span>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.command") }}</span>
+              <CopyValue
+                :text="snapshot.config.command"
+                :project-id="snapshot.config.id"
+                class="w-fit break-all font-mono text-[12.5px] text-ink"
+              >
+                {{ snapshot.config.command }}
+              </CopyValue>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.path") }}</span>
+              <CopyValue
+                :text="snapshot.config.path"
+                :project-id="snapshot.config.id"
+                class="w-fit break-all font-mono text-[12.5px] text-ink"
+              >
+                {{ breakablePath }}
+              </CopyValue>
+            </div>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("dialog.restartLabel") }}</span>
+              <span class="break-all text-[13px] text-ink">{{ restartLabel }}</span>
+            </div>
+            <div
+              v-if="snapshot.config.note"
+              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+            >
+              <span class="text-[12.5px] text-ink-muted">{{ t("dialog.noteLabel") }}</span>
+              <span class="break-all text-[13px] text-ink">{{ snapshot.config.note }}</span>
+            </div>
+            <div
+              v-if="snapshot.config.stacks?.length || snapshot.config.tags?.length"
+              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+            >
+              <span class="text-[12.5px] text-ink-muted">{{ t("detail.stacksLabel") }}</span>
+              <span class="flex flex-wrap items-center gap-1.5">
+                <!-- 技术栈徽标：每栈固定配色（v5 §6），侧栏分组与详情共用同一色 -->
+                <span
+                  v-for="stack in snapshot.config.stacks"
+                  :key="`stack-${stack.name}`"
+                  class="rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium leading-[16px]"
+                  :style="{ color: stackColor(stack.name), backgroundColor: stackBg(stackColor(stack.name)) }"
+                >
+                  {{ stack.name }}<template v-if="stack.version"> · {{ stack.version }}</template>
+                </span>
+                <span
+                  v-for="tag in snapshot.config.tags"
+                  :key="`tag-${tag}`"
+                  class="rounded-[6px] bg-fill px-1.5 py-0.5 text-[11px] leading-[16px] text-ink-secondary"
+                >
+                  {{ tag }}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          <!-- 环境变量随基本信息（打码 + 眼睛揭示） -->
+          <div class="mt-6 flex items-center justify-between gap-3">
+            <h3 class="text-[12px] font-semibold text-ink-muted">
+              {{ t("detail.tabEnv") }}
+            </h3>
+            <button
+              v-if="envEntries.length > 0"
+              type="button"
+              class="shrink-0 text-ink-muted transition-colors hover:text-ink"
+              :title="envMasked ? t('detail.envShow') : t('detail.envHide')"
+              :aria-label="envMasked ? t('detail.envShow') : t('detail.envHide')"
+              @click="envMasked = !envMasked"
+            >
+              <EyeOff v-if="envMasked" class="h-3.5 w-3.5" />
+              <Eye v-else class="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div v-if="envEntries.length === 0" class="mt-2 text-[12.5px] text-ink-muted">
+            {{ t("detail.emptyEnv") }}
+          </div>
+          <div v-else class="divide-y divide-[0.5px] divide-hairline">
+            <div
+              v-for="[key, value] in envEntries"
+              :key="key"
+              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[7px]"
+            >
+              <span class="break-all font-mono text-[11.5px] font-semibold text-ink">{{ key }}</span>
+              <span class="break-all font-mono text-[11.5px] text-ink-secondary">
+                {{ envMasked ? "••••••" : value }}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右栏：实时体检（挂载即回填引擎环，切页签销毁不丢数据） -->
+        <DetailLiveRail :snapshot="snapshot" />
+      </div>
+    </div>
+
+    <!-- 日志页签：全高主体 + 搜索/过滤 + 自动跟随 -->
+    <div v-else class="relative flex min-h-0 flex-1 flex-col px-6 pb-6 lg:px-8">
+      <div class="flex shrink-0 items-center gap-2.5">
+        <div
+          class="flex h-[28px] w-[200px] items-center gap-1.5 rounded-[6px] border-[0.5px] border-hairline bg-fill px-2.5 transition-colors focus-within:border-hairline-strong focus-within:bg-card-bg"
+        >
+          <Search class="h-3 w-3 shrink-0 text-ink-muted" />
+          <input
+            ref="logSearchInput"
+            v-model="logQuery"
+            type="text"
+            :placeholder="t('detail.searchLogs')"
+            :aria-label="t('detail.searchLogs')"
+            class="w-full border-none bg-transparent text-[12.5px] leading-none text-ink outline-none placeholder:text-ink-muted"
+            @keydown.esc="logQuery = ''"
+          />
+        </div>
+        <SegGroup
+          v-model="logFilter"
+          class="w-[168px]"
+          fill
+          :options="[
+            { value: 'all', label: t('logs.all') },
+            { value: 'out', label: t('logs.out') },
+            { value: 'err', label: t('logs.err') },
+          ]"
+        />
+        <span class="text-[11px] text-ink-muted" :title="t('detail.truncatedHint')">
+          {{ t("detail.recentCount", { n: recentLogs.length }) }}
+          <template v-if="logQuery">
+            · {{ t("detail.matchCount", { n: matchedLogs.length }) }}
+          </template>
+        </span>
+      </div>
+      <!-- 日志区:外包 relative 定位层,复制按钮浮在区内右上角(不随滚动) -->
+      <div class="relative mt-3 flex min-h-0 flex-1">
+        <div
+          ref="logBody"
+          role="log"
+          :aria-label="t('detail.recentLogs')"
+          class="log-selectable min-h-0 w-full overflow-y-auto rounded-[8px] bg-fill p-4 font-mono text-[11px] leading-relaxed select-text cursor-text"
+          @scroll="onLogScroll"
+        >
+          <div v-for="(log, i) in matchedLogs" :key="i" class="py-[2px] pl-[63px] [text-indent:-63px]">
+            <!-- 时间用普通 inline（HH:MM:SS 等宽天然定宽），inline-block 选区高度与文本行盒不一致 -->
+            <span class="mr-[10px] text-ink-muted">{{ log.time }}</span>
+            <span
+              class="break-words"
+              :class="log.level === 'error' ? 'text-status-error-deep' : 'text-ink-secondary'"
+            >
+              {{ log.msg }}
+            </span>
+          </div>
+          <div v-if="matchedLogs.length === 0" class="py-10 text-center text-ink-muted">
+            {{ logQuery ? t("detail.noLogMatch", { query: logQuery }) : t("detail.noLogs") }}
+          </div>
+        </div>
+        <button
+          type="button"
+          class="absolute right-3 top-3 text-ink-muted transition-colors hover:text-ink"
+          :title="t('detail.copyLogs')"
+          :aria-label="t('detail.copyLogs')"
+          @click="copyLogBundle"
+        >
+          <Check v-if="logCopied" class="h-3.5 w-3.5 text-status-running" />
+          <Copy v-else class="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <!-- 回底浮标：暂停跟随时可见，一键恢复（与画廊日志浮岛同款语义）。
+           圆形下箭头、水平居中悬于日志区中下（left/right+mx-auto 定心，
+           不用 -translate-x-1/2——fade-y 过渡的 transform 会把它顶掉） -->
+      <Transition name="fade-y">
+        <button
+          v-if="followPaused"
+          type="button"
+          class="absolute inset-x-0 bottom-10 mx-auto flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border-[0.5px] border-hairline bg-card-bg text-ink-secondary shadow-[var(--nt-shadow-float)] transition-colors hover:text-ink"
+          :title="t('logs.toBottom')"
+          :aria-label="t('logs.toBottom')"
+          @click="backToBottom"
+        >
+          <ChevronDown class="h-4 w-4" />
+        </button>
+      </Transition>
+    </div>
+  </div>
+</template>

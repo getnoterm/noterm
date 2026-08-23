@@ -1,0 +1,18 @@
+[package]
+name = "noterm-mcp"
+description = "NoTerm MCP 瘦客户端（stdio）：经本地 HTTP API 驱动 GUI 引擎，状态权威源唯一"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+rmcp = { version = "3.1", features = ["server", "transport-io"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+noterm-server.workspace = true
+noterm-engine.workspace = true
