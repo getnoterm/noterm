@@ -7,7 +7,7 @@ import { openExternal } from "@/lib/opener"
 import type { ServiceSnapshot } from "@/lib/types"
 import { STARTING_WINDOW_MS } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
-import { formatUptime, portOfUrl } from "@/lib/utils"
+import { formatUptime, portOfUrl, tildePath } from "@/lib/utils"
 import { useLogsStore } from "@/stores/logs"
 import { serviceActions } from "@/stores/projects"
 
@@ -147,7 +147,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
             class="truncate font-mono text-[11.5px] leading-relaxed text-ink-secondary"
             :title="snapshot.config.path"
           >
-            {{ snapshot.config.path }}
+            {{ tildePath(snapshot.config.path) }}
           </span>
         </div>
       </div>

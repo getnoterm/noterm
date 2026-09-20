@@ -43,11 +43,20 @@ export function formatDateTime(tsMs: number): string {
 }
 
 /**
- * 列表行短路径：/Users/<name> 折叠为 ~（本应用仅 macOS）；超长时从头丢段、
+ * 主目录折叠：/Users/<name> → ~（本应用仅 macOS）。
+ * 展示层统一用 ~ 缩写（截屏/分享不暴露用户名）；悬停 title 与复制
+ * 仍走绝对路径——给 Agent / 同事的交接需要精确值
+ */
+export function tildePath(p: string): string {
+  return p.replace(/^\/Users\/[^/]+/, "~")
+}
+
+/**
+ * 列表行短路径：主目录折叠为 ~ ；超长时从头丢段、
  * 保尾段（末段目录名最有辨识度），前缀 …。超出预算的单段交给 CSS 截断兜底。
  */
 export function shortPath(p: string, max = 46): string {
-  const tilde = p.replace(/^\/Users\/[^/]+/, "~")
+  const tilde = tildePath(p)
   if (tilde.length <= max) return tilde
   const segs = tilde.split("/").filter(Boolean)
   let kept: string[] = []
