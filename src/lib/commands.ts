@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import type { CliSnapshot, CliUserPatch } from "./cliTypes"
 import type {
   DetectedCommand,
   LiveDetail,
@@ -60,4 +61,18 @@ export const api = {
 
   /** 系统辅助功能「降低透明度」当前值（变化经 reduce-transparency 事件推送） */
   reduceTransparency: () => invoke<boolean>("reduce_transparency"),
+
+  // ---------- CLI 工具清单域 ----------
+
+  /** 清单快照（含人工层合并与状态计算） */
+  cliSnapshot: () => invoke<CliSnapshot>("cli_snapshot"),
+
+  /** 触发后台重扫；false = 已有扫描在进行 */
+  cliRescan: () => invoke<boolean>("cli_rescan"),
+
+  /** 查询全部工具最新版本（结果经 cli-event 推送回填） */
+  cliCheckUpdates: () => invoke<void>("cli_check_updates"),
+
+  /** 人工层写入（归因修正/备注/忽略/置顶；仅 GUI 有此入口） */
+  cliSetUser: (key: string, patch: CliUserPatch) => invoke<void>("cli_set_user", { key, patch }),
 }

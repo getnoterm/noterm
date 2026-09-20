@@ -3,6 +3,7 @@
 //! 纯 Rust 实现，不依赖 Tauri。Phase 2 的 `noterm-mcp`（stdio 二进制）
 //! 与 `noterm-app`（GUI）共同复用本 crate，因此任何改动都不得引入 Tauri 依赖。
 
+pub mod cli;
 pub mod engine;
 pub mod error;
 pub mod logfile;
@@ -15,13 +16,15 @@ pub mod stacks;
 pub mod types;
 pub mod url_detect;
 
+pub use cli::{
+    Attribution, AttributionKind, CliEntry, CliEvent, CliSnapshot, CliSource, CliStatus, CliTool,
+    CliUserEntry, CliUserPatch, ManualAttribution,
+};
 pub use engine::Engine;
 pub use error::{EngineError, EngineResult};
 pub use logfile::LogPersistor;
 pub use manifest::DetectedCommand;
-pub use metrics::{
-    Actor, AuditEvent, LiveDetail, MetricsSample, ProcRow, ProbeRecord,
-};
+pub use metrics::{Actor, AuditEvent, LiveDetail, MetricsSample, ProbeRecord, ProcRow};
 pub use ring::RingBuffer;
 pub use service::DEFAULT_STOP_GRACE_MS;
 pub use stacks::StackInfo;

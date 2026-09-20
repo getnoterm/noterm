@@ -6,6 +6,7 @@ import {
   PanelLeft,
   Play,
   Plus,
+  RefreshCw,
   RotateCw,
   Search,
   Square,
@@ -37,6 +38,9 @@ const props = defineProps<{
   batching?: boolean
   /** 批量执行进度：逐项播报"正在启动 2/5" */
   batchProgress?: { done: number; total: number; verb: "start" | "stop" } | null
+  /** 内容域语境：tools 时隐藏「＋」（清单自动扫描完备，无人工添加），
+      显示「检查全部更新」（网络动作显式入口） */
+  contextDomain?: "projects" | "tools"
 }>()
 
 const emit = defineEmits<{
@@ -56,6 +60,7 @@ const emit = defineEmits<{
   revealDetail: []
   copyDetailPath: []
   deleteDetail: []
+  checkCliUpdates: []
 }>()
 
 // ---------- 原生菜单（macOS NSMenu：系统渲染、vibrancy、键盘导航白送） ----------
@@ -265,9 +270,11 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单） -->
+      <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单）；
+           工具域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
       <div v-if="!detailTitle" class="flex shrink-0 items-center gap-0.5">
         <button
+          v-if="contextDomain !== 'tools'"
           type="button"
           class="icon-btn"
           :title="t('title.addProject')"
@@ -276,6 +283,16 @@ onBeforeUnmount(() => {
           @click="showCreateMenu($event)"
         >
           <Plus class="h-4 w-4" />
+        </button>
+        <button
+          v-else
+          type="button"
+          class="icon-btn"
+          :title="t('cli.checkAllUpdates')"
+          tabindex="-1"
+          @click="emit('checkCliUpdates')"
+        >
+          <RefreshCw class="h-4 w-4" />
         </button>
         <button
           type="button"

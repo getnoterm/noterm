@@ -12,11 +12,11 @@ use tokio::sync::broadcast;
 use crate::error::{EngineError, EngineResult};
 use crate::logfile::LogPersistor;
 use crate::metrics::{
-    EVENTS_RING_CAP, METRICS_RING_CAP, PROBE_RING_CAP, Actor, AuditEvent, LiveDetail,
-    MetricsSample, ProcRow, ProbeRecord, sample_tree,
+    Actor, AuditEvent, EVENTS_RING_CAP, LiveDetail, METRICS_RING_CAP, MetricsSample,
+    PROBE_RING_CAP, ProbeRecord, ProcRow, sample_tree,
 };
 use crate::service::{
-    DEFAULT_RESTART_DELAY_MS, DEFAULT_STOP_GRACE_MS, SPAWN_FAIL_PREFIX, Managed, start_service,
+    DEFAULT_RESTART_DELAY_MS, DEFAULT_STOP_GRACE_MS, Managed, SPAWN_FAIL_PREFIX, start_service,
     stop_service,
 };
 use crate::types::{
@@ -35,6 +35,8 @@ pub struct Engine {
     logs_tx: broadcast::Sender<LogEvent>,
     /// 项目集合结构变化（增/删/改配置；不含运行状态）——托盘菜单重建等消费方用
     projects_changed_tx: broadcast::Sender<()>,
+    /// CLI 工具清单域（平行域：独立类型/持久化/事件，不与项目域共享任何结构）
+    pub(crate) cli: crate::cli::CliState,
     /// 持久化互斥：不同项目的启停持各自 op 锁、会并发走到 persist，交错的
     /// tmp 写入 + rename 可能提交被截断的半档（下次启动回退 .bak = 丢全部配置）
     persist_lock: StdMutex<()>,
@@ -79,6 +81,7 @@ impl Engine {
             config_events_tx: broadcast::channel(64).0,
             logs_tx: broadcast::channel(4096).0,
             projects_changed_tx: broadcast::channel(64).0,
+            cli: crate::cli::CliState::new(None, None),
             persist_lock: StdMutex::new(()),
             log_seq: Arc::new(AtomicU64::new(0)),
             persist_path,
@@ -157,6 +160,11 @@ impl Engine {
         engine.events_log = Some(crate::metrics::EventLog::new(
             persist_path.with_file_name("events.jsonl"),
         ));
+        // CLI 域两层持久化（与项目存档同目录；cache 可重建、user 永不）
+        engine.cli = crate::cli::CliState::new(
+            Some(persist_path.with_file_name("cli-cache.json")),
+            Some(persist_path.with_file_name("cli-user.json")),
+        );
         {
             let mut ring = engine.events.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(log) = &engine.events_log {
@@ -223,6 +231,54 @@ impl Engine {
 
     pub fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent> {
         self.logs_tx.subscribe()
+    }
+
+    // ---------- CLI 工具清单域（平行域委托；语义见 cli 模块文档） ----------
+
+    pub fn cli_snapshot(&self) -> crate::cli::CliSnapshot {
+        self.cli.snapshot()
+    }
+
+    /// 扫描是否进行中（UI 显示扫描态 / 端点防重入）
+    pub fn cli_scanning(&self) -> bool {
+        self.cli.scanning()
+    }
+
+    pub fn subscribe_cli_events(&self) -> broadcast::Receiver<crate::cli::CliEvent> {
+        self.cli.subscribe()
+    }
+
+    /// server 查回注册表最新版后的"告知"入口（网络只在边缘）
+    pub fn set_cli_latest(&self, latest: HashMap<String, Option<String>>) {
+        self.cli.set_latest(latest);
+    }
+
+    pub fn report_cli_install(
+        &self,
+        name: &str,
+        package: Option<&str>,
+        version: Option<&str>,
+        agent: &str,
+    ) -> crate::cli::Attribution {
+        self.cli.report_install(name, package, version, agent)
+    }
+
+    /// 人工层写入（仅 GUI；无 HTTP/MCP 入口）
+    pub fn cli_set_user(&self, key: &str, patch: crate::cli::CliUserPatch) -> bool {
+        self.cli.set_user(key, patch)
+    }
+
+    /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
+    /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
+    pub async fn run_cli_scan(self: Arc<Self>) {
+        if self.cli.scanning() {
+            return;
+        }
+        self.cli.set_scanning(true);
+        let path = crate::shellenv::shell_path().await;
+        let fresh = crate::cli::scan::full_scan(&path).await;
+        self.cli.apply_scan(fresh);
+        self.cli.set_scanning(false);
     }
 
     // ---------- 配置管理 ----------
@@ -505,10 +561,16 @@ impl Engine {
     pub fn live_detail(&self, id: &str) -> EngineResult<LiveDetail> {
         let m = self.get(id)?;
         let running = matches!(m.current_state().status, ServiceStatus::Running);
-        let metrics =
-            Self::ring_tail(&self.metrics.lock().unwrap_or_else(|e| e.into_inner()), id, METRICS_RING_CAP);
-        let probes =
-            Self::ring_tail(&self.probes.lock().unwrap_or_else(|e| e.into_inner()), id, PROBE_RING_CAP);
+        let metrics = Self::ring_tail(
+            &self.metrics.lock().unwrap_or_else(|e| e.into_inner()),
+            id,
+            METRICS_RING_CAP,
+        );
+        let probes = Self::ring_tail(
+            &self.probes.lock().unwrap_or_else(|e| e.into_inner()),
+            id,
+            PROBE_RING_CAP,
+        );
         let processes = if running {
             self.proc_rows
                 .lock()
@@ -594,7 +656,12 @@ impl Engine {
                         return None;
                     }
                     let pgid = (*m.running_pg.lock().unwrap_or_else(|e| e.into_inner()))?;
-                    let id = m.config.lock().unwrap_or_else(|e| e.into_inner()).id.clone();
+                    let id = m
+                        .config
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .id
+                        .clone();
                     Some((id, pgid))
                 })
                 .collect()
@@ -863,7 +930,12 @@ impl Engine {
             // 保留真实启动时刻：接管不是新启动
             st.started_at_ms = Some(hint.started_at_ms);
             crate::service::publish(&self.events_tx, &m, st);
-            self.record_event(&id, Actor::System, "adopt", Some(format!("pgid {}", hint.pgid)));
+            self.record_event(
+                &id,
+                Actor::System,
+                "adopt",
+                Some(format!("pgid {}", hint.pgid)),
+            );
             adopted += 1;
         }
         // 无条件落盘一次：派生逻辑把死线索/已删项目的 runtime 段天然刷掉
@@ -942,7 +1014,12 @@ impl Engine {
             );
             // 接管会话的崩溃：run_metrics_watch 对 adopted 终态让位（无法区分
             // 用户停止），由这里以引擎身份记录
-            self.record_event(&id, Actor::System, "crash", message.map(|msg| short_detail(&msg)));
+            self.record_event(
+                &id,
+                Actor::System,
+                "crash",
+                message.map(|msg| short_detail(&msg)),
+            );
             if !eligible || gave_up {
                 continue;
             }
