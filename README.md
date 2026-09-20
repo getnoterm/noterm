@@ -8,7 +8,7 @@ AI agents start local servers all day — dev servers, tunnels, workers — and 
 
 It is not a terminal replacement, and not a server-ops tool. It watches the services on *your* machine.
 
-![NoTerm UI](docs/design/prototype.png)
+![NoTerm — project gallery](docs/assets/screenshot-gallery.png)
 
 ## Features
 
@@ -25,6 +25,8 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 - **System notifications** — get notified when a service crashes or recovers.
 - **Native, accessible** — vibrancy and flat native layout, honors the system *Reduce Transparency* and *Reduce Motion* accessibility settings.
 - **Built for agents first** — the AI-agent interface is a first-class citizen, not an afterthought (see below).
+
+![NoTerm — detail page with live health check](docs/assets/screenshot-detail.png)
 
 ## MCP integration (for AI agents)
 
