@@ -96,12 +96,13 @@ function formatMem(bytes: number): string {
 // 与访问体检的探活条同款视觉语言
 type CpuColumn = { ts_ms: number; cpu: number; cls: string }
 
-/** CPU 分档着色：<5% 中性（空闲是常态，不着色）、5–20 / 20–50 / ≥50 逐级加重 */
+/** CPU 分档着色：<5% 空闲不著色（底下连续灰轨道承担“空仪表”的视觉，
+ *  闲置时是一整条安静的轨道而非碎虚线）、5–20 / 20–50 / ≥50 逐级加重 */
 function cpuBucket(cpu: number): string {
   if (cpu >= 50) return "bg-accent"
   if (cpu >= 20) return "bg-accent opacity-60"
   if (cpu >= 5) return "bg-accent opacity-30"
-  return "bg-fill"
+  return "bg-transparent"
 }
 
 const cpuStrip = computed<CpuColumn[]>(() =>
@@ -236,39 +237,47 @@ function eventTime(tsMs: number): string {
         <!-- 2×2 网格：CPU/内存各占一列，峰值/增量作次行——300px 栏内一行塞
              六段内容必然挤压折行（2026-09-21 截图实测），且溢出会把 rail 撑宽、
              连带详情页出现横向滚动 -->
+        <!-- stat 块：标签行（含峰值/增量注记）在上、大数值在下——次行悬空
+             的排版在两列不等高时显得突兀（2026-09-21 截图实测） -->
         <div class="grid grid-cols-2 gap-x-4">
           <div class="min-w-0">
-            <div class="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span class="text-[11px] text-ink-muted">{{ t("detail.railCpu") }}</span>
-              <span class="font-mono text-[14px] font-semibold text-ink">
-                {{ latestSample ? latestSample.cpu_percent.toFixed(1) : "0.0" }}<small class="text-[10.5px] font-normal text-ink-muted">%</small>
+            <div class="flex items-baseline gap-1.5 whitespace-nowrap text-[11px] text-ink-muted">
+              <span>{{ t("detail.railCpu") }}</span>
+              <span v-if="peakCpu !== null">
+                · {{ t("detail.railPeak") }} <span class="font-mono">{{ peakCpu.toFixed(1) }}%</span>
               </span>
             </div>
-            <div v-if="peakCpu !== null" class="whitespace-nowrap text-[10.5px] text-ink-muted">
-              {{ t("detail.railPeak") }} <span class="font-mono">{{ peakCpu.toFixed(1) }}%</span>
+            <div class="whitespace-nowrap font-mono text-[14px] font-semibold text-ink">
+              {{ latestSample ? latestSample.cpu_percent.toFixed(1) : "0.0" }}<small class="text-[10.5px] font-normal text-ink-muted">%</small>
             </div>
           </div>
           <div class="min-w-0">
-            <div class="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span class="text-[11px] text-ink-muted">{{ t("detail.railMem") }}</span>
-              <span class="font-mono text-[14px] font-semibold text-ink">
-                {{ latestSample ? formatMem(latestSample.mem_bytes) : t("detail.railIdle") }}
-              </span>
+            <div class="flex items-baseline gap-1.5 whitespace-nowrap text-[11px] text-ink-muted">
+              <span>{{ t("detail.railMem") }}</span>
+              <span v-if="memDelta" class="font-mono">{{ memDelta }}</span>
             </div>
-            <div v-if="memDelta" class="font-mono whitespace-nowrap text-[10.5px] text-ink-muted">
-              {{ memDelta }}
+            <div class="whitespace-nowrap font-mono text-[14px] font-semibold text-ink">
+              {{ latestSample ? formatMem(latestSample.mem_bytes) : t("detail.railIdle") }}
             </div>
           </div>
         </div>
-        <!-- 强度条带：一格一采样（3s），越亮 = 越忙；悬停看时刻与占用 -->
-        <div v-if="cpuStrip.length > 0" class="mt-2 flex gap-px" role="img" :aria-label="resourceTip">
-          <span
-            v-for="(col, i) in cpuStrip"
-            :key="i"
-            class="nt-tip nt-tip-end h-1 min-w-0 flex-1 rounded-[1px]"
-            :class="col.cls"
-            :data-tip="cpuColumnTitle(col)"
-          />
+        <!-- 强度条带：连续灰轨道读作“空仪表”，忙的采样以亮柱浮在其上；
+             一格一采样（3s），悬停看时刻与占用 -->
+        <div
+          v-if="cpuStrip.length > 0"
+          class="relative mt-2.5 h-1 rounded-[2px] bg-fill"
+          role="img"
+          :aria-label="resourceTip"
+        >
+          <div class="absolute inset-0 flex gap-px">
+            <span
+              v-for="(col, i) in cpuStrip"
+              :key="i"
+              class="nt-tip nt-tip-end h-full min-w-0 flex-1 rounded-[1px]"
+              :class="col.cls"
+              :data-tip="cpuColumnTitle(col)"
+            />
+          </div>
         </div>
         <div v-if="procRows.length > 0" class="mt-2.5 font-mono text-[12px]">
           <div
