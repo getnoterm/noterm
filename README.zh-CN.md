@@ -1,0 +1,126 @@
+# NoTerm
+
+**No terminal, just run.** AI 编程时代的本地服务控制面板（macOS）。
+
+[English](README.md) | 简体中文
+
+AI Agent 每天都在启动本地服务——dev server、隧道、worker——但人对它们一无所知。NoTerm 给你（和你的 Agent）一个唯一的事实来源：**这个本地服务还活着吗、怎么访问它**。
+
+它不是终端替代品，也不是服务器运维工具。它只看护*你这台机器*上的服务。
+
+![NoTerm UI](docs/design/prototype.png)
+
+## 功能特性
+
+- **人话状态**——每个项目一张卡片，用大白话描述状态（运行中 / 启动中 / 已停止 / 无法启动），附端口、路径与运行时长。详情一步可达，但绝不逼你看。
+- **实时体检**——详情页实时看护每个服务：访问入口 HTTP 探活（状态码、延迟、近期历史条带）、CPU 强度条带与窗口峰值、进程树内存、逐进程 CPU/内存明细。
+- **动态时间线**——每个操作都归因到操作者（GUI / API / MCP / 系统）：启动、停止、重启、崩溃、自动识别的访问入口、接管的进程。谁在什么时候做了什么，一眼可见。
+- **启动、停止、重启**——卡片上、详情页、菜单栏托盘，或批量启停。
+- **访问入口自动识别**——从服务日志里学习 URL（兜底扫监听端口）；手动填写的入口永不被覆盖。
+- **崩溃自动重启**——按项目可选：不重启 / 仅失败时 / 总是，带退避与连崩熔断。
+- **清单识别**——把目录丢给 NoTerm，自动推断启动命令（`package.json` 及 pnpm/yarn/bun 锁文件、`Cargo.toml`、Docker Compose、Python 入口），顺带识别技术栈与锁定版本（`.nvmrc`、`engines.node`、`rust-toolchain`、`requires-python`、`.python-version`）。
+- **实时日志**——浮动日志面板与项目日志视图，支持搜索；自动剥离 ANSI 色码。
+- **菜单栏托盘**——聚合运行计数与逐项目启停/打开，无需切窗口。关闭窗口后 NoTerm 常驻 Dock 与托盘，服务继续运行。
+- **标签与搜索**——按标签分组，按名称/命令/路径/标签过滤。
+- **系统通知**——服务崩溃或恢复时收到系统级通知。
+- **原生且无障碍**——毛玻璃与原生平铺布局，跟随系统「降低透明度」「减弱动态效果」设置。
+- **Agent 第一公民**——AI Agent 接口是一等公民，不是附加品（见下）。
+
+## MCP 集成（给 AI Agent 用）
+
+NoTerm 自带 MCP 服务器（`noterm-mcp`），经本地 HTTP API 与应用对话。你的 Agent 获得 9 个工具：`list`、`create`、`update`、`start`、`stop`、`restart`、`status`、`logs`、`url`。
+
+打开 **NoTerm → ⋯ → 设置…** 即可拿到端口、访问令牌和可直接粘贴的配置片段。
+
+**Claude Code（命令行）**
+
+```bash
+claude mcp add noterm -- /path/to/noterm-mcp
+```
+
+**Codex（`~/.codex/config.toml`）**
+
+```toml
+[mcp_servers.noterm]
+command = "/path/to/noterm-mcp"
+```
+
+**ZCode / Cursor（`mcp.json`）**
+
+```json
+{
+  "mcpServers": {
+    "noterm": { "command": "/path/to/noterm-mcp" }
+  }
+}
+```
+
+MCP 服务器是瘦客户端：全部状态都在运行中的 NoTerm 应用里，Agent 看到的就是你看到的。Agent 的操作会在动态时间线里归因为 `MCP`。
+
+安全：API 只绑定 `127.0.0.1`，要求持有令牌（设置页展示），并拒绝跨站请求。
+
+## 安装
+
+> NoTerm 要求 macOS 13+。不支持 Windows/Linux。
+
+**下载**：从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg`，把 NoTerm 拖入 Applications 即可。
+
+**从源码构建：**
+
+```bash
+# 前置：Rust (stable)、pnpm、Xcode Command Line Tools
+pnpm install
+pnpm tauri:build        # 产物在 target/release/bundle/ 下的 .app / .dmg
+```
+
+本地构建的副本无需任何额外步骤（不会被隔离）。
+
+### macOS Gatekeeper 说明
+
+NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID）。首次打开**下载**的副本时，macOS 可能提示「无法验证开发者」。两种放行方式任选：
+
+- 在终端执行 `xattr -cr /Applications/NoTerm.app`；或
+- 打开 **系统设置 → 隐私与安全性**，下滑点击 **仍要打开**。
+
+该提示只出现在下载的副本上——自己构建的不受影响。
+
+## 开发
+
+技术栈：Tauri 2 + Rust + TypeScript + Vue 3 + Vite + Pinia + Tailwind CSS v4。
+
+```bash
+pnpm install          # 安装前端依赖
+pnpm tauri:dev        # 桌面应用开发模式
+pnpm check:all        # 提交前门禁：Biome + vue-tsc + cargo check
+pnpm lint             # Biome（lint + 格式检查）
+pnpm format           # Biome 格式化
+pnpm build            # vue-tsc + vite 构建
+
+cargo fmt             # Rust 格式化
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pnpm test:web         # 前端冒烟测试（vitest）
+```
+
+不碰 UI 做端到端验收：
+
+```bash
+NOTERM_SEED_DEMO=1 pnpm tauri:dev   # 注入演示项目并自启
+```
+
+## 架构
+
+```
+crates/noterm-engine/  # 进程引擎：生命周期、日志管道、指标、探活（纯 Rust，不依赖 Tauri）
+crates/noterm-server/  # 本地 HTTP/WS API（axum）——面向 Agent 的接口面
+crates/noterm-mcp/     # MCP stdio 二进制——HTTP API 之上的瘦客户端
+src-tauri/             # Tauri 壳（窗口、托盘、通知、菜单）
+src/                   # Vue 3 前端
+docs/design/           # UI 原型（docs/design/v5/ 为当前有效规范）
+```
+
+应用内的唯一 Engine 实例持有全部状态；HTTP API 与 UI 都是同一事实来源的视图。
+
+## 许可证
+
+MIT（暂定——发布前可能调整）。
