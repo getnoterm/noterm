@@ -1,0 +1,617 @@
+//! CLI 工具清单域：类型、状态容器与事件。
+//!
+//! 与项目域（`crate::types`）严格分域：CLI 是"安装进环境的工具"，没有
+//! 启动命令/访问入口语义，不进 `ProjectConfig`/`PersistedStore`。
+//! 数据分两层落盘：
+//! - `cli-cache.json`：扫描事实（清单/来源/版本/时间戳/自动归因），可全量重建；
+//! - `cli-user.json`：人工层（备注/归因修正/忽略/置顶），身份键索引、永不重建。
+//!
+//! 铁律（见知识库《CLI管理-架构设计.md》）：
+//! - 状态权威源唯一：本模块的快照是 GUI/HTTP/MCP 三路消费者的同一份数据；
+//! - 网络只在边缘：最新版本查询由 server 拉回后经 [`CliState::set_latest`]
+//!   "告知"本模块，引擎自己不发请求；
+//! - 归因置信度只升不降：Manual > Agent > Inferred > Unknown。
+
+pub mod attribution;
+pub mod scan;
+pub mod status;
+pub mod store;
+
+pub use attribution::Evidence;
+pub use status::{CliStatus, compare_version};
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+/// 工具的安装来源（扫描归因；serde snake_case，新增来源 additive）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliSource {
+    Homebrew,
+    Npm,
+    Cargo,
+    Pipx,
+    Go,
+    /// 独立二进制 / 官方安装脚本落下、不属于任何已知包管理器
+    Standalone,
+    Unknown,
+}
+
+impl CliSource {
+    /// 身份键与 UI 短标签用的稳定短名
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Homebrew => "brew",
+            Self::Npm => "npm",
+            Self::Cargo => "cargo",
+            Self::Pipx => "pipx",
+            Self::Go => "go",
+            Self::Standalone => "bin",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 安装归因（自动层结果；人工修正存 [`CliUserEntry::attribution`]，快照时覆盖）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attribution {
+    pub kind: AttributionKind,
+    /// Agent 上报或人工修正注明的 Agent 名（如 "Claude Code"）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 证据描述（"brew install gh · 时间吻合" / "npm 日志：非交互安装"），
+    /// 仅推断级携带——文案层永不把推断装作事实
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+}
+
+impl Attribution {
+    pub fn unknown() -> Self {
+        Self {
+            kind: AttributionKind::Unknown,
+            agent: None,
+            evidence: None,
+            at_ms: None,
+        }
+    }
+
+    /// 置信度序：数值越大越可信。合并只允许向上。
+    pub(crate) fn rank(&self) -> u8 {
+        match self.kind {
+            AttributionKind::Manual => 4,
+            AttributionKind::Agent => 3,
+            AttributionKind::Inferred => 2,
+            AttributionKind::Unknown => 1,
+        }
+    }
+}
+
+impl Default for Attribution {
+    fn default() -> Self {
+        Self::unknown()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributionKind {
+    /// 人工修正（终局，任何自动来源不再改写）
+    Manual,
+    /// Agent 经 MCP 上报
+    Agent,
+    /// 历史/npm 日志等事后取证推断
+    Inferred,
+    Unknown,
+}
+
+/// 人工修正的归因值（cli-user.json 落盘）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManualAttribution {
+    Mine,
+    Ai {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
+}
+
+/// 扫描事实（cli-cache.json 的条目；全部可再生，删档重扫即恢复）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliTool {
+    /// 身份键：`{来源}:{包名或规范名}:{bin 名}`——不用绝对路径，nvm 切版本后不失联
+    pub key: String,
+    pub name: String,
+    pub path: String,
+    pub source: CliSource,
+    /// 包管理器里的包名（scoped 包与 bin 名不同：claude ← @anthropic-ai/claude-code）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    pub version: Option<String>,
+    /// 注册表最新版（server 查回后写入；None = 未检查）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    /// APFS birthtime（安装时间的最佳近似）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_at_ms: Option<u64>,
+    /// Spotlight kMDItemLastUsedDate（尽力而为；索引关闭时为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at_ms: Option<u64>,
+    #[serde(default)]
+    pub attribution: Attribution,
+}
+
+/// 人工层条目（cli-user.json；只有"人"能写，无 HTTP/MCP 写入口）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliUserEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<ManualAttribution>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+/// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliUserPatch {
+    pub note: Option<Option<String>>,
+    /// Some(None) = 清除人工归因；Some(Some(m)) = 设定
+    pub attribution: Option<Option<ManualAttribution>>,
+    pub ignored: Option<bool>,
+    pub pinned: Option<bool>,
+}
+
+/// 快照条目：扫描事实 + 人工层合并（note/pinned/人工归因）+ 状态计算。
+/// 消费者拿到即用，不再自算状态、不再查人工层。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CliEntry {
+    pub tool: CliTool,
+    pub status: CliStatus,
+    /// 人工层备注（None = 未写）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 人工层置顶
+    pub pinned: bool,
+}
+
+/// 全量快照（清单域小，事件后整拉即可，不做增量协议）
+#[derive(Debug, Clone, Serialize)]
+pub struct CliSnapshot {
+    pub tools: Vec<CliEntry>,
+    pub seq: u64,
+}
+
+/// 清单变更事件：载荷只有 seq，消费方收到后拉全量快照
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CliEvent {
+    pub seq: u64,
+}
+
+/// CLI 域状态容器（Engine 组合持有；自身线程安全）
+pub struct CliState {
+    tools: StdMutex<HashMap<String, CliTool>>,
+    user: StdMutex<HashMap<String, CliUserEntry>>,
+    tx: broadcast::Sender<CliEvent>,
+    seq: AtomicU64,
+    scanning: AtomicBool,
+    cache_path: Option<PathBuf>,
+    user_path: Option<PathBuf>,
+    persist_lock: StdMutex<()>,
+}
+
+impl CliState {
+    pub fn new(cache_path: Option<PathBuf>, user_path: Option<PathBuf>) -> Self {
+        let s = Self {
+            tools: StdMutex::new(HashMap::new()),
+            user: StdMutex::new(HashMap::new()),
+            tx: broadcast::channel(64).0,
+            seq: AtomicU64::new(0),
+            scanning: AtomicBool::new(false),
+            cache_path,
+            user_path,
+            persist_lock: StdMutex::new(()),
+        };
+        s.load_from_disk();
+        s
+    }
+
+    /// 载入两层持久化；坏档降级为空（cache 可重建、user 丢失仅丢标注，都不阻断启动）
+    fn load_from_disk(&self) {
+        if let Some(p) = &self.user_path
+            && let Ok(json) = std::fs::read_to_string(p)
+            && let Ok(file) = serde_json::from_str::<store::CliUserFile>(&json)
+        {
+            *self.user.lock().unwrap_or_else(|e| e.into_inner()) = file.entries;
+        }
+        if let Some(p) = &self.cache_path
+            && let Ok(json) = std::fs::read_to_string(p)
+            && let Ok(file) = serde_json::from_str::<store::CliCacheFile>(&json)
+        {
+            *self.tools.lock().unwrap_or_else(|e| e.into_inner()) =
+                file.tools.into_iter().map(|t| (t.key.clone(), t)).collect();
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CliEvent> {
+        self.tx.subscribe()
+    }
+
+    fn bump(&self) -> u64 {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.tx.send(CliEvent { seq });
+        seq
+    }
+
+    /// 合并快照：机器事实 + 人工层（人工归因为终局覆盖）+ 状态 + 排序
+    pub fn snapshot(&self) -> CliSnapshot {
+        let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let user = self.user.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::types::now_ms();
+        let mut entries: Vec<CliEntry> = tools
+            .values()
+            .map(|t| {
+                let mut merged = t.clone();
+                let user = user.get(&t.key);
+                if let Some(u) = user
+                    && let Some(m) = &u.attribution
+                {
+                    merged.attribution = manual_to_attribution(m);
+                }
+                let status = status::compute(&merged, user, now);
+                CliEntry {
+                    tool: merged,
+                    status,
+                    note: user.and_then(|u| u.note.clone()),
+                    pinned: user.is_some_and(|u| u.pinned),
+                }
+            })
+            .collect();
+        status::sort_entries(&mut entries);
+        CliSnapshot {
+            tools: entries,
+            seq: self.seq.load(Ordering::SeqCst),
+        }
+    }
+
+    pub fn user_entry_of(&self, key: &str) -> Option<CliUserEntry> {
+        self.user
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    /// 人工层写入（仅 GUI 走到；无 HTTP/MCP 入口）；true = 找到了工具
+    pub fn set_user(&self, key: &str, patch: CliUserPatch) -> bool {
+        let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
+        if !self
+            .tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(key)
+            && patch != CliUserPatch::default()
+        {
+            return false;
+        }
+        let entry = user.entry(key.to_string()).or_default();
+        if let Some(note) = patch.note {
+            entry.note = note;
+        }
+        if let Some(attr) = patch.attribution {
+            entry.attribution = attr;
+        }
+        if let Some(ignored) = patch.ignored {
+            entry.ignored = ignored;
+        }
+        if let Some(pinned) = patch.pinned {
+            entry.pinned = pinned;
+        }
+        drop(user);
+        self.persist_user();
+        self.bump();
+        true
+    }
+
+    /// server 查回注册表最新版后的"告知"入口：只更新 latest，不触碰其他事实。
+    /// `latest` 以身份键索引；查不到的键不写（保留旧值），传 None 值 = 标记未检查。
+    pub fn set_latest(&self, latest: HashMap<String, Option<String>>) {
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, value) in latest {
+            if let Some(t) = tools.get_mut(&key) {
+                t.latest = value;
+            }
+        }
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+    }
+
+    /// Agent 安装上报（MCP → HTTP → 此处）：按 bin 名或包名认领工具，
+    /// 认领不到时记一条待认领存根（下次扫描收编），归因按证据合并只升不降。
+    pub fn report_install(
+        &self,
+        name: &str,
+        package: Option<&str>,
+        version: Option<&str>,
+        agent: &str,
+    ) -> Attribution {
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::types::now_ms();
+        let existing_key = tools
+            .values()
+            .find(|t| t.name == name || package.is_some_and(|p| t.package.as_deref() == Some(p)))
+            .map(|t| t.key.clone());
+        let key = existing_key.unwrap_or_else(|| scan::stub_key(name, package));
+        let tool = tools.entry(key.clone()).or_insert_with(|| CliTool {
+            key: key.clone(),
+            name: name.to_string(),
+            path: String::new(),
+            source: CliSource::Unknown,
+            package: package.map(str::to_string),
+            version: None,
+            latest: None,
+            installed_at_ms: None,
+            last_used_at_ms: None,
+            attribution: Attribution::unknown(),
+        });
+        if version.is_some() && tool.version.is_none() {
+            tool.version = version.map(str::to_string);
+        }
+        if tool.installed_at_ms.is_none() {
+            tool.installed_at_ms = Some(now);
+        }
+        let merged = attribution::merge(
+            tool.attribution.clone(),
+            Evidence::AgentReport {
+                agent: agent.to_string(),
+                at_ms: now,
+            },
+        );
+        tool.attribution = merged.clone();
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+        merged
+    }
+
+    /// 一次完整扫描的结果并入：事实字段以新扫描为准；`latest` 与自动归因
+    /// 保留旧值除非新证据更强（重扫不能把查过的最新版丢回"未检查"）。
+    /// 上报存根（pending）按 name/package 收编进真身；本轮没扫到的
+    /// pending 存根保留（安装可能仍在进行），其余消失的工具（已卸载）移除。
+    /// 返回是否真的有变化（无变化不落盘不广播，避免后台扫描刷事件）。
+    pub fn apply_scan(&self, fresh: HashMap<String, CliTool>) -> bool {
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        // 旧 pending 存根，按 (name, package) 索引
+        let pending: HashMap<(String, Option<String>), CliTool> = tools
+            .iter()
+            .filter(|(k, _)| k.starts_with("pending:"))
+            .map(|(_, t)| ((t.name.clone(), t.package.clone()), t.clone()))
+            .collect();
+
+        let mut merged: HashMap<String, CliTool> = HashMap::new();
+        for (key, mut new_tool) in fresh {
+            // 收编匹配的上报存根（归因带入真身）
+            if new_tool.attribution.kind == AttributionKind::Unknown
+                && let Some(stub) = pending.get(&(new_tool.name.clone(), new_tool.package.clone()))
+            {
+                new_tool.attribution = stub.attribution.clone();
+                if new_tool.installed_at_ms.is_none() {
+                    new_tool.installed_at_ms = stub.installed_at_ms;
+                }
+            }
+            if let Some(old) = tools.get(&key) {
+                if new_tool.latest.is_none() {
+                    new_tool.latest = old.latest.clone();
+                }
+                new_tool.attribution = attribution::merge_attribution(
+                    old.attribution.clone(),
+                    new_tool.attribution.clone(),
+                );
+            }
+            merged.insert(key, new_tool);
+        }
+        // 未被收编的 pending 存根保留（安装可能仍未完成或不在扫描范围）
+        let mut fresh_ids: std::collections::HashSet<(String, Option<String>)> = merged
+            .values()
+            .map(|t| (t.name.clone(), t.package.clone()))
+            .collect();
+        for ((name, package), stub) in pending {
+            if !fresh_ids.contains(&(name.clone(), package.clone())) {
+                fresh_ids.insert((name, package));
+                merged.insert(stub.key.clone(), stub);
+            }
+        }
+        if *tools == merged {
+            return false;
+        }
+        *tools = merged;
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+        true
+    }
+
+    /// 扫描进行中标记（防重入；UI 可显示扫描态）
+    pub fn scanning(&self) -> bool {
+        self.scanning.load(Ordering::SeqCst)
+    }
+
+    pub fn set_scanning(&self, v: bool) {
+        self.scanning.store(v, Ordering::SeqCst);
+    }
+
+    fn persist_cache(&self) {
+        let Some(path) = &self.cache_path else { return };
+        let tools: Vec<CliTool> = self
+            .tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let file = store::CliCacheFile { version: 1, tools };
+        let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store::write_json_atomic(path, &file);
+    }
+
+    fn persist_user(&self) {
+        let Some(path) = &self.user_path else { return };
+        let file = store::CliUserFile {
+            version: 1,
+            entries: self.user.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        };
+        let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store::write_json_atomic(path, &file);
+    }
+}
+
+fn manual_to_attribution(m: &ManualAttribution) -> Attribution {
+    match m {
+        ManualAttribution::Mine => Attribution {
+            kind: AttributionKind::Manual,
+            agent: None,
+            evidence: None,
+            at_ms: None,
+        },
+        ManualAttribution::Ai { agent } => Attribution {
+            kind: AttributionKind::Manual,
+            agent: agent.clone(),
+            evidence: None,
+            at_ms: None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(key: &str, name: &str) -> CliTool {
+        CliTool {
+            key: key.into(),
+            name: name.into(),
+            path: format!("/bin/{name}"),
+            source: CliSource::Standalone,
+            package: None,
+            version: Some("1.0.0".into()),
+            latest: None,
+            installed_at_ms: None,
+            last_used_at_ms: None,
+            attribution: Attribution::unknown(),
+        }
+    }
+
+    #[test]
+    fn source_tag_is_stable() {
+        assert_eq!(CliSource::Homebrew.tag(), "brew");
+        assert_eq!(CliSource::Standalone.tag(), "bin");
+    }
+
+    #[test]
+    fn user_layer_overrides_attribution_and_flags() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-test-{}", std::process::id()));
+        let state = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+        state.apply_scan(HashMap::from([("bin:x:x".into(), tool("bin:x:x", "x"))]));
+
+        let ok = state.set_user(
+            "bin:x:x",
+            CliUserPatch {
+                note: Some(Some("内部工具".into())),
+                attribution: Some(Some(ManualAttribution::Mine)),
+                ignored: Some(true),
+                pinned: None,
+            },
+        );
+        assert!(ok);
+
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1);
+        let e = &snap.tools[0];
+        assert_eq!(e.tool.attribution.kind, AttributionKind::Manual);
+        assert_eq!(e.note.as_deref(), Some("内部工具"));
+        assert_eq!(e.status, CliStatus::Ignored);
+
+        // 重建实例（模拟清缓存重扫）：人工层从 user.json 恢复，不丢
+        let state2 = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+        let snap2 = state2.snapshot();
+        assert_eq!(
+            snap2.tools[0].tool.attribution.kind,
+            AttributionKind::Manual
+        );
+        assert!(snap2.tools[0].note.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_latest_only_touches_latest() {
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([("npm:a:a".into(), {
+            let mut t = tool("npm:a:a", "a");
+            t.source = CliSource::Npm;
+            t.package = Some("a".into());
+            t
+        })]));
+        state.set_latest(HashMap::from([("npm:a:a".into(), Some("2.0.0".into()))]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.0.0"));
+        assert_eq!(snap.tools[0].tool.version.as_deref(), Some("1.0.0"));
+        assert_eq!(snap.tools[0].status, CliStatus::UpdateAvailable);
+    }
+
+    #[test]
+    fn report_install_creates_stub_and_upgrades() {
+        let state = CliState::new(None, None);
+        let a1 = state.report_install("newcli", Some("newcli"), Some("0.1.0"), "Claude Code");
+        assert_eq!(a1.kind, AttributionKind::Agent);
+        assert_eq!(a1.agent.as_deref(), Some("Claude Code"));
+
+        // 二次上报不降级已有归因；扫描收编存根后上报依然保持 Agent
+        let mut t = tool(&scan::stub_key("newcli", Some("newcli")), "newcli");
+        t.attribution = a1.clone();
+        state.apply_scan(HashMap::from([(
+            scan::stub_key("newcli", Some("newcli")),
+            t,
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.attribution.kind, AttributionKind::Agent);
+        assert_eq!(snap.tools[0].tool.version.as_deref(), Some("0.1.0"));
+    }
+
+    #[test]
+    fn apply_scan_preserves_latest_and_upgrades_attribution() {
+        let state = CliState::new(None, None);
+        let mut old = tool("brew:gh", "gh");
+        old.source = CliSource::Homebrew;
+        old.latest = Some("2.101.0".into());
+        state.apply_scan(HashMap::from([("brew:gh".into(), old)]));
+
+        let mut fresh = tool("brew:gh", "gh");
+        fresh.source = CliSource::Homebrew;
+        fresh.attribution = Attribution {
+            kind: AttributionKind::Inferred,
+            agent: None,
+            evidence: Some("brew install gh".into()),
+            at_ms: None,
+        };
+        state.apply_scan(HashMap::from([("brew:gh".into(), fresh)]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.101.0"));
+        assert_eq!(
+            snap.tools[0].tool.attribution.kind,
+            AttributionKind::Inferred
+        );
+
+        // 卸载消失
+        state.apply_scan(HashMap::new());
+        assert!(state.snapshot().tools.is_empty());
+    }
+}

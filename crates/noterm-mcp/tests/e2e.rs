@@ -152,6 +152,8 @@ async fn mcp_stdio_end_to_end() {
         "noterm_status",
         "noterm_logs",
         "noterm_url",
+        "noterm_cli_list",
+        "noterm_cli_report_install",
     ] {
         assert!(
             names.contains(&expected),
@@ -329,6 +331,31 @@ async fn mcp_stdio_end_to_end() {
     );
 
     // 收尾：杀掉 MCP 子进程（sleep 60 已被 stop）
+
+    // 12. CLI 闭环：上报安装 → 清单立即可见（Agent 归因高置信）
+    let text = call_tool(
+        &mut stdin,
+        &mut reader,
+        14,
+        "noterm_cli_report_install",
+        json!({
+            "name": "e2e-cli",
+            "package": "e2e-cli",
+            "version": "0.1.0",
+            "source": "npm",
+            "agent": "E2E Agent"
+        }),
+    )
+    .await;
+    assert!(text.contains("recorded"), "上报应成功: {text}");
+    assert!(text.contains("agent"), "归因应为 agent 级: {text}");
+
+    // 13. noterm_cli_list：清单里有刚上报的工具与版本
+    let text = call_tool(&mut stdin, &mut reader, 15, "noterm_cli_list", json!({})).await;
+    assert!(text.contains("e2e-cli"), "清单应含上报的工具: {text}");
+    assert!(text.contains("0.1.0"), "清单应含上报版本: {text}");
+    assert!(text.contains("E2E Agent"), "清单应含 Agent 归因: {text}");
+
     let _ = child.kill().await;
 }
 

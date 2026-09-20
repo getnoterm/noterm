@@ -1,0 +1,67 @@
+/**
+ * CLI 工具清单域类型：与 crates/noterm-engine/src/cli/mod.rs 的 serde 形状一一对应
+ * （snake_case；新增来源 additive，前端遇到未知来源按 unknown 兜底）。
+ */
+
+export type CliSource = "homebrew" | "npm" | "cargo" | "pipx" | "go" | "standalone" | "unknown"
+
+export type CliStatus =
+  | "update_available"
+  | "recently_installed"
+  | "rarely_used"
+  | "up_to_date"
+  | "not_checked"
+  | "ignored"
+
+export type AttributionKind = "manual" | "agent" | "inferred" | "unknown"
+
+/** 安装归因（人工修正在快照层已覆盖为 manual） */
+export interface Attribution {
+  kind: AttributionKind
+  agent?: string
+  evidence?: string
+  at_ms?: number
+}
+
+/** 扫描事实 + 人工层合并后的工具条目 */
+export interface CliTool {
+  key: string
+  name: string
+  path: string
+  source: CliSource
+  package?: string
+  version?: string
+  latest?: string
+  installed_at_ms?: number
+  last_used_at_ms?: number
+  attribution: Attribution
+}
+
+/** 快照条目：引擎算好状态与人工层字段，前端直接消费 */
+export interface CliEntry {
+  tool: CliTool
+  status: CliStatus
+  note?: string
+  pinned: boolean
+}
+
+export interface CliSnapshot {
+  tools: CliEntry[]
+  seq: number
+}
+
+/** CLI 清单变更事件（载荷只有 seq，收到后全量重拉） */
+export interface CliEvent {
+  seq: number
+}
+
+/** 人工修正归因的值（serde externally tagged：unit 变体是裸字符串） */
+export type ManualAttribution = "mine" | { ai: { agent?: string } }
+
+/** 人工层写补丁：null = 不改动该字段；attribution 里 null = 清除人工归因 */
+export interface CliUserPatch {
+  note?: string | null
+  attribution?: ManualAttribution | null
+  ignored?: boolean
+  pinned?: boolean
+}

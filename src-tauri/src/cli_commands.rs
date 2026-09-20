@@ -1,0 +1,56 @@
+//! CLI 工具清单域的 Tauri 命令层。
+//!
+//! 遵循 lib.rs 的状态权威源原则：全部经 GUI 进程内的 Engine 实例；
+//! 最新版查询（联网）走 noterm-server 的注册表层，结果仍写回引擎。
+
+use std::sync::{Arc, Mutex};
+
+use noterm_engine::{CliSnapshot, CliUserPatch};
+
+use crate::{AppState, CmdResult, engine_of};
+
+/// 清单快照（含人工层合并与状态计算；前端不再自算状态）
+#[tauri::command]
+pub fn cli_snapshot(state: tauri::State<'_, Mutex<AppState>>) -> CliSnapshot {
+    engine_of(&state).cli_snapshot()
+}
+
+/// 触发一次后台重扫（防重入；结果经 cli-event 全局事件推送）。
+/// 返回 false = 已有扫描在进行。
+#[tauri::command]
+pub async fn cli_rescan(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<bool> {
+    let engine = engine_of(&state);
+    if engine.cli_scanning() {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn(async move {
+        engine.run_cli_scan().await;
+    });
+    Ok(true)
+}
+
+/// 查询全部工具的最新版本（注册表 → 引擎 set_latest → cli-event 推送）。
+/// 异步触发即返回；网络只在此命令与 server 端点两处出现。
+#[tauri::command]
+pub async fn cli_check_updates(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<()> {
+    let engine = engine_of(&state);
+    let registry = Arc::new(noterm_server::cli_registry::Registry::from_env());
+    tauri::async_runtime::spawn(async move {
+        noterm_server::check_latest_once(&engine, &registry).await;
+    });
+    Ok(())
+}
+
+/// 人工层写入（归因修正/备注/忽略/置顶）——仅 GUI 有此入口，Agent 无权改写
+#[tauri::command]
+pub fn cli_set_user(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: String,
+    patch: CliUserPatch,
+) -> CmdResult<()> {
+    if engine_of(&state).cli_set_user(&key, patch) {
+        Ok(())
+    } else {
+        Err("工具不存在，可能已被卸载".to_string())
+    }
+}

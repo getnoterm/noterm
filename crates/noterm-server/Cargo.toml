@@ -12,6 +12,8 @@ axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# CLI 最新版注册表查询（rustls，与 engine 的探活 client 同版本同 feature 集）
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
