@@ -185,7 +185,7 @@ function eventTime(tsMs: number): string {
     <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railProbe") }}</h3>
-        <InfoTip :text="t('detail.railProbeHint')" />
+        <InfoTip :text="t('detail.railProbeHint')" end />
       </div>
       <template v-if="url && running">
         <div class="flex items-center gap-2.5">
@@ -231,7 +231,7 @@ function eventTime(tsMs: number): string {
     <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railResource") }}</h3>
-        <InfoTip :text="resourceTip" />
+        <InfoTip :text="resourceTip" end />
       </div>
       <template v-if="running">
         <!-- 2×2 网格：CPU/内存各占一列，峰值/增量作次行——300px 栏内一行塞
@@ -305,7 +305,7 @@ function eventTime(tsMs: number): string {
     <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-1.5 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railEvents") }}</h3>
-        <InfoTip :text="t('detail.railEventsHint')" />
+        <InfoTip :text="t('detail.railEventsHint')" end />
       </div>
       <!-- 展开态高度封顶：全部事件在自己的容器内滚动，面板不随事件数无限生长 -->
       <div
