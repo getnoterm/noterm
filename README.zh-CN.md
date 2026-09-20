@@ -8,7 +8,7 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 
 它不是终端替代品，也不是服务器运维工具。它只看护*你这台机器*上的服务。
 
-![NoTerm UI](docs/design/prototype.png)
+![NoTerm — 项目画廊](docs/assets/screenshot-gallery.png)
 
 ## 功能特性
 
@@ -25,6 +25,8 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 - **系统通知**——服务崩溃或恢复时收到系统级通知。
 - **原生且无障碍**——毛玻璃与原生平铺布局，跟随系统「降低透明度」「减弱动态效果」设置。
 - **Agent 第一公民**——AI Agent 接口是一等公民，不是附加品（见下）。
+
+![NoTerm — 详情页与实时体检](docs/assets/screenshot-detail.png)
 
 ## MCP 集成（给 AI Agent 用）
 
