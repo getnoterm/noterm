@@ -11,7 +11,7 @@ import { openExternal } from "@/lib/opener"
 import { stackBg, stackColor } from "@/lib/stacks"
 import type { ServiceSnapshot } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
-import { formatDateTime, formatUptime, portOfUrl } from "@/lib/utils"
+import { formatDateTime, formatUptime, portOfUrl, tildePath } from "@/lib/utils"
 import { useLogsStore } from "@/stores/logs"
 
 const props = defineProps<{
@@ -178,7 +178,9 @@ async function openUrl() {
 }
 
 /** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折 */
-const breakablePath = computed(() => props.snapshot.config.path.replaceAll("/", "/\u200b"))
+/** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折。
+ *  展示统一 ~ 缩写（复制仍为绝对路径，见 CopyValue 的 text prop） */
+const breakablePath = computed(() => tildePath(props.snapshot.config.path).replaceAll("/", "/\u200b"))
 </script>
 
 <template>
