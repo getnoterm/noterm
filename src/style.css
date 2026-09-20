@@ -69,6 +69,19 @@
   /* 全局 toast 专用：比 hud 更透，配合浮层的 backdrop-blur 呈现系统
      HUD 质感（半透明深色 + 轻微模糊，浮层下内容隐约可见） */
   --nt-toast: rgba(29, 29, 31, 0.75);
+
+  /* CLI 来源身份色（模块 G）：一源一色不复用，仅详情页头胶囊与侧栏圆点使用——
+     密集网格上来源为纯文本（DESIGN-SPEC 反模式：不撒胶囊）。
+     Cargo 复用 Rust 栈色系（cargo 即 Rust 包管理器，同一身份） */
+  --nt-src-brew: #b06f0e;
+  --nt-src-npm: #c23b34;
+  --nt-src-cargo: #c05f21;
+  --nt-src-plain: #8e8e93;
+
+  /* 详情页头状态胶囊的浅底（v5 反模式禁 pill 撒网格，详情页头唯一允许；
+     不用 /alpha 修饰符——编译成 color-mix，macOS 13 Safari 16.1 不支持） */
+  --nt-accent-wash: rgba(0, 122, 255, 0.1);
+  --nt-running-wash: rgba(52, 199, 89, 0.12);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -114,6 +127,14 @@
     --nt-hud: rgba(48, 48, 50, 0.92);
     /* 暗色下底色与内容同色系，透明度略高保对比 */
     --nt-toast: rgba(48, 48, 50, 0.8);
+
+    --nt-src-brew: #e8a33d;
+    --nt-src-npm: #eb6a61;
+    --nt-src-cargo: #d97a3f;
+    --nt-src-plain: #8e8e93;
+
+    --nt-accent-wash: rgba(10, 132, 255, 0.16);
+    --nt-running-wash: rgba(52, 199, 89, 0.16);
   }
 
   /* 系统辅助功能「降低透明度」（App.vue 挂 reduce-transparency 类，Rust 侧同步
@@ -189,6 +210,14 @@
   /* 遮罩与 HUD */
   --color-overlay: var(--nt-overlay);
   --color-hud: var(--nt-hud);
+
+  --color-src-brew: var(--nt-src-brew);
+  --color-src-npm: var(--nt-src-npm);
+  --color-src-cargo: var(--nt-src-cargo);
+  --color-src-plain: var(--nt-src-plain);
+
+  --color-accent-wash: var(--nt-accent-wash);
+  --color-running-wash: var(--nt-running-wash);
   --color-toast: var(--nt-toast);
 
   /* 表单/代码字段底 */

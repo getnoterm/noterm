@@ -10,6 +10,7 @@
 //!   （cookie 会被浏览器自动携带使防护失效）；
 //! - 令牌落盘 0600，仅本机用户可读。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -23,10 +24,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use noterm_engine::{Actor, Engine, ProjectConfig};
+use noterm_engine::{Actor, CliSource, Engine, ProjectConfig};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast;
+
+pub mod cli_registry;
 
 /// 默认监听端口（可用环境变量 `NOTERM_API_PORT` 覆盖）
 pub const DEFAULT_PORT: u16 = 19858;
@@ -47,6 +50,8 @@ const ALLOWED_ORIGINS: &[&str] = &[
 pub struct ApiState {
     engine: Arc<Engine>,
     token: Arc<str>,
+    /// CLI 最新版查询的注册表客户端（网络只在这一层；测试/镜像可换 base）
+    registry: Arc<cli_registry::Registry>,
 }
 
 // ---------- 统一响应结构 ----------
@@ -149,6 +154,7 @@ pub fn build_router(engine: Arc<Engine>, token: String) -> Router {
     let state = ApiState {
         engine,
         token: token.into(),
+        registry: Arc::new(cli_registry::Registry::from_env()),
     };
     Router::new()
         .route("/api/status", get(status))
@@ -163,6 +169,10 @@ pub fn build_router(engine: Arc<Engine>, token: String) -> Router {
         .route("/api/projects/{id}/logs", get(tail_logs))
         .route("/api/projects/{id}/live", get(live_detail))
         .route("/api/ws", get(ws_upgrade))
+        .route("/api/cli", get(cli_list))
+        .route("/api/cli/scan", post(cli_scan))
+        .route("/api/cli/check-updates", post(cli_check_updates))
+        .route("/api/cli/installations", post(cli_report_install))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -303,6 +313,105 @@ async fn tail_logs(
     }
 }
 
+// ---------- CLI 工具清单域（平行域；状态权威源仍是引擎，本层只做通道与联网） ----------
+
+async fn cli_list(State(state): State<ApiState>) -> Response {
+    ok(state.engine.cli_snapshot())
+}
+
+/// 触发一次后台重扫（异步任务，防重入；结果经 cli-event 广播）
+async fn cli_scan(State(state): State<ApiState>) -> Response {
+    if state.engine.cli_scanning() {
+        return ok(json!({ "started": false, "reason": "scanning" }));
+    }
+    let engine = Arc::clone(&state.engine);
+    tokio::spawn(async move {
+        engine.run_cli_scan().await;
+    });
+    ok(json!({ "started": true }))
+}
+
+/// 查询全部工具的最新版本（注册表 → 引擎 set_latest → cli-event 广播）。
+/// 异步触发即返回；结果到达经既有事件通道推送。
+async fn cli_check_updates(State(state): State<ApiState>) -> Response {
+    let engine = Arc::clone(&state.engine);
+    let registry = Arc::clone(&state.registry);
+    tokio::spawn(async move {
+        check_latest_once(&engine, &registry).await;
+    });
+    ok(json!({ "started": true }))
+}
+
+/// 一次完整最新版检查：按来源分组查注册表，结果写回引擎（None = 未查到，
+/// 显式覆盖旧值——重新检查后"未检查"是诚实状态）。
+pub async fn check_latest_once(engine: &Arc<Engine>, registry: &Arc<cli_registry::Registry>) {
+    let snapshot = engine.cli_snapshot();
+    let mut by_source: HashMap<CliSource, Vec<(String, String)>> = HashMap::new();
+    for entry in &snapshot.tools {
+        if let Some(pkg) = &entry.tool.package
+            && !pkg.is_empty()
+        {
+            by_source
+                .entry(entry.tool.source)
+                .or_default()
+                .push((entry.tool.key.clone(), pkg.clone()));
+        }
+    }
+    let mut latest: HashMap<String, Option<String>> = HashMap::new();
+    for (source, list) in by_source {
+        let packages: Vec<String> = {
+            let mut seen = std::collections::HashSet::new();
+            list.iter()
+                .map(|(_, pkg)| pkg.clone())
+                .filter(|p| seen.insert(p.clone()))
+                .collect()
+        };
+        let found = registry.fetch_latest(source, &packages).await;
+        for (key, pkg) in list {
+            latest.insert(key, found.get(&pkg).cloned().flatten());
+        }
+    }
+    if !latest.is_empty() {
+        engine.set_cli_latest(latest);
+    }
+}
+
+#[derive(Deserialize)]
+struct CliInstallReport {
+    name: String,
+    #[serde(default)]
+    package: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+/// Agent 安装上报（MCP 闭环）：只写归因记录，无任何系统写操作。
+/// `agent` 缺省归 "api"；上报字段最小化（不含命令原文与环境快照）。
+async fn cli_report_install(
+    State(state): State<ApiState>,
+    payload: Result<Json<CliInstallReport>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Json(report) = match payload {
+        Ok(p) => p,
+        Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
+    };
+    if report.name.trim().is_empty() {
+        return err(StatusCode::BAD_REQUEST, "invalid_input", "name 不能为空");
+    }
+    let agent = report.agent.unwrap_or_else(|| "api".to_string());
+    let attribution = state.engine.report_cli_install(
+        &report.name,
+        report.package.as_deref(),
+        report.version.as_deref(),
+        &agent,
+    );
+    ok(json!({ "recorded": true, "attribution": attribution, "source_hint": report.source }))
+}
+
 // ---------- WebSocket 推送 ----------
 
 /// 连接即推当前全量快照，之后增量推状态变更（service-event）与日志行（service-log）。
@@ -319,6 +428,7 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
     let mut events = state.engine.subscribe_events();
     let mut logs = state.engine.subscribe_logs();
     let mut configs = state.engine.subscribe_config_events();
+    let mut cli_events = state.engine.subscribe_cli_events();
 
     // 首帧：当前全量快照，客户端无需先拉列表
     let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
@@ -368,6 +478,17 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
             cfg = configs.recv() => match cfg {
                 Ok(cfg) => {
                     let msg = json!({ "type": "service-config", "payload": cfg });
+                    if socket.send(Message::text(msg.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            ce = cli_events.recv() => match ce {
+                Ok(ce) => {
+                    // CLI 清单域事件：载荷只有 seq，消费方拉 GET /api/cli 全量
+                    let msg = json!({ "type": "cli-event", "payload": ce });
                     if socket.send(Message::text(msg.to_string())).await.is_err() {
                         break;
                     }

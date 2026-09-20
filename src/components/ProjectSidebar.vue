@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Folder, LayoutGrid } from "@lucide/vue"
+import { ArrowDownToLine, Folder, LayoutGrid, Sparkles, SquareArrowOutUpRight } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { t } from "@/lib/i18n"
 import { stackColor } from "@/lib/stacks"
@@ -23,12 +23,36 @@ const props = defineProps<{
   filter: SidebarFilter
   /** 窗口焦点态：失焦时选中项整体降调（与卡片/列表行置灰同一语言） */
   windowFocused?: boolean
+  /** ---- CLI 工具域（模块 G）：传入即显示工具分区 ---- */
+  toolsCount?: number
+  toolsUpdatable?: number
+  toolsAi?: number
+  /** 来源分组（tag 为引擎 source 值；count 聚合） */
+  toolsSources?: { tag: string; label: string; count: number }[]
+  /** 工具域当前筛选（all | updatable | ai | src:<tag>） */
+  toolsFilter?: string
 }>()
 
-const emit = defineEmits<{ select: [filter: SidebarFilter] }>()
+const emit = defineEmits<{
+  select: [filter: SidebarFilter]
+  /** 点工具域条目：切到工具视图并应用筛选 */
+  selectTools: [filter: string]
+}>()
 
 function isActive(group: SidebarFilter["group"], value: string): boolean {
   return props.filter.group === group && props.filter.value === value
+}
+
+/** 工具域条目是否选中 */
+function toolActive(value: string): boolean {
+  return props.toolsFilter === value
+}
+
+/** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」 */
+function pickTools(value: string, ev?: MouseEvent) {
+  ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
+  if (toolActive(value)) emit("selectTools", "all")
+  else emit("selectTools", value)
 }
 
 /** 条目统一键（导航键序 = DOM 序：All → tags → stacks，方向键按此折算前后项） */
@@ -48,6 +72,20 @@ function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
 const navRef = ref<HTMLElement | null>(null)
 
 const stackDot = computed(() => (name: string) => stackColor(name))
+
+/** 来源身份圆点（与 CliToolsPane 的 SOURCE_META 同一身份色） */
+function srcDotClass(tag: string): string {
+  switch (tag) {
+    case "homebrew":
+      return "bg-src-brew"
+    case "npm":
+      return "bg-src-npm"
+    case "cargo":
+      return "bg-src-cargo"
+    default:
+      return "bg-src-plain"
+  }
+}
 
 /** 条目表（键 → 筛选；导航序 = DOM 序：All → tags → stacks，方向键按此折算前后项） */
 const navEntries = computed(() => {
@@ -232,6 +270,74 @@ function onNavKeydown(e: KeyboardEvent) {
           </span>
           <span class="nav-count">{{ stack.count }}</span>
         </button>
+      </template>
+
+      <!-- CLI 工具域（模块 G）：全部 / 可更新 / AI 安装 + 来源分组。
+           条目身份色用来源 token（与详情页头同一身份色） -->
+      <template v-if="toolsCount !== undefined">
+        <div class="sidebar-divider sidebar-label">{{ t("cli.sectionTools") }}</div>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': toolActive('all') }"
+          :aria-current="toolActive('all')"
+          @click="pickTools('all', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <SquareArrowOutUpRight class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("cli.navAll") }}</span>
+          </span>
+          <span class="nav-count">{{ toolsCount }}</span>
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': toolActive('updatable') }"
+          :aria-current="toolActive('updatable')"
+          @click="pickTools('updatable', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <ArrowDownToLine class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("cli.navUpdatable") }}</span>
+          </span>
+          <span class="nav-count">{{ toolsUpdatable ?? 0 }}</span>
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': toolActive('ai') }"
+          :aria-current="toolActive('ai')"
+          @click="pickTools('ai', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <Sparkles class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("cli.navAiInstalled") }}</span>
+          </span>
+          <span class="nav-count">{{ toolsAi ?? 0 }}</span>
+        </button>
+
+        <template v-if="toolsSources && toolsSources.length > 0">
+          <div class="sidebar-divider sidebar-label">{{ t("cli.sources") }}</div>
+          <button
+            v-for="src in toolsSources"
+            :key="`src-${src.tag}`"
+            type="button"
+            tabindex="-1"
+            class="nav-item"
+            :class="{ 'is-active': toolActive(`src:${src.tag}`) }"
+            :aria-current="toolActive(`src:${src.tag}`)"
+            @click="pickTools(`src:${src.tag}`, $event)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="srcDotClass(src.tag)" aria-hidden="true" />
+              <span class="truncate">{{ src.label }}</span>
+            </span>
+            <span class="nav-count">{{ src.count }}</span>
+          </button>
+        </template>
       </template>
     </div>
   </nav>

@@ -208,6 +208,20 @@ struct UpdateParams {
     url: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct CliReportParams {
+    /// 安装的 CLI 可执行名（如 gh / claude；不能为空）
+    name: String,
+    /// 包管理器包名（可选；scoped 包与 bin 名不同时尤其有用，如 @anthropic-ai/claude-code）
+    package: Option<String>,
+    /// 安装的版本（可选）
+    version: Option<String>,
+    /// 来源提示（可选："npm" / "homebrew" / "cargo" / "pipx" / "go" / "standalone"）
+    source: Option<String>,
+    /// 执行安装的 Agent 名（可选，默认 "MCP"）
+    agent: Option<String>,
+}
+
 #[tool_router]
 impl NoTermMcp {
     #[tool(description = "列出 NoTerm 管理的全部本地服务项目及实时状态")]
@@ -340,12 +354,55 @@ impl NoTermMcp {
             Err(e) => render(Err(e)),
         }
     }
+
+    #[tool(
+        description = "列出本机已安装的 CLI 工具清单（名称/来源/版本/最新版/安装归因）。安装新 CLI 前先调用此工具查询，避免重复安装"
+    )]
+    async fn noterm_cli_list(&self) -> String {
+        render(self.api.get("/api/cli").await)
+    }
+
+    #[tool(
+        description = "安装 CLI 工具后调用此工具上报安装记录（让用户在 NoTerm 里看到是谁装的）。只上报工具名与版本，不要上报命令原文或环境信息"
+    )]
+    async fn noterm_cli_report_install(
+        &self,
+        Parameters(p): Parameters<CliReportParams>,
+    ) -> String {
+        if p.name.trim().is_empty() {
+            return render(Err("name 不能为空".into()));
+        }
+        let mut body = json!({
+            "name": p.name.trim(),
+            "agent": p.agent.unwrap_or_else(|| "MCP".to_string()),
+        });
+        if let Some(package) = p
+            .package
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body["package"] = json!(package);
+        }
+        if let Some(version) = p
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body["version"] = json!(version);
+        }
+        if let Some(source) = p.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            body["source"] = json!(source);
+        }
+        render(self.api.post_json("/api/cli/installations", body).await)
+    }
 }
 
 #[tool_handler(
     name = "noterm",
     version = "0.1.0",
-    instructions = "NoTerm：管理用户本机的开发服务（创建/修改项目、启动/停止、查状态、读日志、取访问入口）。先调 noterm_list 获取项目 id；修改项目只需传要改的字段，其余保持不变。若所有工具都报无法连接，请提示用户先打开 NoTerm 桌面应用。"
+    instructions = "NoTerm：管理用户本机的开发服务与 CLI 工具清单。项目管理：先调 noterm_list 获取项目 id；修改项目只需传要改的字段。CLI 工具：安装新 CLI 前先调 noterm_cli_list 避免重复安装，装完调 noterm_cli_report_install 上报安装记录（让用户看到是谁装的）。若所有工具都报无法连接，请提示用户先打开 NoTerm 桌面应用。"
 )]
 impl ServerHandler for NoTermMcp {
     fn get_info(&self) -> ServerInfo {

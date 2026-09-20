@@ -9,8 +9,12 @@ use noterm_engine::{
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
+#[macro_use]
+mod cli_commands;
 mod menu;
 mod tray;
+
+use cli_commands::{cli_check_updates, cli_rescan, cli_set_user, cli_snapshot};
 
 /// 托盘菜单文案语言（跟随前端设置页；持久化到应用数据目录 locale 文件）
 pub const DEFAULT_LOCALE: &str = "zh";
@@ -160,7 +164,9 @@ async fn restart_service(
 /// 历史归引擎持有，前端按 3s 轮询同一命令，切页签不丢曲线
 #[tauri::command]
 fn live_detail(state: tauri::State<'_, Mutex<AppState>>, id: String) -> CmdResult<LiveDetail> {
-    engine_of(&state).live_detail(&id).map_err(|e| e.to_string())
+    engine_of(&state)
+        .live_detail(&id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -306,7 +312,8 @@ fn read_reduce_transparency() -> bool {
         if workspace.is_null() {
             return false;
         }
-        let reduced: bool = objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
+        let reduced: bool =
+            objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
         reduced
     }
 }
@@ -402,6 +409,8 @@ pub fn run() {
 
             // 接管看门狗：核对幸存进程组，被接管进程消亡时把状态落回 stopped
             tauri::async_runtime::spawn(Arc::clone(&engine).run_adopt_watch());
+            // CLI 清单首次后台扫描（绝不阻塞启动；内部自带防重入）
+            tauri::async_runtime::spawn(Arc::clone(&engine).run_cli_scan());
             // 实时体检观察任务：资源采样 / 访问探活 / 引擎自主行为归档
             tauri::async_runtime::spawn(Arc::clone(&engine).run_metrics_watch());
 
@@ -468,9 +477,11 @@ pub fn run() {
             let event_rx = engine.subscribe_events();
             let config_rx = engine.subscribe_config_events();
             let log_rx = engine.subscribe_logs();
+            let cli_rx = engine.subscribe_cli_events();
             let event_handle = app.handle().clone();
             let config_handle = app.handle().clone();
             let log_handle = app.handle().clone();
+            let cli_handle = app.handle().clone();
 
             tauri::async_runtime::spawn(async move {
                 let mut rx = event_rx;
@@ -510,6 +521,22 @@ pub fn run() {
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             eprintln!("日志广播积压，丢弃 {n} 行")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            // CLI 清单变更（重扫/最新版写入/上报/人工层）→ 前端全量重拉
+            tauri::async_runtime::spawn(async move {
+                let mut rx = cli_rx;
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let _ = cli_handle.emit("cli-event", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("CLI 事件广播积压，丢弃 {n} 条；前端将全量重拉自愈")
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -739,6 +766,10 @@ pub fn run() {
             mcp_info,
             set_locale,
             reduce_transparency,
+            cli_snapshot,
+            cli_rescan,
+            cli_check_updates,
+            cli_set_user,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

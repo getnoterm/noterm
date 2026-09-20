@@ -7,6 +7,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { ask, open } from "@tauri-apps/plugin-dialog"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
 import AddProjectDialog, { type AddProjectForm } from "@/components/AddProjectDialog.vue"
+import type CliToolsPane from "@/components/CliToolsPane.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import ProjectCard from "@/components/ProjectCard.vue"
 import ProjectListRow from "@/components/ProjectListRow.vue"
@@ -16,6 +17,7 @@ import SettingsDialog from "@/components/SettingsDialog.vue"
 import SubprojectPicker from "@/components/SubprojectPicker.vue"
 import TitleBar from "@/components/TitleBar.vue"
 import ToastHost from "@/components/ToastHost.vue"
+import type { CliSource } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
 import { initI18n, t } from "@/lib/i18n"
@@ -24,6 +26,7 @@ import { openExternal, revealInFinder } from "@/lib/opener"
 import type { ProjectConfig, ServiceSnapshot, SubprojectCandidate } from "@/lib/types"
 import { useGallerySelection } from "@/lib/useGallerySelection"
 import { withViewTransition } from "@/lib/vt"
+import { useCliToolsStore } from "@/stores/clitools"
 import type { LogLevel } from "@/stores/logs"
 import { systemLog, useLogsStore } from "@/stores/logs"
 import { serviceActions, useProjectsStore } from "@/stores/projects"
@@ -32,6 +35,12 @@ import { useToastsStore } from "@/stores/toasts"
 const projects = useProjectsStore()
 const logs = useLogsStore()
 const toasts = useToastsStore()
+const clitools = useCliToolsStore()
+
+/** 内容域：项目画廊 / CLI 工具清单（侧栏平级两域，身份由侧栏承载） */
+const domain = ref<"projects" | "tools">("projects")
+const toolsFilter = ref("all")
+const cliPaneRef = ref<InstanceType<typeof CliToolsPane> | null>(null)
 
 /** 操作结果双通道：日志面板留全量历史，toast 保证不打开日志也能看见 */
 function notify(level: LogLevel, msg: string) {
@@ -173,6 +182,34 @@ const stackCounts = computed(() => {
  *  不做点击排序（用户裁定低频无用）；行序 = 注册顺序，拖动排序留待后续 */
 const errorsOnly = ref(false)
 
+/** CLI 来源分组（侧栏展示序固定；计数来自引擎快照） */
+const cliSourceGroups = computed(() => {
+  const LABELS: { tag: CliSource; label: string }[] = [
+    { tag: "homebrew", label: "Homebrew" },
+    { tag: "npm", label: "npm" },
+    { tag: "cargo", label: "Cargo" },
+    { tag: "pipx", label: "pipx" },
+    { tag: "go", label: "Go" },
+    { tag: "standalone", label: "独立安装" },
+  ]
+  const counts = clitools.sourceCounts
+  return LABELS.map(({ tag, label }) => ({
+    tag,
+    label,
+    count: counts.get(tag) ?? 0,
+  })).filter((g) => g.count > 0)
+})
+
+/** 侧栏点工具域条目：切域 + 应用筛选（点项目域条目时 handleSidebarSelect 里回落 projects） */
+function handleSidebarToolsSelect(value: string) {
+  domain.value = "tools"
+  toolsFilter.value = value
+}
+
+function onCheckCliUpdates() {
+  cliPaneRef.value?.checkAll()
+}
+
 const filteredSnapshots = computed(() => {
   let list = projects.snapshots
   if (sidebarFilter.value.group === "tag") {
@@ -212,6 +249,7 @@ const activeSnapshot = computed(
 
 /** 侧栏点选：详情态下等价"返回画廊 + 应用筛选"（侧栏是常驻导航） */
 function handleSidebarSelect(filter: SidebarFilter) {
+  domain.value = "projects"
   sidebarFilter.value = filter
   errorsOnly.value = false
   if (activeId.value) void closeDetail()
@@ -543,7 +581,7 @@ async function requestDeleteDetail() {
 
 onMounted(async () => {
   initI18n()
-  await Promise.all([projects.init(), logs.init()])
+  await Promise.all([projects.init(), logs.init(), clitools.init()])
   // 启动回填：把各项目持久化的历史日志拉进内存（引擎已从日志文件加载进环）
   await logs.loadRecent(projects.snapshots.map((s) => s.config.id))
   // 拦截 WebView 默认右键菜单（dev 下是浏览器菜单）：有自定义处理器的元素
@@ -1127,7 +1165,9 @@ function isBlankArea(el: HTMLElement | null): boolean {
       :view-form="viewForm"
       :batching="batching"
       :batch-progress="batchProgress"
+      :context-domain="domain"
       @toggle-sidebar="toggleSidebar"
+      @check-cli-updates="onCheckCliUpdates"
       @back="closeDetail"
       @create-blank="openAddDialog()"
       @create-open="openExistingFolder"
@@ -1167,7 +1207,13 @@ function isBlankArea(el: HTMLElement | null): boolean {
           :stacks="stackCounts"
           :filter="sidebarFilter"
           :window-focused="windowFocused"
+          :tools-count="clitools.tools.length"
+          :tools-updatable="clitools.updatableCount"
+          :tools-ai="clitools.aiInstalledCount"
+          :tools-sources="cliSourceGroups"
+          :tools-filter="domain === 'tools' ? toolsFilter : undefined"
           @select="handleSidebarSelect"
+          @select-tools="handleSidebarToolsSelect"
         />
         <!-- 拖宽手柄：右缘 6px 热区，hover/拖拽显示 accent 线，双击复位 -->
         <div
@@ -1187,8 +1233,8 @@ function isBlankArea(el: HTMLElement | null): boolean {
       <!-- 内容列：平铺在窗口底色上 -->
       <div class="flex min-h-0 min-w-0 flex-1 flex-col">
         <main class="flex min-h-0 flex-1">
-          <!-- 左侧：画廊 / 详情 -->
-          <template v-if="!activeSnapshot">
+          <!-- 左侧：画廊 / 工具清单 / 详情（项目与工具平级两域，侧栏承载身份） -->
+          <template v-if="!activeSnapshot && domain === 'projects'">
             <div class="flex min-h-0 min-w-0 flex-1 flex-col">
               <!-- 空状态：还没有任何项目 -->
               <div
@@ -1323,6 +1369,15 @@ function isBlankArea(el: HTMLElement | null): boolean {
             </div>
           </template>
 
+          <!-- CLI 工具清单（自包含容器：不与画廊共享 selection/焦点状态） -->
+          <CliToolsPane
+            v-else-if="!activeSnapshot && domain === 'tools'"
+            ref="cliPaneRef"
+            :search="search"
+            :filter="toolsFilter"
+            :view-form="viewForm"
+          />
+
           <!-- 详情页（View Transitions 目标）：纯内容两页签，命令在标题栏 -->
           <ServiceDetail
             v-else-if="activeSnapshot"
@@ -1340,9 +1395,11 @@ function isBlankArea(el: HTMLElement | null): boolean {
       class="flex h-[26px] shrink-0 items-center border-t-[0.5px] border-hairline bg-sidebar-bg px-4 text-[11px] text-ink-muted"
     >
       {{
-            selectedIds.length > 1
-              ? t("status.selected", { n: selectedIds.length })
-              : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
+            domain === 'tools'
+              ? t("cli.statusCount", { n: clitools.tools.length, m: clitools.updatableCount })
+              : selectedIds.length > 1
+                ? t("status.selected", { n: selectedIds.length })
+                : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
           }}
       <button
         v-if="errorCount > 0"
