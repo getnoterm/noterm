@@ -2,6 +2,8 @@
 
 **No terminal, just run.** A local-service control panel for the AI-coding era (macOS).
 
+English | [简体中文](README.zh-CN.md)
+
 AI agents start local servers all day — dev servers, tunnels, workers — and those services are invisible to humans. NoTerm gives you (and your agents) a single, shared source of truth for **whether a local service is alive and how to open it**.
 
 It is not a terminal replacement, and not a server-ops tool. It watches the services on *your* machine.
@@ -11,6 +13,8 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 ## Features
 
 - **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
+- **Live health check** — the detail page watches each service in real time: HTTP probe of the access URL (status code, latency, recent history), a CPU intensity strip with window peak, process-tree memory, and per-process CPU/memory breakdown.
+- **Activity timeline** — every action is attributed to its actor (GUI / API / MCP / system): starts, stops, restarts, crashes, auto-learned URLs, adopted processes. Who did what, at a glance.
 - **Start, stop, restart** — from the card, the detail page, the menu bar tray, or batch start/stop-all.
 - **Automatic URL detection** — NoTerm reads service logs to learn the URL (and falls back to port probing); URLs you set by hand are never overwritten.
 - **Crash auto-restart** — opt-in per project: never / on failure / always, with backoff and a circuit breaker after repeated crashes.
@@ -19,11 +23,12 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 - **Menu bar tray** — aggregated running count and per-project start/stop/open without switching windows. Closing the window keeps NoTerm in the Dock and the tray; services keep running.
 - **Tags & search** — group projects with tags, filter by name/command/path/tag.
 - **System notifications** — get notified when a service crashes or recovers.
+- **Native, accessible** — vibrancy and flat native layout, honors the system *Reduce Transparency* and *Reduce Motion* accessibility settings.
 - **Built for agents first** — the AI-agent interface is a first-class citizen, not an afterthought (see below).
 
 ## MCP integration (for AI agents)
 
-NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 8 tools: `list`, `create`, `update`, `start`, `stop`, `status`, `logs`, `url`.
+NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 9 tools: `list`, `create`, `update`, `start`, `stop`, `restart`, `status`, `logs`, `url`.
 
 Open **NoTerm → ⋯ → Settings…** to get the port, the access token, and a ready-to-paste snippet.
 
@@ -50,7 +55,7 @@ command = "/path/to/noterm-mcp"
 }
 ```
 
-The MCP server is a thin client: all state lives in the running NoTerm app, so what the agent sees is exactly what you see.
+The MCP server is a thin client: all state lives in the running NoTerm app, so what the agent sees is exactly what you see. Actions taken by the agent are attributed to `MCP` in the activity timeline.
 
 Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in Settings), and rejects cross-site requests.
 
@@ -106,12 +111,12 @@ NOTERM_SEED_DEMO=1 pnpm tauri:dev   # seed a demo project and auto-start it
 ## Architecture
 
 ```
-crates/noterm-engine/  # process engine: lifecycle, log pipeline, port probing (pure Rust, no Tauri)
+crates/noterm-engine/  # process engine: lifecycle, log pipeline, metrics, probes (pure Rust, no Tauri)
 crates/noterm-server/  # local HTTP/WS API (axum) — the agent-facing surface
 crates/noterm-mcp/     # MCP stdio binary — thin client over the HTTP API
-src-tauri/             # Tauri shell (window, tray, notifications)
+src-tauri/             # Tauri shell (window, tray, notifications, menus)
 src/                   # Vue 3 frontend
-docs/design/           # UI prototypes (noterm_prototype_vue_v4.html is current)
+docs/design/           # UI prototypes (docs/design/v5/ is the current spec)
 ```
 
 One engine instance inside the app owns all state; the HTTP API and the UI are views over the same source of truth.
