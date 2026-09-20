@@ -221,7 +221,7 @@ const breakablePath = computed(() =>
 
     <!-- 信息页签：双栏——左基本信息大表（130px 标签列 + hairline 行分隔，阅读动线
          收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，见 DetailLiveRail） -->
-    <div v-if="activeTab === 'info'" class="min-h-0 flex-1 overflow-y-auto px-6 pb-8 lg:px-8">
+    <div v-if="activeTab === 'info'" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8">
       <div class="flex items-start gap-6">
         <section class="min-w-0 max-w-[700px] flex-1">
           <div class="divide-y divide-[0.5px] divide-hairline">

@@ -179,7 +179,7 @@ function eventTime(tsMs: number): string {
 </script>
 
 <template>
-  <div class="flex w-[300px] shrink-0 flex-col gap-3">
+  <div class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3">
     <!-- ① 访问体检 -->
     <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
@@ -233,24 +233,32 @@ function eventTime(tsMs: number): string {
         <InfoTip :text="resourceTip" />
       </div>
       <template v-if="running">
-        <div class="flex items-baseline justify-between">
-          <span class="flex items-baseline gap-1.5">
-            <span class="text-[11px] text-ink-muted">{{ t("detail.railCpu") }}</span>
-            <span class="font-mono text-[14px] font-semibold text-ink">
-              {{ latestSample ? latestSample.cpu_percent.toFixed(1) : "0.0" }}<small class="text-[10.5px] font-normal text-ink-muted">%</small>
-            </span>
-            <span v-if="peakCpu !== null" class="text-[10.5px] text-ink-muted">
-              · {{ t("detail.railPeak") }}
-              <span class="font-mono">{{ peakCpu.toFixed(1) }}%</span>
-            </span>
-          </span>
-          <span class="flex items-baseline gap-1.5">
-            <span class="text-[11px] text-ink-muted">{{ t("detail.railMem") }}</span>
-            <span class="font-mono text-[14px] font-semibold text-ink">
-              {{ latestSample ? formatMem(latestSample.mem_bytes) : t("detail.railIdle") }}
-            </span>
-            <span v-if="memDelta" class="font-mono text-[10.5px] text-ink-muted">{{ memDelta }}</span>
-          </span>
+        <!-- 2×2 网格：CPU/内存各占一列，峰值/增量作次行——300px 栏内一行塞
+             六段内容必然挤压折行（2026-09-21 截图实测），且溢出会把 rail 撑宽、
+             连带详情页出现横向滚动 -->
+        <div class="grid grid-cols-2 gap-x-4">
+          <div class="min-w-0">
+            <div class="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span class="text-[11px] text-ink-muted">{{ t("detail.railCpu") }}</span>
+              <span class="font-mono text-[14px] font-semibold text-ink">
+                {{ latestSample ? latestSample.cpu_percent.toFixed(1) : "0.0" }}<small class="text-[10.5px] font-normal text-ink-muted">%</small>
+              </span>
+            </div>
+            <div v-if="peakCpu !== null" class="whitespace-nowrap text-[10.5px] text-ink-muted">
+              {{ t("detail.railPeak") }} <span class="font-mono">{{ peakCpu.toFixed(1) }}%</span>
+            </div>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span class="text-[11px] text-ink-muted">{{ t("detail.railMem") }}</span>
+              <span class="font-mono text-[14px] font-semibold text-ink">
+                {{ latestSample ? formatMem(latestSample.mem_bytes) : t("detail.railIdle") }}
+              </span>
+            </div>
+            <div v-if="memDelta" class="font-mono whitespace-nowrap text-[10.5px] text-ink-muted">
+              {{ memDelta }}
+            </div>
+          </div>
         </div>
         <!-- 强度条带：一格一采样（3s），越亮 = 越忙；悬停看时刻与占用 -->
         <div v-if="cpuStrip.length > 0" class="mt-2 flex gap-px" role="img" :aria-label="resourceTip">
@@ -290,7 +298,11 @@ function eventTime(tsMs: number): string {
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railEvents") }}</h3>
         <InfoTip :text="t('detail.railEventsHint')" />
       </div>
-      <div v-if="shownEvents.length > 0">
+      <!-- 展开态高度封顶：全部事件在自己的容器内滚动，面板不随事件数无限生长 -->
+      <div
+        v-if="shownEvents.length > 0"
+        :class="eventsExpanded ? 'max-h-[176px] overflow-y-auto pr-1' : ''"
+      >
         <div v-for="(ev, i) in shownEvents" :key="`${ev.ts_ms}-${i}`" class="flex items-baseline gap-2 py-1">
           <span class="w-[56px] shrink-0 font-mono text-[11px] text-ink-muted">
             {{ eventTime(ev.ts_ms) }}
