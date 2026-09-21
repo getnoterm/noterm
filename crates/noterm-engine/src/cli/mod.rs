@@ -133,6 +133,8 @@ pub struct CliTool {
     /// 包管理器里的包名（scoped 包与 bin 名不同：claude ← @anthropic-ai/claude-code）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+        /// 本地版本：只来自包管理器元数据（brew 链接 / npm 清单 / cargo list）；
+    /// 缺位 = 版本未知（刻意不做 `--version` 子进程探测，见 scan.rs 头注释）
     pub version: Option<String>,
     /// 注册表最新版（server 查回后写入；None = 未检查）
     #[serde(default, skip_serializing_if = "Option::is_none")]
