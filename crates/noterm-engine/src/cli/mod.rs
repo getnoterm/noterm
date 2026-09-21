@@ -190,6 +190,8 @@ pub struct CliEntry {
 pub struct CliSnapshot {
     pub tools: Vec<CliEntry>,
     pub seq: u64,
+    /// 扫描是否进行中（UI 的 loading 态：清单空 + 扫描中 ≠ 空结果）
+    pub scanning: bool,
 }
 
 /// 清单变更事件：载荷只有 seq，消费方收到后拉全量快照
@@ -281,6 +283,7 @@ impl CliState {
         CliSnapshot {
             tools: entries,
             seq: self.seq.load(Ordering::SeqCst),
+            scanning: self.scanning.load(Ordering::SeqCst),
         }
     }
 

@@ -41,6 +41,8 @@ const props = defineProps<{
   /** 内容域语境：tools 时隐藏「＋」（清单自动扫描完备，无人工添加），
       显示「检查全部更新」（网络动作显式入口） */
   contextDomain?: "projects" | "tools"
+  /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
+  cliChecking?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -292,7 +294,8 @@ onBeforeUnmount(() => {
           tabindex="-1"
           @click="emit('checkCliUpdates')"
         >
-          <RefreshCw class="h-4 w-4" />
+          <Loader2 v-if="cliChecking" class="h-4 w-4 animate-spin" />
+          <RefreshCw v-else class="h-4 w-4" />
         </button>
         <button
           type="button"

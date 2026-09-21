@@ -1167,6 +1167,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
       :batching="batching"
       :batch-progress="batchProgress"
       :context-domain="domain"
+      :cli-checking="clitools.checking"
       @toggle-sidebar="toggleSidebar"
       @check-cli-updates="onCheckCliUpdates"
       @back="closeDetail"

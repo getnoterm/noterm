@@ -8,7 +8,7 @@
  * 状态文案与人话原则见产品设计文档 §五；归因展示分级——列表只显高置信，
  * 推断/未知退到详情页。
  */
-import { Ban, Copy, Folder, Pin, RefreshCw, Sparkles, SquareArrowOutUpRight } from "@lucide/vue"
+import { Ban, Copy, Folder, Loader2, Pin, RefreshCw, Sparkles, Wrench } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, ref } from "vue"
 import type { CliEntry, CliSource, CliStatus, CliTool, ManualAttribution } from "@/lib/cliTypes"
@@ -149,19 +149,12 @@ function attribDetail(tool: CliTool): string {
 }
 
 // ---------- 动作 ----------
-const checking = ref(false)
-
 async function checkAll() {
-  checking.value = true
   toasts.push(t("cli.checking"))
   try {
     await store.checkUpdates()
   } catch {
     toasts.push(t("cli.checking"), "error")
-  } finally {
-    setTimeout(() => {
-      checking.value = false
-    }, 800)
   }
 }
 
@@ -291,7 +284,7 @@ defineExpose({ checkAll, rescan })
       <div class="flex shrink-0 items-center gap-2.5 border-b-[0.5px] border-hairline px-5 py-3">
         <button
           type="button"
-          class="focus-ring -ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-ink-secondary transition-colors hover:bg-fill hover:text-ink"
+          class="icon-btn -ml-1.5"
           :aria-label="t('title.backToGallery')"
           @click="closeDetail"
         >
@@ -303,9 +296,9 @@ defineExpose({ checkAll, rescan })
           </span>
           <span class="truncate">{{ selected.tool.name }}</span>
         </p>
-        <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置） -->
+        <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐 StatusBadge -->
         <span
-          class="shrink-0 rounded-full px-[9px] py-[3px] text-[11px] font-medium"
+          class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
           :class="[
             STATUS_META[selected.status].dot === 'bg-accent'
               ? 'bg-accent-wash text-accent'
@@ -314,6 +307,7 @@ defineExpose({ checkAll, rescan })
                 : 'bg-fill-active text-ink-muted',
           ]"
         >
+          <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
           {{ t(STATUS_META[selected.status].label) }}
         </span>
         <span class="ml-auto shrink-0 whitespace-nowrap font-mono text-[12px] text-ink-muted">
@@ -324,59 +318,64 @@ defineExpose({ checkAll, rescan })
         </span>
       </div>
 
-      <div class="flex min-h-0 flex-1 items-start gap-7 overflow-y-auto p-5">
-        <!-- 左：基本信息 -->
-        <div class="min-w-0 flex-[1.6]">
-          <p class="mb-2 px-0.5 text-[12px] font-semibold text-ink-secondary">{{ t("cli.basicInfo") }}</p>
-          <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-card-bg">
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoSource") }}</span>
-              <span class="min-w-0 break-all text-ink" :class="SOURCE_META[selected.tool.source].color">
+      <div class="flex min-h-0 flex-1 items-start gap-8 overflow-y-auto px-6 py-5">
+        <!-- 左：基本信息（ServiceDetail 同款扁平 divide 行：130px 标签列 + 值列） -->
+        <div class="min-w-0 max-w-[700px] flex-1">
+          <p class="mb-1.5 text-[12px] font-semibold text-ink-secondary">{{ t("cli.basicInfo") }}</p>
+          <div class="divide-y divide-[0.5px] divide-hairline">
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoSource") }}</span>
+              <span class="break-all text-[13px] font-medium" :class="SOURCE_META[selected.tool.source].color">
                 {{ SOURCE_META[selected.tool.source].label }}
               </span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
-              <span v-if="selected.tool.package" class="min-w-0 break-all font-mono text-[12px] text-ink-secondary">{{ selected.tool.package }}</span>
-              <span v-else class="text-ink-muted">—（独立二进制）</span>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
+              <span v-if="selected.tool.package" class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
+              <span v-else class="text-[12.5px] text-ink-muted">—（独立二进制）</span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoPath") }}</span>
-              <button type="button" class="min-w-0 break-all text-left font-mono text-[12px] text-ink-secondary transition-colors hover:text-ink" :title="t('cli.copyPath')" @click="copyPath(selected.tool)">
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPath") }}</span>
+              <button
+                type="button"
+                class="w-fit min-w-0 break-all text-left font-mono text-[12.5px] text-ink transition-colors hover:underline hover:decoration-hairline-strong hover:underline-offset-[3px]"
+                :title="t('cli.copyPath')"
+                @click="copyPath(selected.tool)"
+              >
                 {{ selected.tool.path || "—" }}
               </button>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoVersion") }}</span>
-              <span class="min-w-0 break-all font-mono text-[12px] text-ink-secondary">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoVersion") }}</span>
+              <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoLatest") }}</span>
-              <span v-if="selected.tool.latest" class="min-w-0 break-all font-mono text-[12px]" :class="selected.status === 'update_available' ? 'font-semibold text-accent' : 'text-ink-secondary'">{{ selected.tool.latest }}</span>
-              <span v-else class="text-ink-muted">{{ t("cli.notChecked") }}</span>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLatest") }}</span>
+              <span v-if="selected.tool.latest" class="break-all font-mono text-[12.5px]" :class="selected.status === 'update_available' ? 'font-semibold text-accent' : 'text-ink'">{{ selected.tool.latest }}</span>
+              <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.notChecked") }}</span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoInstalled") }}</span>
-              <span class="min-w-0 break-all text-ink">{{ relDate(selected.tool.installed_at_ms) || t("cli.lastUsedUnknown") }}</span>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoInstalled") }}</span>
+              <span class="text-[13px] text-ink">{{ relDate(selected.tool.installed_at_ms) || t("cli.lastUsedUnknown") }}</span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoLastUsed") }}</span>
-              <span class="min-w-0 break-all text-ink">{{ usedText(selected.tool) }}</span>
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLastUsed") }}</span>
+              <span class="text-[13px] text-ink">{{ usedText(selected.tool) }}</span>
             </div>
-            <div class="flex items-baseline gap-3.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
-              <span class="flex min-w-0 flex-wrap items-center gap-2 break-all text-ink">
-                {{ attribDetail(selected.tool) }}
-                <button type="button" class="focus-ring rounded-[6px] border-[0.5px] border-hairline-strong bg-card-bg px-[9px] py-0.5 text-[11.5px] text-ink-secondary transition-colors hover:bg-fill hover:text-ink" @click="openAttrFix(selected.tool)">
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
+              <span class="flex min-w-0 flex-wrap items-baseline gap-2">
+                <span class="text-[13px] text-ink">{{ attribDetail(selected.tool) }}</span>
+                <button type="button" class="btn-secondary h-6 px-2 text-[11.5px]" @click="openAttrFix(selected.tool)">
                   {{ t("cli.fixAttrib") }}
                 </button>
               </span>
             </div>
-            <div class="flex items-baseline gap-3.5 px-3.5 py-2 text-[12.5px] last:border-b-0">
-              <span class="w-24 shrink-0 text-[12px] text-ink-muted">{{ t("cli.infoNote") }}</span>
-              <span v-if="!noteEditing" class="min-w-0 break-all text-ink">
+            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
+              <span v-if="!noteEditing" class="text-[13px] text-ink">
                 <template v-if="selected.note">{{ selected.note }}</template>
-                <button v-else type="button" class="focus-ring rounded-[6px] text-[11.5px] text-accent transition-opacity hover:opacity-80" @click="startNoteEdit(selected)">
+                <button v-else type="button" class="focus-ring rounded-[6px] text-[12px] text-accent transition-opacity hover:opacity-80" @click="startNoteEdit(selected)">
                   {{ t("cli.noteHint") }}
                 </button>
               </span>
@@ -397,15 +396,15 @@ defineExpose({ checkAll, rescan })
           </div>
         </div>
 
-        <!-- 右：操作 -->
-        <div class="min-w-[260px] flex-1">
-          <p class="mb-2 px-0.5 text-[12px] font-semibold text-ink-secondary">{{ t("cli.actions") }}</p>
-          <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-card-bg">
+        <!-- 右：操作（扁平 hover 行，备忘录语言；标题栏集成列下轮 IA） -->
+        <div class="w-[220px] shrink-0">
+          <p class="mb-1.5 px-2 text-[12px] font-semibold text-ink-secondary">{{ t("cli.actions") }}</p>
+          <div class="flex flex-col gap-px">
             <button
               v-for="action in detailActions"
               :key="action.id"
               type="button"
-              class="flex w-full items-center gap-2.5 border-b-[0.5px] border-hairline px-3.5 py-2 text-left text-[12.5px] text-ink transition-colors last:border-b-0 hover:bg-fill"
+              class="flex w-full items-center gap-2.5 rounded-[6px] px-2 py-[7px] text-left text-[12.5px] text-ink transition-colors hover:bg-fill-active"
               @click="runAction(action.id)"
             >
               <component :is="action.icon" class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -416,11 +415,23 @@ defineExpose({ checkAll, rescan })
       </div>
     </div>
 
-    <!-- 清单区：卡片网格 / 列表 -->
-    <div v-else-if="filtered.length === 0 && store.loaded" class="flex flex-1 items-center justify-center p-8">
+    <!-- 扫描中（首次清单未就绪 ≠ 空结果，不能闪"未发现工具"误导） -->
+    <div
+      v-else-if="store.tools.length === 0 && (store.scanning || !store.loaded)"
+      class="flex flex-1 items-center justify-center p-8"
+    >
+      <div class="flex flex-col items-center gap-2 text-center">
+        <Loader2 class="h-6 w-6 animate-spin text-ink-muted" :stroke-width="1.5" />
+        <div class="text-[13px] font-medium text-ink-secondary">{{ t("cli.scanning") }}</div>
+        <p class="text-[12px] text-ink-muted">{{ t("cli.scanningHint") }}</p>
+      </div>
+    </div>
+
+    <!-- 空结果（扫完仍空）或筛选/搜索无命中 -->
+    <div v-else-if="filtered.length === 0" class="flex flex-1 items-center justify-center p-8">
       <div class="flex flex-col items-center gap-1.5 text-center">
         <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[12px] bg-fill-active text-ink-muted">
-          <SquareArrowOutUpRight class="h-6 w-6" :stroke-width="1.5" />
+          <Wrench class="h-6 w-6" :stroke-width="1.5" />
         </div>
         <div class="text-[13px] font-medium text-ink-secondary">
           {{ store.tools.length === 0 ? t("cli.emptyTitle") : t("app.noMatch", { query: search }) }}
@@ -429,67 +440,82 @@ defineExpose({ checkAll, rescan })
       </div>
     </div>
 
+    <!-- 卡片网格（规格对齐 ProjectCard：150px 等高、hairline、hover 只加阴影加深边） -->
     <div
       v-else-if="props.viewForm === 'card'"
       class="@container min-h-0 flex-1 overflow-y-auto p-3 [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
     >
       <div class="grid grid-cols-1 gap-3.5 @[460px]:grid-cols-2 @[720px]:grid-cols-3">
-        <button
+        <article
           v-for="entry in filtered"
           :key="entry.tool.key"
-          type="button"
-          class="group flex flex-col rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-4 text-left transition-[box-shadow,border-color] duration-150 hover:border-hairline-strong hover:shadow-[var(--nt-shadow-card-hover)]"
+          class="flex min-h-[150px] cursor-pointer flex-col justify-between overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-4 transition-[box-shadow,border-color] duration-150 hover:border-hairline-strong hover:shadow-[var(--nt-shadow-card-hover)] focus-visible:border-hairline-strong focus-visible:shadow-[var(--nt-shadow-card-hover)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           :class="entry.status === 'ignored' ? 'opacity-55' : ''"
+          :aria-label="entry.tool.name"
+          tabindex="0"
           @click="openDetail(entry.tool.key)"
+          @keydown.enter.self="openDetail(entry.tool.key)"
         >
-          <div class="mb-3 flex items-start justify-between gap-2">
-            <p class="flex min-w-0 items-center gap-[5px] text-[14px] font-semibold text-ink">
-              <!-- 置顶槽位：固定宽度，未置顶保留空位，名称不跳动 -->
-              <span class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center" :title="entry.pinned ? t('cli.pinned') : undefined">
-                <Pin v-if="entry.pinned" class="h-[11px] w-[11px] text-ink-muted" aria-hidden="true" />
+          <div>
+            <div class="mb-3 flex items-start justify-between gap-2">
+              <p class="flex min-w-0 items-center gap-[5px] text-[14px] font-semibold text-ink" :title="entry.tool.path">
+                <!-- 置顶槽位：固定宽度，未置顶保留空位，名称不跳动 -->
+                <span class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                  <Pin v-if="entry.pinned" class="h-[11px] w-[11px] text-ink-muted" aria-hidden="true" />
+                </span>
+                <span class="truncate">{{ entry.tool.name }}</span>
+              </p>
+              <span class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium" :class="STATUS_META[entry.status].labelCls">
+                <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="STATUS_META[entry.status].dot" />
+                {{ t(STATUS_META[entry.status].label) }}
               </span>
-              <span class="truncate">{{ entry.tool.name }}</span>
-            </p>
-            <span class="flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px]" :class="STATUS_META[entry.status].labelCls">
-              <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="STATUS_META[entry.status].dot" />
-              {{ t(STATUS_META[entry.status].label) }}
-            </span>
+            </div>
+            <!-- 来源 + 版本：label 12px secondary、值 mono 11.5 semibold（项目卡片字段行同规格） -->
+            <div class="space-y-1 text-[12px] text-ink-secondary">
+              <div class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
+                <span class="shrink-0">{{ SOURCE_META[entry.tool.source].label }}</span>
+                <template v-if="entry.status === 'update_available' && entry.tool.latest">
+                  <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version ?? t("cli.versionUnknown") }}</span>
+                  <span class="shrink-0 text-ink-muted">→</span>
+                  <span class="font-mono text-[11.5px] font-semibold text-accent">{{ entry.tool.latest }}</span>
+                </template>
+                <template v-else-if="entry.tool.version">
+                  <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version }}</span>
+                  <span v-if="!entry.tool.latest" class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.notChecked") }}</span>
+                </template>
+                <span v-else class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.versionUnknown") }}</span>
+              </div>
+              <div class="truncate text-[11px] leading-[16px] text-ink-muted" :title="entry.note">
+                {{ usedText(entry.tool) }} · {{ t("cli.installedOn", { when: relDate(entry.tool.installed_at_ms) || t("cli.lastUsedUnknown") }) }}
+              </div>
+            </div>
           </div>
-          <p class="mb-[3px] truncate text-[12px] text-ink-muted">
-            <span class="text-ink-secondary">{{ SOURCE_META[entry.tool.source].label }}</span>
-            <template v-if="entry.status === 'update_available' && entry.tool.latest">
-              · {{ entry.tool.version ?? t("cli.versionUnknown") }} →
-              <span class="font-mono font-semibold text-accent">{{ entry.tool.latest }}</span>
-            </template>
-            <template v-else-if="entry.tool.version">
-              · <span class="font-mono">{{ entry.tool.version }}</span>
-              <span v-if="!entry.tool.latest"> · {{ t("cli.notChecked") }}</span>
-            </template>
-            <template v-else>· {{ t("cli.versionUnknown") }}</template>
-          </p>
-          <p class="mb-3.5 truncate text-[11.5px] text-ink-muted">
-            {{ usedText(entry.tool) }} · {{ t("cli.installedOn", { when: relDate(entry.tool.installed_at_ms) || t("cli.lastUsedUnknown") }) }}
-          </p>
-          <div class="mt-auto flex items-center justify-between gap-2">
-            <span
-              class="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-control text-ink transition-colors hover:bg-control-hover active:bg-control-active"
-              :title="t('cli.checkUpdates')"
+
+          <!-- 操作行：共享 .control-btn（v5 §6 中性钮）+ 归因（推断/未知不上卡） -->
+          <div class="flex items-center gap-2 pt-2.5">
+            <button
+              type="button"
+              class="control-btn"
+              :disabled="store.checking"
+              :title="t('cli.checkAllUpdates')"
+              tabindex="-1"
               @click.stop="checkAll()"
             >
-              <RefreshCw class="h-[13px] w-[13px]" :class="checking ? 'animate-spin' : ''" aria-hidden="true" />
-            </span>
-            <span class="flex items-center gap-1 truncate text-[11px] text-ink-muted">
+              <RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <span class="flex min-w-0 items-center gap-1 truncate text-[11px] text-ink-muted">
               <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
               {{ attribCard(entry.tool) }}
             </span>
           </div>
-        </button>
+        </article>
       </div>
     </div>
 
-    <!-- 列表形态 -->
+    <!-- 列表形态：备忘录式行（圆角 hover 填充、无行间分隔线，对齐项目列表） -->
     <div v-else class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div class="mx-3 flex shrink-0 items-center gap-4 border-b-[0.5px] border-hairline py-[9px] pl-[34px] pr-4 text-[11px] font-semibold tracking-[0.2px] text-ink-muted">
+      <div class="mx-3 flex shrink-0 items-center gap-4 border-b-[0.5px] border-hairline py-[9px] pl-3 pr-4 text-[11px] font-semibold tracking-[0.2px] text-ink-muted">
+        <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true" />
         <span class="min-w-0 flex-[1.5] truncate">{{ t("cli.colName") }}</span>
         <span class="w-[88px] shrink-0">{{ t("cli.colSource") }}</span>
         <span class="w-[165px] shrink-0">{{ t("cli.colVersion") }}</span>
@@ -497,24 +523,27 @@ defineExpose({ checkAll, rescan })
         <span class="w-[110px] shrink-0">{{ t("cli.colInstaller") }}</span>
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]">
-        <button
+        <div
           v-for="entry in filtered"
           :key="entry.tool.key"
-          type="button"
-          class="flex w-full items-center gap-4 border-b-[0.5px] border-hairline px-3 py-2.5 pl-[34px] text-left transition-colors hover:bg-fill"
+          class="mx-3 my-[2px] flex cursor-pointer items-center gap-4 rounded-[8px] py-[10px] pl-3 pr-4 hover:bg-fill-active"
           :class="entry.status === 'ignored' ? 'opacity-55' : ''"
+          role="button"
+          :aria-label="entry.tool.name"
+          tabindex="0"
           @click="openDetail(entry.tool.key)"
+          @keydown.enter.self="openDetail(entry.tool.key)"
         >
+          <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true">
+            <Pin v-if="entry.pinned" class="h-3 w-3 self-center text-ink-muted" />
+          </span>
           <span class="flex min-w-0 flex-[1.5] flex-col">
-            <span class="flex items-center gap-1.5">
-              <span class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                <Pin v-if="entry.pinned" class="h-[10px] w-[10px] text-ink-muted" aria-hidden="true" />
-              </span>
+            <span class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
               <span class="truncate text-[12.5px] font-semibold text-ink">{{ entry.tool.name }}</span>
-              <span class="shrink-0 text-[11px]" :class="STATUS_META[entry.status].labelCls">{{ t(STATUS_META[entry.status].label) }}</span>
+              <span class="shrink-0 text-[11px] font-medium" :class="STATUS_META[entry.status].labelCls">{{ t(STATUS_META[entry.status].label) }}</span>
             </span>
-            <span class="truncate pl-5 text-[10.5px] text-ink-muted" :class="entry.note || (entry.tool.package && entry.tool.package !== entry.tool.name) ? '' : 'font-mono'">
-              {{ entry.note ?? (entry.tool.package !== entry.tool.name ? entry.tool.package : "") }}
+            <span class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted" :class="entry.note ? '' : 'font-mono'">
+              {{ entry.note ?? (entry.tool.package && entry.tool.package !== entry.tool.name ? entry.tool.package : "") }}
             </span>
           </span>
           <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ SOURCE_META[entry.tool.source].label }}</span>
@@ -530,7 +559,7 @@ defineExpose({ checkAll, rescan })
             <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
             {{ attribCard(entry.tool) }}
           </span>
-        </button>
+        </div>
       </div>
     </div>
 
