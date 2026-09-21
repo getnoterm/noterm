@@ -172,7 +172,7 @@ async function rescan() {
 async function copyPath(tool: CliTool) {
   try {
     await writeText(tool.path)
-    toasts.push(t("cli.copyPath") + " ✓")
+    toasts.push(`${t("cli.copyPath")} ✓`)
   } catch (e) {
     toasts.push(String(e), "error")
   }
