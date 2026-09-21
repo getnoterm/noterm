@@ -2,14 +2,16 @@
 //!
 //! 扫描范围只覆盖"用户工具目录"（brew/npm/cargo/pipx/go/自定义 bin），
 //! 系统目录（/usr/bin、/bin 等）几百个系统二进制是噪音，排除。
-//! 版本获取优先级：包管理器元数据（零子进程）> `--version` 兜底（3s 超时杀，
-//! 并发限 4）——扫描绝不阻塞应用启动，由调用方在后台任务里驱动。
+//!
+//! 版本只从包管理器元数据（零子进程）获取。**刻意不做 `--version` 子进程
+//! 探测**——2026-09-22 真实事故：对陌生二进制跑 `--version` 会误伤 GUI
+//! 启动器（PATH 里 SDKMAN 的 jconsole 被探测后直接把 JConsole 窗口拉起；
+//! 且 tokio Command 默认不 kill_on_drop，超时杀不掉已起的子进程）。
+//! 元数据覆盖不到的工具诚实显示「版本未知」（为未知留尊严）。
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-
-use tokio::task::JoinSet;
 
 use super::attribution::{self, Evidence, HistoryHit, NpmLogHit};
 use super::{Attribution, CliSource, CliTool};
@@ -100,20 +102,8 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     let paths: Vec<String> = raw.iter().map(|t| t.path.clone()).collect();
     let last_used = mdls_last_used(&paths).await;
 
-    // 版本兜底：元数据覆盖不到的来源才逐个 `--version`（3s 超时、并发 4）
-    let need_probe: Vec<usize> = raw
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| {
-            t.version.is_none()
-                && matches!(
-                    t.source,
-                    CliSource::Standalone | CliSource::Pipx | CliSource::Go | CliSource::Unknown
-                )
-        })
-        .map(|(i, _)| i)
-        .collect();
-    probe_versions(&mut raw, &need_probe).await;
+    // 版本不再做 --version 子进程探测（见模块头注释的事故记录）；
+    // 元数据缺位的工具保持 version = None → UI 显示「版本未知」
 
     // 取证归因
     let history = history_hits(&home);
@@ -528,67 +518,6 @@ fn forensics(
     None
 }
 
-/// `--version` 兜底探测：3s 超时杀 + 并发限 4（部分 CLI 需网络/交互会挂住）
-async fn probe_versions(raw: &mut [RawTool], indices: &[usize]) {
-    let mut set: JoinSet<(usize, Option<String>)> = JoinSet::new();
-    for &i in indices {
-        let path = raw[i].path.clone();
-        set.spawn(async move { (i, probe_one(&path).await) });
-        // 并发限流：攒到 4 个就等一个完成
-        while set.len() >= 4 {
-            if let Some(Ok((i, ver))) = set.join_next().await
-                && let Some(raw) = raw.get_mut(i)
-            {
-                raw.version = ver;
-            }
-        }
-    }
-    while let Some(Ok((i, ver))) = set.join_next().await
-        && let Some(raw) = raw.get_mut(i)
-    {
-        raw.version = ver;
-    }
-}
-
-async fn probe_one(path: &str) -> Option<String> {
-    for flag in ["--version", "-V"] {
-        let mut cmd = tokio::process::Command::new(path);
-        cmd.arg(flag).stdin(std::process::Stdio::null());
-        let Ok(out) = tokio::time::timeout(std::time::Duration::from_secs(3), cmd.output()).await
-        else {
-            return None; // 超时：这个 CLI 不可探测，别再试第二档
-        };
-        if let Ok(out) = out {
-            let text = String::from_utf8_lossy(&out.stdout).to_string();
-            let text = if text.trim().is_empty() {
-                String::from_utf8_lossy(&out.stderr).to_string()
-            } else {
-                text
-            };
-            if let Some(v) = extract_version_token(&text) {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-/// 从版本命令输出里抠版本号：头两行里找"数字开头的点分"token（保留 -beta 类后缀）
-fn extract_version_token(text: &str) -> Option<String> {
-    for line in text.lines().take(2) {
-        for token in line.split_whitespace() {
-            let token = token
-                .trim_start_matches('v')
-                .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '"' | '\''));
-            let first_digit = token.chars().next().is_some_and(|c| c.is_ascii_digit());
-            if first_digit && token.contains('.') && token.len() >= 3 {
-                return Some(token.to_string());
-            }
-        }
-    }
-    None
-}
-
 /// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不报错打断扫描）
 async fn run_capture(
     program: &str,
@@ -663,7 +592,7 @@ mod tests {
         assert_eq!(ct.source, CliSource::Cargo);
         let mt = raw.iter().find(|t| t.name == "mytool").unwrap();
         assert_eq!(mt.source, CliSource::Standalone);
-        assert_eq!(mt.version, None, "独立二进制等 --version 兜底");
+        assert_eq!(mt.version, None, "独立二进制无元数据 → 版本未知（不做子进程探测）");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -728,20 +657,6 @@ mod tests {
         assert_eq!(map.len(), 1);
         let ms = map["/opt/homebrew/bin/gh"];
         assert!(ms > 1_750_000_000_000 && ms < 1_800_000_000_000);
-    }
-
-    #[test]
-    fn version_token_extracts() {
-        assert_eq!(
-            extract_version_token("gh version 2.97.0 (2026-07-31)\nhttps://cli.github.com"),
-            Some("2.97.0".into())
-        );
-        assert_eq!(extract_version_token("3.5.1"), Some("3.5.1".into()));
-        assert_eq!(
-            extract_version_token("v1.2.3-beta"),
-            Some("1.2.3-beta".into())
-        );
-        assert_eq!(extract_version_token("no version here"), None);
     }
 
     #[test]
