@@ -323,8 +323,6 @@ const zh = {
     infoLastUsed: "最近使用",
     infoAttrib: "安装归因",
     infoNote: "备注",
-    basicInfo: "基本信息",
-    actions: "操作",
     emptyTitle: "PATH 中未发现命令行工具",
     attrFixTitle: "修正安装归因",
     attrFixDesc:
@@ -627,8 +625,6 @@ const en: Record<MessageKey, string> = {
   "cli.infoLastUsed": "Last used",
   "cli.infoAttrib": "Installed by",
   "cli.infoNote": "Note",
-  "cli.basicInfo": "Information",
-  "cli.actions": "Actions",
   "cli.emptyTitle": "No CLI tools found in PATH",
   "cli.attrFixTitle": "Correct install attribution",
   "cli.attrFixDesc":
