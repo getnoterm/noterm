@@ -11,7 +11,10 @@ import { api } from "@/lib/commands"
 export const useCliToolsStore = defineStore("clitools", () => {
   const tools = ref<CliEntry[]>([])
   const loaded = ref(false)
+  /** 扫描进行中：快照携带（引擎单点），rescan 触发时先乐观置真 */
   const scanning = ref(false)
+  /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
+  const checking = ref(false)
   let inited = false
   let lastSeq = 0
 
@@ -59,30 +62,35 @@ export const useCliToolsStore = defineStore("clitools", () => {
     if (snap.seq < lastSeq) return
     lastSeq = snap.seq
     tools.value = snap.tools
+    scanning.value = snap.scanning
     loaded.value = true
+    // 任何清单事件回流（含最新版写入）都视作检查动作已落地
+    if (snap.seq > 0) checking.value = false
   }
 
-  /** 触发后台重扫（防重入；结果经 cli-event 回流） */
+  /** 触发后台重扫（防重入；结果经 cli-event 回流，scanning 随快照清零） */
   async function rescan() {
     scanning.value = true
     try {
-      const started = await api.cliRescan()
-      // 已有扫描在进行时也视为扫描中，等事件回流自然清零
-      scanning.value = started
-      if (!started) {
-        // 立刻问一次真实状态兜底（事件可能早已发过）
-        setTimeout(() => {
-          scanning.value = false
-        }, 1500)
-      }
+      await api.cliRescan()
     } catch {
       scanning.value = false
     }
   }
 
-  /** 查询全部工具最新版本（网络动作显式触发；结果经 cli-event 回流） */
+  /** 查询全部工具最新版本（网络动作显式触发；结果经 cli-event 回流清 checking） */
   async function checkUpdates() {
-    await api.cliCheckUpdates()
+    checking.value = true
+    try {
+      await api.cliCheckUpdates()
+    } catch (e) {
+      checking.value = false
+      throw e
+    }
+    // 兜底：网络慢于 20s 时别让按钮永远转下去
+    setTimeout(() => {
+      checking.value = false
+    }, 20_000)
   }
 
   /** 人工层写入后引擎会广播 cli-event，无需本地乐观更新 */
@@ -94,6 +102,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
     tools,
     loaded,
     scanning,
+    checking,
     updatableCount,
     aiInstalledCount,
     sourceCounts,

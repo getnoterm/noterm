@@ -110,9 +110,9 @@ describe("CliToolsPane 渲染", () => {
       attachTo: document.body,
     })
     await new Promise((r) => setTimeout(r, 0))
-    // 点第一张卡片进详情
-    const card = wrapper.findAll("button").find((b) => b.text().includes("demo"))
-    await card?.trigger("click")
+    // 点第一张卡片进详情（卡片为 article，键盘 Enter 同路径）
+    const card = wrapper.find("article")
+    await card.trigger("click")
     expect(wrapper.text()).toContain("基本信息")
     // 打开归因修正 sheet（Teleport 到 body，不在 wrapper 树内）
     const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
