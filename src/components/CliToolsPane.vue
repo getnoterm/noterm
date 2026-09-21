@@ -321,7 +321,6 @@ defineExpose({ checkAll, rescan })
       <div class="flex min-h-0 flex-1 items-start gap-8 overflow-y-auto px-6 py-5">
         <!-- 左：基本信息（ServiceDetail 同款扁平 divide 行：130px 标签列 + 值列） -->
         <div class="min-w-0 max-w-[700px] flex-1">
-          <p class="mb-1.5 text-[12px] font-semibold text-ink-secondary">{{ t("cli.basicInfo") }}</p>
           <div class="divide-y divide-[0.5px] divide-hairline">
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoSource") }}</span>
@@ -398,8 +397,7 @@ defineExpose({ checkAll, rescan })
 
         <!-- 右：操作（扁平 hover 行，备忘录语言；标题栏集成列下轮 IA） -->
         <div class="w-[220px] shrink-0">
-          <p class="mb-1.5 px-2 text-[12px] font-semibold text-ink-secondary">{{ t("cli.actions") }}</p>
-          <div class="flex flex-col gap-px">
+          <div class="flex flex-col gap-px pt-[9px]">
             <button
               v-for="action in detailActions"
               :key="action.id"

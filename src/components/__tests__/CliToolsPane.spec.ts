@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import CliToolsPane from "@/components/CliToolsPane.vue"
 import type { CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
+import { t } from "@/lib/i18n"
 import { api } from "@/lib/commands"
 import { useCliToolsStore } from "@/stores/clitools"
 
@@ -113,7 +114,7 @@ describe("CliToolsPane 渲染", () => {
     // 点第一张卡片进详情（卡片为 article，键盘 Enter 同路径）
     const card = wrapper.find("article")
     await card.trigger("click")
-    expect(wrapper.text()).toContain("基本信息")
+    expect(wrapper.text()).toContain(t("cli.infoSource"))
     // 打开归因修正 sheet（Teleport 到 body，不在 wrapper 树内）
     const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
     await fixBtn?.trigger("click")
