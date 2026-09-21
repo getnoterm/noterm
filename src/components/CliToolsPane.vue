@@ -563,14 +563,16 @@ defineExpose({ checkAll, rescan })
 
     <!-- 归因修正 sheet -->
     <Teleport to="body">
+      <!-- 遮罩配方对齐 ConfirmDialog：bg-overlay + 2px 背景模糊——vibrancy 体系里
+           bg-card-bg(0.78) 面板靠模糊背衬才读作实心，缺 blur 会透出下层文字叠字 -->
       <div
         v-if="attrFixOpen"
-        class="fixed inset-0 z-50 flex items-start justify-center bg-[var(--nt-overlay)] pt-[76px]"
+        class="fixed inset-0 z-[60] flex items-start justify-center bg-overlay pt-[76px] backdrop-blur-[2px]"
         role="dialog"
         :aria-label="t('cli.attrFixTitle')"
         @click.self="attrFixOpen = false"
       >
-        <div class="w-[430px] max-w-[88vw] rounded-[12px] border-[0.5px] border-hairline-strong bg-card-bg p-5 shadow-[var(--nt-shadow-float)]">
+        <div class="w-[430px] max-w-[88vw] rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-5 shadow-[var(--nt-shadow-float)]">
           <p class="mb-0.5 text-[15px] font-bold text-ink">{{ t("cli.attrFixTitle") }}</p>
           <p class="mb-4 text-[12px] leading-relaxed text-ink-muted">{{ t("cli.attrFixDesc") }}</p>
           <label class="mb-2 flex cursor-pointer items-center gap-2.5 rounded-[6px] border-[0.5px] border-hairline-strong px-3 py-2 text-[12.5px] text-ink transition-colors hover:bg-fill">

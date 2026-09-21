@@ -3,8 +3,8 @@ import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import CliToolsPane from "@/components/CliToolsPane.vue"
 import type { CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
-import { t } from "@/lib/i18n"
 import { api } from "@/lib/commands"
+import { t } from "@/lib/i18n"
 import { useCliToolsStore } from "@/stores/clitools"
 
 // Tauri IPC / 事件层 mock：组件单测不触碰真实壳
