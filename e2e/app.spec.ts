@@ -95,6 +95,20 @@ test.describe("CLI 工具域", () => {
     expect(checkCall?.args).toEqual({ key: "brew:gh:gh" })
   })
 
+  test("单工具检查 spinner 随事件回流清除（不靠 15s 兜底）", async ({ app }) => {
+    const { page } = app
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    await page.getByTitle("检查更新").click()
+    // 点击即局部转圈
+    const spin = page.locator("header button .animate-spin")
+    await expect(spin).toHaveCount(1)
+    // mock 的 cli_check_updates 会广播 cli-event → 前端重拉快照 → spinner 清
+    await expect(spin).toHaveCount(0, { timeout: 3000 })
+  })
+
   test("更新动作（二期）：有新版本时 TitleBar 出更新按钮，点击只作用于该工具", async ({ app }) => {
     const { page } = app
     // gh：brew + update_available → canUpdate
@@ -104,6 +118,9 @@ test.describe("CLI 工具域", () => {
       .click()
     const updateBtn = page.getByTitle("更新", { exact: true })
     await expect(updateBtn).toBeVisible()
+    // 图标必须真实渲染——未导入的组件会静默渲染为空（AGENTS.md 已知坑，
+    // ArrowDownToLine 曾漏导入且两道检查全绿）
+    await expect(updateBtn.locator("svg")).toBeVisible()
     await updateBtn.click()
     const calls = await app.invoked()
     const action = calls.find((c) => c.cmd === "cli_run_action")

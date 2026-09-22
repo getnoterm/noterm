@@ -165,12 +165,18 @@ pub struct CliUserEntry {
     pub pinned: bool,
 }
 
-/// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）
+/// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）。
+/// 协议注意（serde double-option 陷阱）：IPC 上 `{"note": null}` 反序列化为
+/// 外层 None（=不改动），`Some(None)` 根本无法经 JSON 表达——因此"清除"用
+/// 显式语义：note 传空串 = 清除；归因清除走独立的 `clear_attribution`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliUserPatch {
-    pub note: Option<Option<String>>,
-    /// Some(None) = 清除人工归因；Some(Some(m)) = 设定
-    pub attribution: Option<Option<ManualAttribution>>,
+    /// Some(空串) = 清除备注；Some(非空) = 设定
+    pub note: Option<String>,
+    /// Some(m) = 设定人工归因（清除用 clear_attribution）
+    pub attribution: Option<ManualAttribution>,
+    /// Some(true) = 清除人工归因（回退自动层）
+    pub clear_attribution: Option<bool>,
     pub ignored: Option<bool>,
     pub pinned: Option<bool>,
 }
@@ -217,6 +223,23 @@ pub struct CliState {
     cache_path: Option<PathBuf>,
     user_path: Option<PathBuf>,
     persist_lock: StdMutex<()>,
+}
+
+/// 精确 (name, package) 是否已被 fresh 覆盖（有包名存根的收编判定）
+fn fresh_ids_explicit(
+    merged: &HashMap<String, CliTool>,
+    name: &str,
+    package: &Option<String>,
+) -> bool {
+    merged
+        .values()
+        .any(|t| t.name == name && t.package == *package)
+}
+
+/// NOTERM_SEED_DEMO 开启时演示条目跨扫描保留（关着时真扫描清掉假数据，
+/// 不把演示工具烙进真实缓存）
+fn keeps_demo_entries() -> bool {
+    std::env::var("NOTERM_SEED_DEMO").is_ok()
 }
 
 impl CliState {
@@ -277,7 +300,7 @@ impl CliState {
     pub fn snapshot(&self) -> CliSnapshot {
         let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let user = self.user.lock().unwrap_or_else(|e| e.into_inner());
-        let now = crate::types::now_ms();
+
         let mut entries: Vec<CliEntry> = tools
             .values()
             .map(|t| {
@@ -288,7 +311,7 @@ impl CliState {
                 {
                     merged.attribution = manual_to_attribution(m);
                 }
-                let status = status::compute(&merged, user, now);
+                let status = status::compute(&merged, user);
                 CliEntry {
                     tool: merged,
                     status,
@@ -306,32 +329,30 @@ impl CliState {
         }
     }
 
-    pub fn user_entry_of(&self, key: &str) -> Option<CliUserEntry> {
-        self.user
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
-            .cloned()
-    }
-
-    /// 人工层写入（仅 GUI 走到；无 HTTP/MCP 入口）；true = 找到了工具
+    /// 人工层写入（仅 GUI 走到；无 HTTP/MCP 入口）；true = 找到了工具。
+    /// 锁序铁律：全程 **tools → user**（与 snapshot 相反方向的锁序曾是
+    /// AB-BA 死锁——GUI 写备注与 HTTP 清单并发会双双永久挂起）
     pub fn set_user(&self, key: &str, patch: CliUserPatch) -> bool {
-        let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
-        if !self
-            .tools
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(key)
-            && patch != CliUserPatch::default()
         {
-            return false;
+            let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            if !tools.contains_key(key) && patch != CliUserPatch::default() {
+                return false;
+            }
         }
+        let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
         let entry = user.entry(key.to_string()).or_default();
         if let Some(note) = patch.note {
-            entry.note = note;
+            entry.note = if note.trim().is_empty() {
+                None
+            } else {
+                Some(note)
+            };
         }
         if let Some(attr) = patch.attribution {
-            entry.attribution = attr;
+            entry.attribution = Some(attr);
+        }
+        if patch.clear_attribution == Some(true) {
+            entry.attribution = None;
         }
         if let Some(ignored) = patch.ignored {
             entry.ignored = ignored;
@@ -368,8 +389,9 @@ impl CliState {
         version: Option<&str>,
         agent: &str,
     ) -> Attribution {
-        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let now = crate::types::now_ms();
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+
         let existing_key = tools
             .values()
             .find(|t| t.name == name || package.is_some_and(|p| t.package.as_deref() == Some(p)))
@@ -413,6 +435,11 @@ impl CliState {
     /// pending 存根保留（安装可能仍在进行），其余消失的工具（已卸载）移除。
     /// 返回是否真的有变化（无变化不落盘不广播，避免后台扫描刷事件）。
     pub fn apply_scan(&self, fresh: HashMap<String, CliTool>) -> bool {
+        self.apply_scan_with(fresh, keeps_demo_entries())
+    }
+
+    /// apply_scan 的可参数化核心（keep_demo 供测试两态验证）
+    pub fn apply_scan_with(&self, fresh: HashMap<String, CliTool>, keep_demo: bool) -> bool {
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         // 旧 pending 存根，按 (name, package) 索引
         let pending: HashMap<(String, Option<String>), CliTool> = tools
@@ -423,13 +450,22 @@ impl CliState {
 
         let mut merged: HashMap<String, CliTool> = HashMap::new();
         for (key, mut new_tool) in fresh {
-            // 收编匹配的上报存根（归因带入真身）
-            if new_tool.attribution.kind == AttributionKind::Unknown
-                && let Some(stub) = pending.get(&(new_tool.name.clone(), new_tool.package.clone()))
-            {
-                new_tool.attribution = stub.attribution.clone();
-                if new_tool.installed_at_ms.is_none() {
-                    new_tool.installed_at_ms = stub.installed_at_ms;
+            // 收编匹配的上报存根（归因带入真身）：先精确 (name, package)，
+            // 再回退 name-only——Agent 上报常省略 package（或写裸包名），
+            // 只按精确匹配会让存根永远挂着，与真身重复且归因困在幽灵上
+            if new_tool.attribution.kind == AttributionKind::Unknown {
+                let exact = pending.get(&(new_tool.name.clone(), new_tool.package.clone()));
+                let stub = exact.or_else(|| {
+                    pending
+                        .iter()
+                        .find(|((n, p), _)| *n == new_tool.name && p.is_none())
+                        .map(|(_, t)| t)
+                });
+                if let Some(stub) = stub {
+                    new_tool.attribution = stub.attribution.clone();
+                    if new_tool.installed_at_ms.is_none() {
+                        new_tool.installed_at_ms = stub.installed_at_ms;
+                    }
                 }
             }
             if let Some(old) = tools.get(&key) {
@@ -443,22 +479,26 @@ impl CliState {
             }
             merged.insert(key, new_tool);
         }
-        // 未被收编的 pending 存根保留（安装可能仍未完成或不在扫描范围）
-        let mut fresh_ids: std::collections::HashSet<(String, Option<String>)> = merged
-            .values()
-            .map(|t| (t.name.clone(), t.package.clone()))
+        // 未被收编的 pending 存根保留（安装可能仍未完成或不在扫描范围）；
+        // 无包名的存根只要 fresh 里出现了同名工具即视为已收编（不留幽灵）
+        let uncovered: Vec<CliTool> = pending
+            .into_iter()
+            .filter(|((name, package), _)| match package {
+                Some(_) => !fresh_ids_explicit(&merged, name, package),
+                None => !merged.values().any(|t| t.name == *name),
+            })
+            .map(|(_, stub)| stub)
             .collect();
-        for ((name, package), stub) in pending {
-            if !fresh_ids.contains(&(name.clone(), package.clone())) {
-                fresh_ids.insert((name, package));
-                merged.insert(stub.key.clone(), stub);
-            }
+        for stub in uncovered {
+            merged.insert(stub.key.clone(), stub);
         }
-        // NOTERM_SEED_DEMO 注入的演示工具（demo: 前缀键）跨扫描保留——
-        // 验收环境里真实扫描不能把假数据冲掉
-        for (k, t) in tools.iter() {
-            if k.starts_with("demo:") {
-                merged.insert(k.clone(), t.clone());
+        // NOTERM_SEED_DEMO 注入的演示工具（demo: 前缀键）跨扫描保留——仅当
+        // 验收环境开启时；否则真扫描会清掉它们（不能把假数据烙进真缓存）
+        if keep_demo {
+            for (k, t) in tools.iter() {
+                if k.starts_with("demo:") {
+                    merged.insert(k.clone(), t.clone());
+                }
             }
         }
         if *tools == merged {
@@ -471,9 +511,16 @@ impl CliState {
         true
     }
 
-    /// 扫描进行中标记（防重入；UI 可显示扫描态）
+    /// 扫描进行中标记（UI 可显示扫描态）
     pub fn scanning(&self) -> bool {
         self.scanning.load(Ordering::SeqCst)
+    }
+
+    /// CAS 抢占扫描权：true = 抢到（开始），false = 已有扫描在进行
+    pub fn start_scanning(&self) -> bool {
+        self.scanning
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
     pub fn set_scanning(&self, v: bool) {
@@ -556,8 +603,9 @@ mod tests {
         let ok = state.set_user(
             "bin:x:x",
             CliUserPatch {
-                note: Some(Some("内部工具".into())),
-                attribution: Some(Some(ManualAttribution::Mine)),
+                note: Some("内部工具".into()),
+                attribution: Some(ManualAttribution::Mine),
+                clear_attribution: None,
                 ignored: Some(true),
                 pinned: None,
             },
@@ -617,15 +665,114 @@ mod tests {
         assert_eq!(snap.tools[0].tool.version.as_deref(), Some("0.1.0"));
     }
 
+    /// IPC round-trip：清除语义必须能经 JSON 表达（serde double-option 陷阱
+    /// 的回归锁——`{"note": null}` 是"不改动"，空串才是清除）
     #[test]
-    fn apply_scan_preserves_demo_entries() {
+    fn user_patch_json_round_trip_expresses_clear() {
+        let p: CliUserPatch = serde_json::from_str(r#"{"note": null}"#).expect("合法载荷");
+        assert_eq!(p.note, None, "null = 不改动（不是清除）");
+        let p: CliUserPatch = serde_json::from_str(r#"{"note": ""}"#).unwrap();
+        assert_eq!(p.note.as_deref(), Some(""), "空串 = 清除");
+        let p: CliUserPatch =
+            serde_json::from_str(r#"{"attribution": null, "clear_attribution": true}"#).unwrap();
+        assert!(p.attribution.is_none(), "归因 null = 不改动");
+        assert_eq!(p.clear_attribution, Some(true), "清除走显式布尔");
+
+        // 引擎侧应用：空串清备注、clear_attribution 清归因
         let state = CliState::new(None, None);
-        state.apply_scan(HashMap::from([(
-            "demo:brew:gh:gh".into(),
-            tool("demo:brew:gh:gh", "gh"),
-        )]));
-        // 真实扫描（空结果）不能冲掉演示工具
-        state.apply_scan(HashMap::new());
+        state.apply_scan(HashMap::from([("bin:x:x".into(), tool("bin:x:x", "x"))]));
+        state.set_user(
+            "bin:x:x",
+            CliUserPatch {
+                note: Some("内部工具".into()),
+                attribution: Some(ManualAttribution::Mine),
+                ..Default::default()
+            },
+        );
+        assert!(state.set_user(
+            "bin:x:x",
+            CliUserPatch {
+                note: Some("".into()),
+                clear_attribution: Some(true),
+                ..Default::default()
+            },
+        ));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].note, None, "空串清空备注");
+        assert_eq!(
+            snap.tools[0].tool.attribution.kind,
+            AttributionKind::Unknown
+        );
+    }
+
+    /// AB-BA 死锁回归锁（P0 修复）：GUI 写人工层与 HTTP 清单读并发，
+    /// 3 秒 watchdog 内双方必须都能完成
+    #[test]
+    fn snapshot_and_set_user_concurrent_without_deadlock() {
+        let state = std::sync::Arc::new(CliState::new(None, None));
+        state.apply_scan(HashMap::from([("bin:x:x".into(), tool("bin:x:x", "x"))]));
+        let a = std::sync::Arc::clone(&state);
+        let writer = std::thread::spawn(move || {
+            for i in 0..200 {
+                let patch = CliUserPatch {
+                    note: Some(format!("n{i}")),
+                    ..Default::default()
+                };
+                assert!(a.set_user("bin:x:x", patch));
+            }
+        });
+        let b = std::sync::Arc::clone(&state);
+        let reader = std::thread::spawn(move || {
+            for _ in 0..200 {
+                let _ = b.snapshot();
+            }
+        });
+        let (w, r) = (
+            std::thread::spawn(move || writer.join()),
+            std::thread::spawn(move || reader.join()),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(w.join().unwrap().is_ok(), "写线程 300ms 内未完成（死锁）");
+        assert!(r.join().unwrap().is_ok(), "读线程 300ms 内未完成（死锁）");
+    }
+
+    /// Agent 上报省略 package → 扫描到同名真身后按 name 收编，不留幽灵
+    #[test]
+    fn packageless_report_stub_adopted_by_name() {
+        let state = CliState::new(None, None);
+        state.report_install("claude", None, Some("2.0.0"), "Claude Code");
+        // 真身：name 相同但带包名（扫描常态）
+        let mut real = tool("npm:@scope/c:claude", "claude");
+        real.source = CliSource::Npm;
+        real.package = Some("@scope/c".into());
+        state.apply_scan(HashMap::from([("npm:@scope/c:claude".into(), real)]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1, "幽灵存根被收编，不与真身并存");
+        assert_eq!(
+            snap.tools[0].tool.attribution.kind,
+            AttributionKind::Agent,
+            "归因带入真身"
+        );
+    }
+
+    #[test]
+    fn apply_scan_demo_entries_follow_seed_flag() {
+        // 演示保留是验收环境专属：默认（无 NOTERM_SEED_DEMO）真扫描清掉假数据，
+        // 不能把演示工具烙进真实缓存
+        let state = CliState::new(None, None);
+        state.apply_scan_with(
+            HashMap::from([("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh"))]),
+            false,
+        );
+        state.apply_scan_with(HashMap::new(), false);
+        assert_eq!(state.snapshot().tools.len(), 0, "默认语义：演示条目被清");
+
+        // 验收语义（keep_demo=true）：跨扫描保留
+        state.apply_scan_with(
+            HashMap::from([("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh"))]),
+            true,
+        );
+        state.apply_scan_with(HashMap::new(), true);
         let snap = state.snapshot();
         assert_eq!(snap.tools.len(), 1);
         assert_eq!(snap.tools[0].tool.name, "gh");

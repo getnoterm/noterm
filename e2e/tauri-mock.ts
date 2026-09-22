@@ -91,14 +91,29 @@ export function installTauriMock(state: MockState): void {
       case "cli_rescan":
         return true
       case "cli_check_updates":
+      case "cli_run_action": {
+        // 模拟引擎行为：结果落盘后广播 cli-event（前端据此重拉快照清 spinner）。
+        // 延迟广播留出可观测的"进行中"窗口——同步 emit 会让 spinner 出现即消失
+        const seq = ++cliSeq
+        setTimeout(() => mock.emit("cli-event", { seq }), 300)
         return null
-      case "cli_run_action":
-        return null
+      }
       case "cli_set_user": {
         const entry = state.cliTools.find((e) => e.tool.key === args.key)
         if (!entry) throw new Error(`noterm-mock: cli_set_user 未知工具 ${String(args.key)}`)
         const patch = args.patch as Record<string, unknown>
-        if ("note" in patch) entry.note = (patch.note as string | null) ?? undefined
+        // 与 engine 新协议对齐：空串 = 清除备注；归因清除走 clear_attribution
+        if (typeof patch.note === "string") {
+          entry.note = patch.note.trim() === "" ? undefined : patch.note
+        }
+        if (patch.clear_attribution === true) {
+          entry.tool.attribution = { kind: "unknown" }
+        } else if (patch.attribution !== undefined) {
+          entry.tool.attribution =
+            patch.attribution === "mine"
+              ? { kind: "manual" }
+              : { kind: "manual", agent: "Claude Code" }
+        }
         if (patch.pinned !== undefined) entry.pinned = Boolean(patch.pinned)
         if (patch.ignored !== undefined) {
           entry.status = patch.ignored ? "ignored" : "not_checked"

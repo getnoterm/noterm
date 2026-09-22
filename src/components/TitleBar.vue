@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  ArrowDownToLine,
   ExternalLink,
   Folder,
   Loader2,
@@ -301,7 +302,7 @@ onBeforeUnmount(() => {
         :aria-label="t('sidebar.domainSwitch')"
       >
         <span
-          class="absolute left-[2px] top-[2px] h-[22px] w-8 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-smooth"
+          class="absolute left-[2px] top-[2px] h-[22px] w-8 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[var(--nt-shadow-thumb)] transition-transform duration-200 ease-smooth"
           :style="{ transform: `translateX(${contextDomain === 'projects' ? 0 : 34}px)` }"
           aria-hidden="true"
         />

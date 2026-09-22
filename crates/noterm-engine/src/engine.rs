@@ -385,10 +385,11 @@ impl Engine {
     /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
     /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
     pub async fn run_cli_scan(self: Arc<Self>) {
-        if self.cli.scanning() {
+        // CAS 防重入：check-then-set 在并发触发（HTTP scan 端点 + 壳命令 +
+        // 动作后重扫）下会双双放行
+        if !self.cli.start_scanning() {
             return;
         }
-        self.cli.set_scanning(true);
         let path = crate::shellenv::shell_path().await;
         let fresh = crate::cli::scan::full_scan(&path).await;
         self.cli.apply_scan(fresh);
@@ -435,10 +436,9 @@ impl Engine {
                 )
             })?;
 
-        if self.cli.active_actions.contains(key) {
+        if !self.cli.active_actions.insert_if_absent(key, action) {
             return Err("该工具已有动作在执行".into());
         }
-        self.cli.active_actions.insert(key, action);
         self.cli.bump_event();
 
         let path = crate::shellenv::shell_path().await;
@@ -1335,6 +1335,7 @@ fn group_cwd_matches(pgid: u32, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::action::CliAction;
     use crate::types::RestartPolicy;
 
     fn cfg(id: &str, command: &str) -> crate::types::ProjectConfig {
@@ -1473,5 +1474,43 @@ mod tests {
         let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
         assert_eq!(actions, vec!["start"]);
         assert!(events[0].detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn cli_action_rejects_unknown_key_and_packageless_tool() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        // 未知身份键：不执行任何命令，人话报错
+        let err = engine
+            .clone()
+            .run_cli_action("nope", CliAction::Update)
+            .await
+            .unwrap_err();
+        assert!(err.contains("不存在"));
+        // Agent 上报存根（source=unknown、无包名）：没有包语义，拒绝
+        engine.report_cli_install("foo", None, Some("0.1.0"), "T");
+        let key = crate::cli::scan::stub_key("foo", None);
+        let err = engine
+            .clone()
+            .run_cli_action(&key, CliAction::Uninstall)
+            .await
+            .unwrap_err();
+        assert!(err.contains("包语义"), "实际：{err}");
+    }
+
+    #[test]
+    fn seed_cli_demo_covers_sources_statuses_and_multibin() {
+        let engine = Engine::new(None);
+        engine.seed_cli_demo();
+        let snap = engine.cli_snapshot();
+        assert_eq!(snap.tools.len(), 5, "五件套：gh/claude/ffmpeg/rg/dws");
+        let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
+        assert!(statuses.contains(&crate::cli::CliStatus::UpdateAvailable));
+        assert!(statuses.contains(&crate::cli::CliStatus::UpToDate));
+        assert!(statuses.contains(&crate::cli::CliStatus::NotChecked));
+        // 多 bin 包聚合形态（命令卡数据源）
+        let ffmpeg = snap.tools.iter().find(|e| e.tool.name == "ffmpeg").unwrap();
+        assert!(ffmpeg.tool.bins.as_deref().is_some_and(|b| b.len() == 3));
+        // 全部条目都以 demo: 键持有（apply_scan 保留依据）
+        assert!(snap.tools.iter().all(|e| e.tool.key.starts_with("demo:")));
     }
 }
