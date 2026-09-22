@@ -133,7 +133,12 @@ pub struct CliTool {
     /// 包管理器里的包名（scoped 包与 bin 名不同：claude ← @anthropic-ai/claude-code）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
-        /// 本地版本：只来自包管理器元数据（brew 链接 / npm 清单 / cargo list）；
+    /// 同包提供的其余命令名（PATH 内；主命令是 [`CliTool::name`]，不在此列）。
+    /// 一个 formula/包常带多个 bin（ffmpeg → ffmpeg/ffprobe/…），逐 bin 枚举
+    /// 会把清单撑爆（真机 136 条、单 ffmpeg 就占几十条）——按包聚合后挂这里。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bins: Option<Vec<String>>,
+    /// 本地版本：只来自包管理器元数据（brew 链接 / npm 清单 / cargo list）；
     /// 缺位 = 版本未知（刻意不做 `--version` 子进程探测，见 scan.rs 头注释）
     pub version: Option<String>,
     /// 注册表最新版（server 查回后写入；None = 未检查）
@@ -142,9 +147,6 @@ pub struct CliTool {
     /// APFS birthtime（安装时间的最佳近似）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at_ms: Option<u64>,
-    /// Spotlight kMDItemLastUsedDate（尽力而为；索引关闭时为 None）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used_at_ms: Option<u64>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -362,10 +364,10 @@ impl CliState {
             path: String::new(),
             source: CliSource::Unknown,
             package: package.map(str::to_string),
+            bins: None,
             version: None,
             latest: None,
             installed_at_ms: None,
-            last_used_at_ms: None,
             attribution: Attribution::unknown(),
         });
         if version.is_some() && tool.version.is_none() {
@@ -507,10 +509,10 @@ mod tests {
             path: format!("/bin/{name}"),
             source: CliSource::Standalone,
             package: None,
+            bins: None,
             version: Some("1.0.0".into()),
             latest: None,
             installed_at_ms: None,
-            last_used_at_ms: None,
             attribution: Attribution::unknown(),
         }
     }
