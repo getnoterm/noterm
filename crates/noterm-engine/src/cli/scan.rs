@@ -154,9 +154,15 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     // 版本不做 --version 子进程探测（见模块头注释的事故记录）；
     // 元数据缺位的工具保持 version = None → UI 显示「版本未知」
 
-    // 取证归因
-    let history = history_hits(&home);
-    let npm_logs = npm_log_hits(&home);
+    // 取证归因（同步 fs 大读——history 可达数十 MB、npm 日志至多 200 份，
+    // 放 spawn_blocking 别占共享 runtime 线程）
+    let (history, npm_logs) = tokio::task::spawn_blocking(move || {
+        let history = history_hits(&home);
+        let logs = npm_log_hits(&home);
+        (history, logs)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), Vec::new()));
     for t in &mut raw {
         t.attribution = forensics(t, &history, &npm_logs);
     }
@@ -726,7 +732,9 @@ async fn run_capture(
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .env("PATH", shell_path)
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null())
+        // 超时杀的是 future 不是子进程——不 kill_on_drop 会留孤儿（jconsole 事故教训）
+        .kill_on_drop(true);
     let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
         .await
         .ok()?
