@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import CliToolsPane from "@/components/CliToolsPane.vue"
@@ -42,7 +42,6 @@ function entry(partial: EntryFixture = {}): CliEntry {
       version: "1.0.0",
       latest: "2.0.0",
       installed_at_ms: Date.now() - 86_400_000,
-      last_used_at_ms: Date.now() - 1000,
       attribution: { kind: "agent", agent: "Claude Code" },
       ...tool,
     },
@@ -74,7 +73,7 @@ describe("CliToolsPane 渲染", () => {
             },
           }),
           entry({
-            status: "rarely_used",
+            status: "up_to_date",
             pinned: true,
             note: "备注",
             tool: {
@@ -85,7 +84,10 @@ describe("CliToolsPane 渲染", () => {
             },
           }),
           entry({ status: "ignored" }),
-          entry({ status: "recently_installed", tool: { attribution: { kind: "manual" } } }),
+          entry({
+            status: "not_checked",
+            tool: { attribution: { kind: "manual" }, latest: undefined },
+          }),
         ],
         seq: 1,
       } as CliSnapshot)
@@ -115,11 +117,85 @@ describe("CliToolsPane 渲染", () => {
     const card = wrapper.find("article")
     await card.trigger("click")
     expect(wrapper.text()).toContain(t("cli.infoSource"))
+    // 详情语境上报 TitleBar（返回键与操作组驻标题栏的依据）
+    const last = wrapper.emitted("detail-change")?.at(-1)?.[0]
+    expect(last).toMatchObject({ name: "demo", checking: false, ignored: false })
     // 打开归因修正 sheet（Teleport 到 body，不在 wrapper 树内）
     const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
     await fixBtn?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).toContain("修正安装归因")
     wrapper.unmount()
+    // 卸载自清：TitleBar 不残留在详情态
+    const afterUnmount = wrapper.emitted("detail-change")?.at(-1)?.[0]
+    expect(afterUnmount).toBeNull()
+  })
+
+  it("归因修正：选项是一组贴在一起的单选段，选 AI 出 Agent 名输入框", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
+    await fixBtn?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    const radios = Array.from(document.body.querySelectorAll('[role="radio"]'))
+    expect(radios).toHaveLength(3)
+    const aiRadio = radios.find((r) => r.textContent?.includes(t("cli.attrAi")))
+    expect(aiRadio).toBeTruthy()
+    aiRadio?.dispatchEvent(new Event("click"))
+    await new Promise((r) => setTimeout(r, 0))
+    const agentInput = document.body.querySelector(`input[aria-label="${t("cli.attrAgentName")}"]`)
+    expect(agentInput).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it("备注即点即编：点击占位进入输入，失焦自动保存（无保存按钮）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    const hint = wrapper.findAll("button").find((b) => b.text() === t("cli.noteHint"))
+    expect(hint).toBeTruthy()
+    await hint?.trigger("click")
+    const input = wrapper.find(`input[placeholder="${t("cli.notePlaceholder")}"]`)
+    expect(input.exists()).toBe(true)
+    await input.setValue("公司内部工具")
+    await input.trigger("blur")
+    await flushPromises()
+    expect(api.cliSetUser).toHaveBeenCalledWith("npm:demo:demo", { note: "公司内部工具" })
+  })
+
+  it("卡片 ⟳ 只检查该工具（携带身份键），不是全量", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const checkBtn = wrapper.find(".control-btn")
+    expect(checkBtn.exists()).toBe(true)
+    await checkBtn.trigger("click")
+    await flushPromises()
+    expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
   })
 })

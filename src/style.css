@@ -562,6 +562,13 @@
   view-transition-name: active-project-card;
 }
 
+/* CLI 工具卡片 ↔ 工具详情的形变锚点（与项目域同一配方）。独立命名——
+   两个域同一时刻只有一个在切换，但共用名字会在域切换的瞬间留下两个
+   同 view-transition-name 的元素，形变配对错乱。 */
+.vt-cli-card {
+  view-transition-name: active-cli-card;
+}
+
 /* 标题区锚点：内容岛头部（工具行 + 大标题行）整体提为一个命名图层（挂在
    TitleBar 根容器上）——留在 root 图层会参与整屏交叉淡化，两态文字
    叠加期发虚、节奏与形变组错位。图层压在形变组上方，内容岛从标题区
@@ -651,5 +658,33 @@
 
 /* 新快照随形变盒同步淡入，动画同时结束 */
 ::view-transition-new(active-project-card) {
+  animation: vt-fade-in 0.25s ease-in forwards;
+}
+
+/* CLI 工具卡片 ↔ 详情形变：参数与项目域逐条一致（见上组注释），
+   兜底底色同为内容岛底色 */
+::view-transition-group(active-cli-card) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+  overflow: hidden;
+  background-color: var(--color-content-bg);
+}
+
+::view-transition-old(active-cli-card),
+::view-transition-new(active-cli-card) {
+  animation-duration: 0.25s;
+  animation-timing-function: var(--ease-smooth);
+  height: 100%;
+  width: 100%;
+  object-fit: none;
+  object-position: top left;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(active-cli-card) {
+  animation: vt-fade-out 0.12s ease-out forwards;
+}
+
+::view-transition-new(active-cli-card) {
   animation: vt-fade-in 0.25s ease-in forwards;
 }

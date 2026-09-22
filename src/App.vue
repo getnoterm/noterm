@@ -80,6 +80,30 @@ const sidebarOpen = ref(
   })(),
 )
 
+/** CLI 工具详情语境（CliToolsPane 上报；对齐项目详情态：TitleBar 进详情组、
+ *  侧栏全屏覆盖让位）。pane 卸载时自清 null，无需手动复位 */
+const cliDetail = ref<{
+  name: string
+  checking: boolean
+  ignored: boolean
+  pinned: boolean
+} | null>(null)
+
+/** 任一域的详情态：侧栏让位、画廊语境退出（项目详情 = activeSnapshot） */
+const sidebarVisible = computed(
+  () => sidebarOpen.value && !activeSnapshot.value && !cliDetail.value,
+)
+
+function onCliDetailAction(id: "check" | "ignore" | "pin" | "reveal" | "copy") {
+  const pane = cliPaneRef.value
+  if (!pane) return
+  if (id === "check") pane.checkOneSelected()
+  else if (id === "ignore") pane.toggleIgnoreSelected()
+  else if (id === "pin") pane.togglePinSelected()
+  else if (id === "reveal") pane.revealSelected()
+  else if (id === "copy") pane.copySelectedPath()
+}
+
 function toggleSidebar() {
   sidebarOpen.value = !sidebarOpen.value
   try {
@@ -198,13 +222,23 @@ const cliSourceGroups = computed(() => {
     tag,
     label,
     count: counts.get(tag) ?? 0,
-  })).filter((g) => g.count > 0)
+  }))
+    .filter((g) => g.count > 0)
+    .sort((a, b) => b.count - a.count)
 })
 
 /** 侧栏点工具域条目：切域 + 应用筛选（点项目域条目时 handleSidebarSelect 里回落 projects） */
 function handleSidebarToolsSelect(value: string) {
   domain.value = "tools"
   toolsFilter.value = value
+}
+
+/** 侧栏域条目切换：只换域，各自保留上次的筛选；项目详情开着时切到工具域
+ *  先收详情（详情态全屏，双域内容不能叠） */
+function onSwitchDomain(d: "projects" | "tools") {
+  if (domain.value === d) return
+  domain.value = d
+  if (d === "tools" && activeSnapshot.value) void closeDetail()
 }
 
 function onCheckCliUpdates() {
@@ -1158,7 +1192,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
     <TitleBar
       ref="titleBarRef"
       v-model:search="search"
-      :detail-title="activeSnapshot?.config.name ?? null"
+      :detail-title="activeSnapshot?.config.name ?? cliDetail?.name ?? null"
       :detail-status="activeSnapshot?.state.status ?? null"
       :detail-url="activeSnapshot?.config.url ?? null"
       :has-projects="projects.snapshots.length > 0"
@@ -1168,9 +1202,13 @@ function isBlankArea(el: HTMLElement | null): boolean {
       :batch-progress="batchProgress"
       :context-domain="domain"
       :cli-checking="clitools.checking"
+      :cli-detail="cliDetail"
       @toggle-sidebar="toggleSidebar"
       @check-cli-updates="onCheckCliUpdates"
-      @back="closeDetail"
+      @rescan-cli="clitools.rescan()"
+      @switch-domain="onSwitchDomain"
+      @cli-detail-action="onCliDetailAction"
+      @back="activeSnapshot ? closeDetail() : cliPaneRef?.closeDetail()"
       @create-blank="openAddDialog()"
       @create-open="openExistingFolder"
       @edit="openEditDialog"
@@ -1193,17 +1231,18 @@ function isBlankArea(el: HTMLElement | null): boolean {
            inert：收起/详情态下容器仍有 w-0 残留 DOM，不加会把 Tab 停靠点
            留在不可见的导航上（幽灵焦点） -->
       <aside
-        :inert="!(sidebarOpen && !activeSnapshot)"
+        :inert="!sidebarVisible"
         class="relative min-h-0 shrink-0 overflow-hidden border-r-[0.5px] bg-sidebar-bg"
         :class="[
-          sidebarOpen && !activeSnapshot ? 'border-hairline' : 'w-0 border-transparent',
+          sidebarVisible ? 'border-hairline' : 'w-0 border-transparent',
           sidebarResizing
             ? ''
             : 'transition-[width] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]',
         ]"
-        :style="sidebarOpen && !activeSnapshot ? { width: `${sidebarWidth}px` } : undefined"
+        :style="sidebarVisible ? { width: `${sidebarWidth}px` } : undefined"
       >
         <ProjectSidebar
+          :active-domain="domain"
           :total-count="projects.snapshots.length"
           :tags="tagCounts"
           :stacks="stackCounts"
@@ -1219,7 +1258,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
         />
         <!-- 拖宽手柄：右缘 6px 热区，hover/拖拽显示 accent 线，双击复位 -->
         <div
-          v-if="sidebarOpen && !activeSnapshot"
+          v-if="sidebarVisible"
           class="absolute inset-y-0 right-0 z-10 flex w-1.5 cursor-col-resize touch-none justify-center"
           :title="t('sidebar.resize')"
           @pointerdown="onSidebarDragStart"
@@ -1344,7 +1383,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
                     <span aria-hidden="true" />
                   </div>
                   <div
-                    class="min-h-0 flex-1 overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
+                    class="min-h-0 flex-1 overflow-y-auto pt-[10px] [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
                     role="listbox"
                     :aria-label="t('list.ariaList')"
                     :aria-activedescendant="focusedId ? `list-row-${focusedId}` : undefined"
@@ -1371,13 +1410,15 @@ function isBlankArea(el: HTMLElement | null): boolean {
             </div>
           </template>
 
-          <!-- CLI 工具清单（自包含容器：不与画廊共享 selection/焦点状态） -->
+          <!-- CLI 工具清单（自包含容器：不与画廊共享 selection/焦点状态；
+               详情语境上报告 TitleBar/侧栏，动作经 ref 代理回来） -->
           <CliToolsPane
             v-else-if="!activeSnapshot && domain === 'tools'"
             ref="cliPaneRef"
             :search="search"
             :filter="toolsFilter"
             :view-form="viewForm"
+            @detail-change="cliDetail = $event"
           />
 
           <!-- 详情页（View Transitions 目标）：纯内容两页签，命令在标题栏 -->

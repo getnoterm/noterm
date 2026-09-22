@@ -5,25 +5,28 @@ import { t } from "@/lib/i18n"
 import { stackColor } from "@/lib/stacks"
 
 /**
- * 平铺侧栏（v5 project-list.html sidebar 形制）：Projects 组（All projects +
- * 标签，文件夹图标）→ 分隔线 → Stacks 组（固定色圆点）；尾随计数；
- * 选中态为弱底色填充（--selected），禁黑底/强调色填充。
+ * 分域侧栏（2026-09-21 定案）：域切换在工具栏分段控制（TitleBar），侧栏只渲染
+ * 激活域的筛选组——此前两域平铺会导致双激活态（项目域的筛选与工具域的筛选
+ * 同时高亮）。筛选项激活 = accent 文字 + 弱底（v5：强调色只到文字级）。
  */
 
 export type SidebarFilter = { group: "all" | "tag" | "stack"; value: string }
+export type SidebarDomain = "projects" | "tools"
 
 const props = defineProps<{
-  /** 全部项目数（首项计数） */
+  /** 激活域（域条目高亮与筛选组可见性） */
+  activeDomain: SidebarDomain
+  /** 全部项目数（域条目计数） */
   totalCount: number
   /** 标签分组（名 + 计数，App 侧聚合排序） */
   tags: { name: string; count: number }[]
   /** 技术栈分组（名 + 计数） */
   stacks: { name: string; count: number }[]
-  /** 当前筛选 */
+  /** 项目域当前筛选 */
   filter: SidebarFilter
   /** 窗口焦点态：失焦时选中项整体降调（与卡片/列表行置灰同一语言） */
   windowFocused?: boolean
-  /** ---- CLI 工具域（模块 G）：传入即显示工具分区 ---- */
+  /** ---- CLI 工具域 ---- */
   toolsCount?: number
   toolsUpdatable?: number
   toolsAi?: number
@@ -35,7 +38,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [filter: SidebarFilter]
-  /** 点工具域条目：切到工具视图并应用筛选 */
+  /** 点工具域条目：应用筛选（域内） */
   selectTools: [filter: string]
 }>()
 
@@ -55,11 +58,7 @@ function pickTools(value: string, ev?: MouseEvent) {
   else emit("selectTools", value)
 }
 
-/** 条目统一键（导航键序 = DOM 序：All → tags → stacks，方向键按此折算前后项） */
-function keyOf(group: SidebarFilter["group"], value: string) {
-  return `${group}:${value}`
-}
-
+/** 点项目域筛选项：落焦 + 再点取消回「全部项目」 */
 function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
   // WKWebView 鼠标点击按钮不保证落焦（Safari 系行为）：显式聚焦点击项，
   // 否则焦点留在 body、方向键事件到不了容器 keydown——点击后游标失灵的根因
@@ -68,10 +67,6 @@ function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
   if (isActive(group, value)) emit("select", { group: "all", value: "all" })
   else emit("select", { group, value })
 }
-
-const navRef = ref<HTMLElement | null>(null)
-
-const stackDot = computed(() => (name: string) => stackColor(name))
 
 /** 来源身份圆点（与 CliToolsPane 的 SOURCE_META 同一身份色） */
 function srcDotClass(tag: string): string {
@@ -87,27 +82,53 @@ function srcDotClass(tag: string): string {
   }
 }
 
-/** 条目表（键 → 筛选；导航序 = DOM 序：All → tags → stacks，方向键按此折算前后项） */
-const navEntries = computed(() => {
-  const list: { key: string; filter: SidebarFilter }[] = [
-    { key: keyOf("all", "all"), filter: { group: "all", value: "all" } },
-  ]
-  for (const tag of props.tags) {
-    list.push({ key: keyOf("tag", tag.name), filter: { group: "tag", value: tag.name } })
+const stackDot = computed(() => (name: string) => stackColor(name))
+
+/** 键盘导航条目（键序 = DOM 序：激活域的筛选项；域切换已上移工具栏分段控制） */
+type NavEntry =
+  | { key: string; kind: "project"; filter: SidebarFilter }
+  | { key: string; kind: "tool"; filter: string }
+
+const navEntries = computed<NavEntry[]>(() => {
+  if (props.activeDomain === "projects") {
+    const list: NavEntry[] = [
+      { key: "all:all", kind: "project", filter: { group: "all", value: "all" } },
+    ]
+    for (const tag of props.tags) {
+      list.push({
+        key: `tag:${tag.name}`,
+        kind: "project",
+        filter: { group: "tag", value: tag.name },
+      })
+    }
+    for (const stack of props.stacks) {
+      list.push({
+        key: `stack:${stack.name}`,
+        kind: "project",
+        filter: { group: "stack", value: stack.name },
+      })
+    }
+    return list
   }
-  for (const stack of props.stacks) {
-    list.push({ key: keyOf("stack", stack.name), filter: { group: "stack", value: stack.name } })
+  const list: NavEntry[] = [
+    { key: "tool:all", kind: "tool", filter: "all" },
+    { key: "tool:updatable", kind: "tool", filter: "updatable" },
+    { key: "tool:ai", kind: "tool", filter: "ai" },
+  ]
+  for (const src of props.toolsSources ?? []) {
+    list.push({ key: `tool:src:${src.tag}`, kind: "tool", filter: `src:${src.tag}` })
   }
   return list
 })
 
 const navKeys = computed(() => navEntries.value.map((entry) => entry.key))
 
+const navRef = ref<HTMLElement | null>(null)
+
 /** 键盘游标（区域模型）：容器持有 tabindex，条目 tabindex=-1 不可 Tab；
- *  ↑↓ 移动游标并即时应用筛选（Finder 侧栏惯例：方向键即切换），Enter/空格
- *  同效且不带"再点取消"翻转——键盘永远显示游标所在项。游标是 Vue 状态
- *  而非 DOM 焦点：WKWebView 的 :focus-visible 判定在鼠标交互后不稳，
- *  靠 DOM 焦点驱动高亮会断链；DOM 焦点只负责让按键事件能冒泡到容器 */
+ *  ↑↓ 移动游标并即时应用筛选/切换域（Finder 侧栏惯例），Enter/空格同效。
+ *  游标是 Vue 状态而非 DOM 焦点：WKWebView 的 :focus-visible 判定在鼠标
+ *  交互后不稳，靠 DOM 焦点驱动高亮会断链 */
 const cursorKey = ref<string | null>(null)
 /** 区域是否持有键盘焦点：决定游标项是否升为 accent 填充白字（聚焦可见性） */
 const navFocused = ref(false)
@@ -116,17 +137,21 @@ function navButtons(): HTMLButtonElement[] {
   return Array.from(navRef.value?.querySelectorAll<HTMLButtonElement>(".nav-item") ?? [])
 }
 
-/** 游标兜底落点：当前筛选中的条目（macOS 侧栏惯例——进区先亮选中项） */
+/** 游标兜底落点：当前激活条目（macOS 侧栏惯例——进区先亮选中项） */
 function fallbackCursor(): string {
-  if (props.filter.group !== "all") {
-    const key = keyOf(props.filter.group, props.filter.value)
+  if (props.activeDomain === "projects" && props.filter.group !== "all") {
+    const key = `${props.filter.group}:${props.filter.value}`
+    if (navKeys.value.includes(key)) return key
+  }
+  if (props.activeDomain === "tools" && props.toolsFilter && props.toolsFilter !== "all") {
+    const key = `tool:${props.toolsFilter}`
     if (navKeys.value.includes(key)) return key
   }
   return navKeys.value[0] ?? ""
 }
 
-function isCursor(group: SidebarFilter["group"], value: string) {
-  return cursorKey.value !== null && cursorKey.value === keyOf(group, value)
+function isCursor(key: string) {
+  return cursorKey.value !== null && cursorKey.value === key
 }
 
 function onNavFocusin() {
@@ -139,7 +164,7 @@ function onNavFocusin() {
     cursorKey.value = btns[cur].dataset.navKey ?? null
     return
   }
-  // Tab 进区（容器自身）：首次落到当前筛选项，之后回上次漫游位置
+  // Tab 进区（容器自身）：首次落到当前激活项，之后回上次漫游位置
   if (cursorKey.value === null || !navKeys.value.includes(cursorKey.value)) {
     cursorKey.value = fallbackCursor()
   }
@@ -178,19 +203,22 @@ function onNavKeydown(e: KeyboardEvent) {
   const current =
     cursorKey.value !== null && keys.includes(cursorKey.value) ? cursorKey.value : fallbackCursor()
   let idx = keys.indexOf(current)
+  const activate = (entry: NavEntry | undefined) => {
+    if (!entry) return
+    if (entry.kind === "project") emit("select", entry.filter)
+    else emit("selectTools", entry.filter)
+  }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault()
     idx = (idx + (e.key === "ArrowDown" ? 1 : -1) + keys.length) % keys.length
     cursorKey.value = keys[idx]
-    // 即时应用筛选：游标到哪条就显示哪条（Finder 惯例）
-    const entry = navEntries.value[idx]
-    if (entry) emit("select", entry.filter)
+    // 即时应用：游标到哪条就切到哪条（Finder 惯例）
+    activate(navEntries.value[idx])
     navButtons()[idx]?.scrollIntoView({ block: "nearest" })
   } else if (e.key === "Enter" || e.key === " ") {
-    // 与方向键同语义：直接显示游标项（抑制原生 Space 点击 DOM 焦点按钮）
+    // 与方向键同语义：直接激活游标项（抑制原生 Space 点击 DOM 焦点按钮）
     e.preventDefault()
-    const entry = navEntries.value[idx]
-    if (entry) emit("select", entry.filter)
+    activate(navEntries.value[idx])
   }
 }
 </script>
@@ -206,96 +234,98 @@ function onNavKeydown(e: KeyboardEvent) {
     @focusin="onNavFocusin"
     @focusout="onNavFocusout"
   >
-    <!-- 平铺侧栏内容（工具条在上方，无头部占位） -->
     <div class="min-h-0 flex-1 overflow-y-auto px-2.5 pt-3 pb-3">
-      <!-- Projects 组：All projects（网格图标）+ 各标签（文件夹图标） -->
-      <div class="sidebar-label">{{ t("sidebar.projects") }}</div>
-      <button
-        type="button"
-        tabindex="-1"
-        class="nav-item"
-        :class="{ 'is-active': isActive('all', 'all'), 'is-cursor': isCursor('all', 'all') }"
-        :aria-current="isActive('all', 'all')"
-        data-nav-key="all:all"
-        @click="pick('all', 'all', $event)"
-      >
-        <span class="flex min-w-0 items-center gap-2">
-          <LayoutGrid class="nav-icon" aria-hidden="true" />
-          <span class="truncate">{{ t("title.allProjects") }}</span>
-        </span>
-        <span class="nav-count">{{ totalCount }}</span>
-      </button>
-      <button
-        v-for="tag in tags"
-        :key="`tag-${tag.name}`"
-        type="button"
-        tabindex="-1"
-        class="nav-item"
-        :class="{ 'is-active': isActive('tag', tag.name), 'is-cursor': isCursor('tag', tag.name) }"
-        :aria-current="isActive('tag', tag.name)"
-        :data-nav-key="`tag:${tag.name}`"
-        @click="pick('tag', tag.name, $event)"
-      >
-        <span class="flex min-w-0 items-center gap-2">
-          <Folder class="nav-icon" aria-hidden="true" />
-          <span class="truncate">{{ tag.name }}</span>
-        </span>
-        <span class="nav-count">{{ tag.count }}</span>
-      </button>
-
-      <!-- 技术栈（固定色圆点） -->
-      <template v-if="stacks.length > 0">
-        <div class="sidebar-divider sidebar-label">{{ t("sidebar.stacks") }}</div>
+      <!-- 仅显示激活域的筛选组（域切换在工具栏分段控制；单域可见=无双激活） -->
+      <template v-if="activeDomain === 'projects'">
+        <div class="sidebar-label">{{ t("sidebar.projects") }}</div>
         <button
-          v-for="stack in stacks"
-          :key="`stack-${stack.name}`"
           type="button"
           tabindex="-1"
           class="nav-item"
-          :class="{
-            'is-active': isActive('stack', stack.name),
-            'is-cursor': isCursor('stack', stack.name),
-          }"
-          :aria-current="isActive('stack', stack.name)"
-          :data-nav-key="`stack:${stack.name}`"
-          @click="pick('stack', stack.name, $event)"
+          :class="{ 'is-active': isActive('all', 'all'), 'is-cursor': isCursor('all:all') }"
+          :aria-current="isActive('all', 'all')"
+          data-nav-key="all:all"
+          @click="pick('all', 'all', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
-            <span
-              class="h-[7px] w-[7px] shrink-0 rounded-full"
-              :style="{ backgroundColor: stackDot(stack.name) }"
-              aria-hidden="true"
-            />
-            <span class="truncate">{{ stack.name }}</span>
+            <LayoutGrid class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("title.allProjects") }}</span>
           </span>
-          <span class="nav-count">{{ stack.count }}</span>
+          <span class="nav-count">{{ totalCount }}</span>
         </button>
+        <button
+          v-for="tag in tags"
+          :key="`tag-${tag.name}`"
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': isActive('tag', tag.name), 'is-cursor': isCursor(`tag:${tag.name}`) }"
+          :aria-current="isActive('tag', tag.name)"
+          :data-nav-key="`tag:${tag.name}`"
+          @click="pick('tag', tag.name, $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <Folder class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ tag.name }}</span>
+          </span>
+          <span class="nav-count">{{ tag.count }}</span>
+        </button>
+
+        <!-- 技术栈（固定色圆点） -->
+        <template v-if="stacks.length > 0">
+          <div class="sidebar-divider sidebar-label">{{ t("sidebar.stacks") }}</div>
+          <button
+            v-for="stack in stacks"
+            :key="`stack-${stack.name}`"
+            type="button"
+            tabindex="-1"
+            class="nav-item"
+            :class="{
+              'is-active': isActive('stack', stack.name),
+              'is-cursor': isCursor(`stack:${stack.name}`),
+            }"
+            :aria-current="isActive('stack', stack.name)"
+            :data-nav-key="`stack:${stack.name}`"
+            @click="pick('stack', stack.name, $event)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span
+                class="h-[7px] w-[7px] shrink-0 rounded-full"
+                :style="{ backgroundColor: stackDot(stack.name) }"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ stack.name }}</span>
+            </span>
+            <span class="nav-count">{{ stack.count }}</span>
+          </button>
+        </template>
       </template>
 
-      <!-- CLI 工具域（模块 G）：全部 / 可更新 / AI 安装 + 来源分组。
-           条目身份色用来源 token（与详情页头同一身份色） -->
-      <template v-if="toolsCount !== undefined">
-        <div class="sidebar-divider sidebar-label">{{ t("cli.sectionTools") }}</div>
+      <!-- 工具域筛选组（仅激活域可见） -->
+      <template v-else>
+        <div class="sidebar-label">{{ t("cli.sectionTools") }}</div>
         <button
           type="button"
           tabindex="-1"
           class="nav-item"
-          :class="{ 'is-active': toolActive('all') }"
+          :class="{ 'is-active': toolActive('all'), 'is-cursor': isCursor('tool:all') }"
           :aria-current="toolActive('all')"
+          data-nav-key="tool:all"
           @click="pickTools('all', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
             <SquareArrowOutUpRight class="nav-icon" aria-hidden="true" />
             <span class="truncate">{{ t("cli.navAll") }}</span>
           </span>
-          <span class="nav-count">{{ toolsCount }}</span>
+          <span class="nav-count">{{ toolsCount ?? 0 }}</span>
         </button>
         <button
           type="button"
           tabindex="-1"
           class="nav-item"
-          :class="{ 'is-active': toolActive('updatable') }"
+          :class="{ 'is-active': toolActive('updatable'), 'is-cursor': isCursor('tool:updatable') }"
           :aria-current="toolActive('updatable')"
+          data-nav-key="tool:updatable"
           @click="pickTools('updatable', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
@@ -308,8 +338,9 @@ function onNavKeydown(e: KeyboardEvent) {
           type="button"
           tabindex="-1"
           class="nav-item"
-          :class="{ 'is-active': toolActive('ai') }"
+          :class="{ 'is-active': toolActive('ai'), 'is-cursor': isCursor('tool:ai') }"
           :aria-current="toolActive('ai')"
+          data-nav-key="tool:ai"
           @click="pickTools('ai', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
@@ -327,8 +358,9 @@ function onNavKeydown(e: KeyboardEvent) {
             type="button"
             tabindex="-1"
             class="nav-item"
-            :class="{ 'is-active': toolActive(`src:${src.tag}`) }"
+            :class="{ 'is-active': toolActive(`src:${src.tag}`), 'is-cursor': isCursor(`tool:src:${src.tag}`) }"
             :aria-current="toolActive(`src:${src.tag}`)"
+            :data-nav-key="`tool:src:${src.tag}`"
             @click="pickTools(`src:${src.tag}`, $event)"
           >
             <span class="flex min-w-0 items-center gap-2">
@@ -405,6 +437,7 @@ function onNavKeydown(e: KeyboardEvent) {
 .nav-item.is-active .nav-count {
   color: var(--nt-accent);
 }
+
 /* 区域持有键盘焦点：游标项升级 accent 填充 + 白字（原生"聚焦选中"的浓度，
    回答"键盘在哪"；焦点离区即降回灰底 accent 字）。置于失焦规则之前——
    窗口失焦的降调优先级更高 */
