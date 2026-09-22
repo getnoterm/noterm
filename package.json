@@ -18,6 +18,8 @@
     "check:all": "pnpm lint && pnpm check:ts && pnpm check:rust",
     "test:rust": "cargo test --workspace",
     "test:web": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:base": "playwright test --update-snapshots",
     "build:mcp": "cargo build --release -p noterm-mcp"
   },
   "dependencies": {
@@ -34,6 +36,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.10",
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2.11.4",
     "@vitejs/plugin-vue": "^6.0.8",

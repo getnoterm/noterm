@@ -1,0 +1,191 @@
+import { type Browser, test as base, type Page } from "@playwright/test"
+import type { CliEntry } from "../src/lib/cliTypes"
+import type { ServiceSnapshot } from "../src/lib/types"
+import { installTauriMock, type MockState } from "./tauri-mock"
+
+/**
+ * E2E fixture：真实前端产物 + mock IPC，headless Chromium 运行（不占前台）。
+ * 每个用例拿到独立 context：{ page, emit, invoked(), clipboard() }。
+ * invoked/clipboard 是即时快照（跨 evaluate 的引用会失联，每次重新拉取）。
+ */
+
+const HOUR = 3_600_000
+
+export function projectFixtures(): ServiceSnapshot[] {
+  const now = Date.now()
+  return [
+    {
+      config: {
+        id: "demo-api",
+        name: "演示 API 服务",
+        note: "验收用演示项目",
+        path: "/Users/demo/projects/demo-api",
+        command: "python -m http.server 8000",
+        env: {},
+        url: "http://127.0.0.1:8000",
+        url_auto: false,
+        stacks: [{ name: "Python" }],
+      },
+      state: { status: "running", pid: 48213, started_at_ms: now - 3 * HOUR, seq: 4 },
+    },
+    {
+      config: {
+        id: "docs-site",
+        name: "文档站",
+        note: "vite 起的本地文档",
+        path: "/Users/demo/projects/docs-site",
+        command: "pnpm dev",
+        env: {},
+        stacks: [{ name: "Node.js", version: "22" }],
+      },
+      state: { status: "stopped", seq: 2 },
+    },
+    {
+      config: {
+        id: "legacy-worker",
+        name: "旧版 worker",
+        path: "/Users/demo/projects/legacy-worker",
+        command: "node worker.js",
+        env: {},
+      },
+      state: { status: "error", exit_code: 1, message: "端口 9100 被占用", seq: 7 },
+    },
+  ]
+}
+
+export function cliToolFixtures(): CliEntry[] {
+  const now = Date.now()
+  return [
+    {
+      tool: {
+        key: "brew:gh:gh",
+        name: "gh",
+        path: "/opt/homebrew/bin/gh",
+        source: "homebrew",
+        package: "gh",
+        version: "2.97.0",
+        latest: "2.98.0",
+        installed_at_ms: now - 40 * 24 * HOUR,
+        attribution: { kind: "agent", agent: "Claude Code", at_ms: now - 40 * 24 * HOUR },
+      },
+      status: "update_available",
+      note: undefined,
+      pinned: false,
+    },
+    {
+      tool: {
+        key: "npm:@scope/claude-code:claude",
+        name: "claude",
+        path: "/opt/homebrew/bin/claude",
+        source: "npm",
+        package: "@scope/claude-code",
+        bins: ["claude-agent", "claude-kit"],
+        version: "2.1.263",
+        latest: "2.1.263",
+        installed_at_ms: now - 10 * 24 * HOUR,
+        attribution: { kind: "manual" },
+      },
+      status: "up_to_date",
+      note: "主力 Agent CLI",
+      pinned: true,
+    },
+    {
+      tool: {
+        key: "cargo:ripgrep:rg",
+        name: "rg",
+        path: "/Users/demo/.cargo/bin/rg",
+        source: "cargo",
+        package: "ripgrep",
+        version: "14.1.1",
+        installed_at_ms: now - 200 * 24 * HOUR,
+        attribution: { kind: "inferred", evidence: "brew install rg · 时间吻合" },
+      },
+      status: "up_to_date",
+      note: undefined,
+      pinned: false,
+    },
+    {
+      tool: {
+        key: "bin:dws:/Users/demo/.local/bin",
+        name: "dws",
+        path: "/Users/demo/.local/bin/dws",
+        source: "standalone",
+        installed_at_ms: now - 150 * 24 * HOUR,
+        attribution: { kind: "unknown" },
+      },
+      status: "not_checked",
+      note: "同事写的发布工具",
+      pinned: false,
+    },
+  ]
+}
+
+export interface MockedApp {
+  page: Page
+  state: MockState
+  /** 模拟 Rust 侧事件广播（service-event / cli-event …） */
+  emit: (event: string, payload: unknown) => Promise<void>
+  /** invoke 调用记录（即时快照） */
+  invoked: () => Promise<Array<{ cmd: string; args: unknown }>>
+  /** 剪贴板写入记录（即时快照） */
+  clipboard: () => Promise<string[]>
+}
+
+async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) => Promise<void>) {
+  const state: MockState = {
+    engineInfo: "noterm-engine 0.1.0 (mock)",
+    projects: projectFixtures(),
+    cliTools: cliToolFixtures(),
+  }
+  const context = await browser.newContext({
+    // freeze：截图稳定优先（reduce 让 View Transitions 直切）；动效契约测试
+    // 用 freeze=false（no-preference），过渡保持真实参数
+    reducedMotion: freeze ? "reduce" : "no-preference",
+  })
+  await context.addInitScript(installTauriMock, state)
+  const page = await context.newPage()
+  // 浏览器侧报错转发到测试输出（mock 漏实现/前端崩溃的第一现场）
+  page.on("pageerror", (err) => console.error(`[pageerror] ${err.stack ?? err.message}`))
+  page.on("console", (msg) => {
+    if (msg.type() === "error") console.error(`[console.error] ${msg.text()}`)
+  })
+  await page.goto("/")
+  if (freeze) {
+    // 截图稳定性：禁 CSS 过渡/动画（reducedMotion 管媒体查询与 View Transitions）
+    await page.addStyleTag({
+      content:
+        "*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}",
+    })
+  }
+  await use({
+    page,
+    state,
+    emit: (event, payload) =>
+      page.evaluate(
+        ([e, p]) =>
+          (
+            window as unknown as { __notermMock: { emit: (e: string, p: unknown) => void } }
+          ).__notermMock.emit(e, p),
+        [event, payload],
+      ),
+    invoked: () =>
+      page.evaluate(
+        () => (window as unknown as { __notermMock: { invoked: unknown[] } }).__notermMock.invoked,
+      ) as Promise<Array<{ cmd: string; args: unknown }>>,
+    clipboard: () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __notermMock: { clipboard: string[] } }).__notermMock.clipboard,
+      ),
+  })
+  await context.close()
+}
+
+const test = base.extend<{ app: MockedApp; appRaw: MockedApp }>({
+  /** 常规用例：冻结动效（截图稳定） */
+  app: async ({ browser }, use) => makeApp(browser, true, use),
+  /** 动效/过渡断言用：不冻结，保留真实 transition 参数 */
+  appRaw: async ({ browser }, use) => makeApp(browser, false, use),
+})
+
+export { test }

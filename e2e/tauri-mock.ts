@@ -1,0 +1,128 @@
+/**
+ * Tauri IPC mock：在浏览器（Playwright headless）里驱动真实前端产物，
+ * 不需要 Tauri 壳。原理——`@tauri-apps/api` 的所有 invoke/event 最终都
+ * 走 `window.__TAURI_INTERNALS__`（invoke / transformCallback / metadata），
+ * 在应用 bundle 执行前注入本 mock 即可无缝接管。
+ *
+ * 测试侧钩子 `window.__notermMock`：
+ * - `emit(event, payload)`：模拟 Rust 侧事件广播（service-event / cli-event…）
+ * - `invoked`：全部 invoke 调用记录（断言"单工具检查携带 key"等 IPC 合同）
+ * - `clipboard`：剪贴板写入记录（断言就近反馈的复制内容）
+ * - `state`：可变数据源（cli_set_user 会真的改它，事件回流后 UI 反映）
+ *
+ * 未实现的命令直接 reject——漏 mock 会在测试里红出来，而不是静默 null。
+ */
+import type { CliEntry } from "../src/lib/cliTypes"
+import type { ServiceSnapshot } from "../src/lib/types"
+
+/** 浏览器侧可序列化的数据源（fixture 在测试里构造） */
+export interface MockState {
+  engineInfo: string
+  projects: ServiceSnapshot[]
+  cliTools: CliEntry[]
+}
+
+/**
+ * 该函数经 context.addInitScript(fn, state) 序列化后运行在每个新文档里：
+ * 除 state 参数外不得引用任何外部标识符（闭包不会被带上）。
+ */
+export function installTauriMock(state: MockState): void {
+  const callbacks = new Map<number, (payload: unknown) => void>()
+  const listeners: Array<{ event: string; handlerId: number; eventId: number }> = []
+  let nextCbId = 1
+  let nextEventId = 1
+  let cliSeq = 1
+
+  const mock = {
+    state,
+    invoked: [] as Array<{ cmd: string; args: unknown }>,
+    clipboard: [] as string[],
+    emit(event: string, payload: unknown) {
+      for (const l of listeners.filter((x) => x.event === event)) {
+        callbacks.get(l.handlerId)?.({ event, id: l.eventId, payload })
+      }
+    },
+  }
+
+  function dispatch(cmd: string, args: Record<string, unknown>): unknown {
+    mock.invoked.push({ cmd, args })
+    const snapshot = structuredClone(state)
+    switch (cmd) {
+      case "plugin:event|listen": {
+        const eventId = nextEventId++
+        listeners.push({ event: String(args.event), handlerId: Number(args.handler), eventId })
+        return eventId
+      }
+      case "plugin:event|unlisten":
+        return undefined
+      case "plugin:clipboard-manager|write_text":
+        mock.clipboard.push(String(args.text))
+        return null
+      case "plugin:dialog|ask":
+        return true
+      case "window:set_focus":
+        return null
+      case "engine_info":
+        return state.engineInfo
+      case "list_projects":
+        return snapshot.projects
+      case "read_accent_color":
+        return null
+      case "reduce_transparency":
+        return false
+      case "tail_logs":
+        return []
+      case "clear_project_logs":
+        return null
+      case "live_detail":
+        return { metrics: [], processes: [], probes: [], events: [] }
+      case "mcp_info":
+        return { port: 0, token: "test-token", bin_path: "/noterm-mcp" }
+      case "path_is_dir":
+        return true
+      case "detect_project_command":
+        return null
+      case "detect_subprojects":
+        return []
+      case "set_locale":
+        return null
+      case "cli_snapshot":
+        return { tools: snapshot.cliTools, seq: cliSeq, scanning: false }
+      case "cli_rescan":
+        return true
+      case "cli_check_updates":
+        return null
+      case "cli_set_user": {
+        const entry = state.cliTools.find((e) => e.tool.key === args.key)
+        if (!entry) throw new Error(`noterm-mock: cli_set_user 未知工具 ${String(args.key)}`)
+        const patch = args.patch as Record<string, unknown>
+        if ("note" in patch) entry.note = (patch.note as string | null) ?? undefined
+        if (patch.pinned !== undefined) entry.pinned = Boolean(patch.pinned)
+        if (patch.ignored !== undefined) {
+          entry.status = patch.ignored ? "ignored" : "not_checked"
+        }
+        mock.emit("cli-event", { seq: ++cliSeq })
+        return null
+      }
+      default:
+        throw new Error(`noterm-mock: 未实现的命令 ${cmd}`)
+    }
+  }
+
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    plugins: {},
+    transformCallback(callback: (payload: unknown) => void) {
+      const id = nextCbId++
+      callbacks.set(id, callback)
+      return id
+    },
+    unregisterCallback(id: number) {
+      callbacks.delete(id)
+    },
+    invoke(cmd: string, args: Record<string, unknown>) {
+      return Promise.resolve().then(() => dispatch(cmd, args ?? {}))
+    },
+  }
+  ;(window as unknown as Record<string, unknown>).__notermMock = mock
+}
