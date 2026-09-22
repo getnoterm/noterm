@@ -14,7 +14,7 @@ mod cli_commands;
 mod menu;
 mod tray;
 
-use cli_commands::{cli_check_updates, cli_rescan, cli_set_user, cli_snapshot};
+use cli_commands::{cli_check_updates, cli_rescan, cli_run_action, cli_set_user, cli_snapshot};
 
 /// 托盘菜单文案语言（跟随前端设置页；持久化到应用数据目录 locale 文件）
 pub const DEFAULT_LOCALE: &str = "zh";
@@ -653,6 +653,9 @@ pub fn run() {
                     };
                     let _ = e2.start("demo-http", noterm_engine::Actor::System).await;
                 });
+                // 演示 CLI 工具（demo: 前缀键，跨真实扫描保留）：
+                // 全来源/状态/多 bin/归因形态各一，供工具域与二期动作验收
+                engine.seed_cli_demo();
             }
 
             // 退出清理：Ctrl+C（SIGINT）/ kill（SIGTERM）时先停掉全部托管服务再退出，
@@ -770,6 +773,7 @@ pub fn run() {
             cli_rescan,
             cli_check_updates,
             cli_set_user,
+            cli_run_action,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

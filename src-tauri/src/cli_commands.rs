@@ -59,3 +59,31 @@ pub fn cli_set_user(
         Err("工具不存在，可能已被卸载".to_string())
     }
 }
+
+/// 执行工具动作（更新/卸载，二期）——**仅 GUI 入口**（权限红线：无 HTTP/MCP
+/// 端点，防提示注入后 Agent 静默改系统）。异步执行：进度经 cli-event 回流
+/// （快照 running_actions），结果错误经此处 reject 回前端 toast。
+#[tauri::command]
+pub async fn cli_run_action(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: String,
+    action: String,
+) -> CmdResult<()> {
+    let action = match action.as_str() {
+        "update" => noterm_engine::cli::action::CliAction::Update,
+        "uninstall" => noterm_engine::cli::action::CliAction::Uninstall,
+        other => return Err(format!("未知动作：{other}")),
+    };
+    let engine = engine_of(&state);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let e = std::sync::Arc::clone(&engine);
+    tauri::async_runtime::spawn(async move {
+        let res = e.run_cli_action(&key, action).await;
+        let _ = tx.send(res);
+    });
+    match rx.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(msg)) => Err(msg),
+        Err(_) => Err("动作任务意外终止".to_string()),
+    }
+}

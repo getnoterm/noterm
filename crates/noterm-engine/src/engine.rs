@@ -268,6 +268,120 @@ impl Engine {
         self.cli.set_user(key, patch)
     }
 
+    /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
+    /// 覆盖全部来源/状态/多 bin 包/归因形态，供 UI 验收与二期动作联调——
+    /// 不动真实扫描结果、不写人工层。幂等：重复调用不产生重复条目。
+    pub fn seed_cli_demo(&self) {
+        use crate::cli::{Attribution, AttributionKind, CliSource, CliTool};
+        let now = crate::types::now_ms();
+        let day = 24 * 3600 * 1000u64;
+        let mk = |key: &str,
+                  name: &str,
+                  path: &str,
+                  source: CliSource,
+                  package: Option<&str>,
+                  bins: Option<Vec<String>>,
+                  version: Option<&str>,
+                  latest: Option<&str>,
+                  installed_days_ago: u64,
+                  attribution: Attribution| {
+            CliTool {
+                key: format!("demo:{key}"),
+                name: name.into(),
+                path: path.into(),
+                source,
+                package: package.map(str::to_string),
+                bins,
+                version: version.map(str::to_string),
+                latest: latest.map(str::to_string),
+                installed_at_ms: Some(now - installed_days_ago * day),
+                attribution,
+            }
+        };
+        let agent = |name: &str, days: u64| Attribution {
+            kind: AttributionKind::Agent,
+            agent: Some(name.into()),
+            evidence: None,
+            at_ms: Some(now - days * day),
+        };
+        let tools = vec![
+            // 有新版本（accent）+ Agent 归因
+            mk(
+                "brew:gh:gh",
+                "gh",
+                "/opt/homebrew/bin/gh",
+                CliSource::Homebrew,
+                Some("gh"),
+                None,
+                Some("2.97.0"),
+                Some("2.98.0"),
+                40,
+                agent("Claude Code", 40),
+            ),
+            // 已是最新 + 人工归因
+            mk(
+                "npm:@anthropic-ai/claude-code:claude",
+                "claude",
+                "/opt/homebrew/bin/claude",
+                CliSource::Npm,
+                Some("@anthropic-ai/claude-code"),
+                Some(vec!["claude-agent".into(), "claude-kit".into()]),
+                Some("2.1.263"),
+                Some("2.1.263"),
+                10,
+                Attribution {
+                    kind: AttributionKind::Manual,
+                    ..Default::default()
+                },
+            ),
+            // 多 bin 包（brew ffmpeg 家族聚合为一项）+ 未检查
+            mk(
+                "brew:ffmpeg:ffmpeg",
+                "ffmpeg",
+                "/opt/homebrew/bin/ffmpeg",
+                CliSource::Homebrew,
+                Some("ffmpeg"),
+                Some(vec!["ffprobe".into(), "ffplay".into(), "ffserver".into()]),
+                Some("8.1.1"),
+                None,
+                200,
+                Attribution::unknown(),
+            ),
+            // cargo + 推断归因
+            mk(
+                "cargo:ripgrep:rg",
+                "rg",
+                "/Users/demo/.cargo/bin/rg",
+                CliSource::Cargo,
+                Some("ripgrep"),
+                Some(vec!["ripgrep-all".into()]),
+                Some("14.1.1"),
+                None,
+                300,
+                Attribution {
+                    kind: AttributionKind::Inferred,
+                    evidence: Some("brew install ripgrep · 时间吻合".into()),
+                    ..Default::default()
+                },
+            ),
+            // 独立二进制 + 版本未知
+            mk(
+                "bin:dws:/Users/demo/.local/bin",
+                "dws",
+                "/Users/demo/.local/bin/dws",
+                CliSource::Standalone,
+                None,
+                None,
+                None,
+                None,
+                150,
+                Attribution::unknown(),
+            ),
+        ];
+        self.cli
+            .apply_scan(tools.into_iter().map(|t| (t.key.clone(), t)).collect());
+    }
+
     /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
     /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
     pub async fn run_cli_scan(self: Arc<Self>) {
@@ -279,6 +393,100 @@ impl Engine {
         let fresh = crate::cli::scan::full_scan(&path).await;
         self.cli.apply_scan(fresh);
         self.cli.set_scanning(false);
+    }
+
+    /// 进行中的 CLI 动作（key → 动作）；UI 局部 spinner 依据
+    pub fn cli_active_actions(
+        &self,
+    ) -> std::collections::HashMap<String, crate::cli::action::CliAction> {
+        self.cli.active_actions.snapshot()
+    }
+
+    /// 执行 CLI 工具动作（更新/卸载）——**仅 GUI 入口**（无 HTTP/MCP 端点，
+    /// 产品设计 §八权限红线）。命令按来源构造（action::action_command），
+    /// 注入用户真实 PATH（与 launch_session 同链路）；成功后触发重扫让新
+    /// 版本立即可见。返回 Err(人话原因) 给前端 toast。
+    pub async fn run_cli_action(
+        self: Arc<Self>,
+        key: &str,
+        action: crate::cli::action::CliAction,
+    ) -> Result<(), String> {
+        let tool = {
+            let tools = self.cli.tools_snapshot();
+            tools
+                .get(key)
+                .cloned()
+                .ok_or_else(|| "工具不存在，可能已被卸载".to_string())?
+        };
+        let pkg = tool
+            .package
+            .as_deref()
+            .ok_or_else(|| "该工具没有包语义（独立二进制），请手动处理".to_string())?;
+        let cmd =
+            crate::cli::action::action_command(tool.source, pkg, action).ok_or_else(|| {
+                format!(
+                    "{} 来源暂不支持{}",
+                    tool.source.tag(),
+                    if action == crate::cli::action::CliAction::Uninstall {
+                        "卸载"
+                    } else {
+                        "更新"
+                    }
+                )
+            })?;
+
+        if self.cli.active_actions.contains(key) {
+            return Err("该工具已有动作在执行".into());
+        }
+        self.cli.active_actions.insert(key, action);
+        self.cli.bump_event();
+
+        let path = crate::shellenv::shell_path().await;
+        let result = Self::spawn_cli_action(&cmd, &path).await;
+        self.cli.active_actions.remove(key);
+
+        match result {
+            Ok(()) => {
+                // 成功 → 重扫（新版本/消失的条目立即可见）；扫描本身会 bump 事件
+                self.run_cli_scan().await;
+                Ok(())
+            }
+            Err(e) => {
+                self.cli.bump_event();
+                Err(e)
+            }
+        }
+    }
+
+    /// 跑一个动作命令到结束（输出截尾带回；kill_on_drop 防超时留孤儿子进程）
+    async fn spawn_cli_action(
+        cmd: &crate::cli::action::ActionCommand,
+        path_env: &str,
+    ) -> Result<(), String> {
+        let mut proc = tokio::process::Command::new(&cmd.program);
+        proc.args(&cmd.args)
+            .env("PATH", path_env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(180), proc.output())
+            .await
+            .map_err(|_| format!("{} 执行超时（3 分钟）", cmd.program))?
+            .map_err(|e| format!("无法启动 {}：{e}", cmd.program))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let tail = String::from_utf8_lossy(&out.stderr);
+        let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join("\n");
+        Err(format!(
+            "{} 退出码 {}{}",
+            cmd.program,
+            out.status.code().unwrap_or(-1),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!("：\n{tail}")
+            }
+        ))
     }
 
     // ---------- 配置管理 ----------

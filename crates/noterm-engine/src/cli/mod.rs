@@ -12,6 +12,7 @@
 //!   "告知"本模块，引擎自己不发请求；
 //! - 归因置信度只升不降：Manual > Agent > Inferred > Unknown。
 
+pub mod action;
 pub mod attribution;
 pub mod scan;
 pub mod status;
@@ -194,6 +195,8 @@ pub struct CliSnapshot {
     pub seq: u64,
     /// 扫描是否进行中（UI 的 loading 态：清单空 + 扫描中 ≠ 空结果）
     pub scanning: bool,
+    /// 进行中的动作（key → 动作；UI 局部 spinner 与禁用态依据，二期）
+    pub running_actions: HashMap<String, action::CliAction>,
 }
 
 /// 清单变更事件：载荷只有 seq，消费方收到后拉全量快照
@@ -209,6 +212,8 @@ pub struct CliState {
     tx: broadcast::Sender<CliEvent>,
     seq: AtomicU64,
     scanning: AtomicBool,
+    /// 进行中的动作（二期更新/卸载；UI 局部 spinner 依据）
+    pub(crate) active_actions: action::ActiveActions,
     cache_path: Option<PathBuf>,
     user_path: Option<PathBuf>,
     persist_lock: StdMutex<()>,
@@ -222,6 +227,7 @@ impl CliState {
             tx: broadcast::channel(64).0,
             seq: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
+            active_actions: action::ActiveActions::default(),
             cache_path,
             user_path,
             persist_lock: StdMutex::new(()),
@@ -249,6 +255,16 @@ impl CliState {
 
     pub fn subscribe(&self) -> broadcast::Receiver<CliEvent> {
         self.tx.subscribe()
+    }
+
+    /// 工具表只读快照（动作执行器查工具用）
+    pub(crate) fn tools_snapshot(&self) -> HashMap<String, CliTool> {
+        self.tools.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 广播一次清单变更（动作开始/结束时让 UI 重拉 spinner 状态）
+    pub(crate) fn bump_event(&self) {
+        self.bump();
     }
 
     fn bump(&self) -> u64 {
@@ -286,6 +302,7 @@ impl CliState {
             tools: entries,
             seq: self.seq.load(Ordering::SeqCst),
             scanning: self.scanning.load(Ordering::SeqCst),
+            running_actions: self.active_actions.snapshot(),
         }
     }
 
@@ -435,6 +452,13 @@ impl CliState {
             if !fresh_ids.contains(&(name.clone(), package.clone())) {
                 fresh_ids.insert((name, package));
                 merged.insert(stub.key.clone(), stub);
+            }
+        }
+        // NOTERM_SEED_DEMO 注入的演示工具（demo: 前缀键）跨扫描保留——
+        // 验收环境里真实扫描不能把假数据冲掉
+        for (k, t) in tools.iter() {
+            if k.starts_with("demo:") {
+                merged.insert(k.clone(), t.clone());
             }
         }
         if *tools == merged {
@@ -591,6 +615,20 @@ mod tests {
         let snap = state.snapshot();
         assert_eq!(snap.tools[0].tool.attribution.kind, AttributionKind::Agent);
         assert_eq!(snap.tools[0].tool.version.as_deref(), Some("0.1.0"));
+    }
+
+    #[test]
+    fn apply_scan_preserves_demo_entries() {
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([(
+            "demo:brew:gh:gh".into(),
+            tool("demo:brew:gh:gh", "gh"),
+        )]));
+        // 真实扫描（空结果）不能冲掉演示工具
+        state.apply_scan(HashMap::new());
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1);
+        assert_eq!(snap.tools[0].tool.name, "gh");
     }
 
     #[test]
