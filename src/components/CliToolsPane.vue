@@ -1,19 +1,25 @@
 <script setup lang="ts">
 /**
- * CLI 工具清单视图（模块 G 一期）：自包含容器——网格/列表、详情浮层、
+ * CLI 工具清单视图（模块 G 一期）：自包含容器——网格/列表、详情、
  * 归因修正 sheet 全部内聚，不与项目画廊共享 selection/焦点状态（App.vue
  * 是巨石 + 焦点链四坑，工具域必须独立成盒，见架构设计文档）。
  *
  * 一期只有"看 + 修正"：无更新/卸载动作（二期过判定门再做）。
  * 状态文案与人话原则见产品设计文档 §五；归因展示分级——列表只显高置信，
- * 推断/未知退到详情页。
+ * 推断/未知退到详情页。卡片↔详情走 View Transitions 形变（对齐项目画廊
+ * 的编排契约，锚点类 .vt-cli-card 见 style.css）。
  */
-import { Ban, Copy, Folder, Loader2, Pin, RefreshCw, Sparkles, Wrench } from "@lucide/vue"
+import { Loader2, Pin, RefreshCw, Sparkles, Wrench } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { computed, ref } from "vue"
+import { computed, nextTick, onUnmounted, ref, watch } from "vue"
+// 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被
+// "优化"成 type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
+import CopyValue from "@/components/CopyValue.vue"
+import InfoTip from "@/components/InfoTip.vue"
 import type { CliEntry, CliSource, CliStatus, CliTool, ManualAttribution } from "@/lib/cliTypes"
 import { type MessageKey, t } from "@/lib/i18n"
-import { revealInFinder } from "@/lib/opener"
+import { openExternal, revealInFinder } from "@/lib/opener"
+import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
@@ -24,6 +30,14 @@ const props = defineProps<{
   filter: string
   /** 视图形态（复用 TitleBar 的全局卡片/列表切换） */
   viewForm: "card" | "list"
+}>()
+
+/** TitleBar 详情语境（对齐项目域"命令驻标题栏"原则）：返回键与操作组在
+ *  TitleBar，本组件只上报语境、代理动作（App.vue 经 ref 调用）。 */
+const emit = defineEmits<{
+  "detail-change": [
+    ctx: { name: string; checking: boolean; ignored: boolean; pinned: boolean } | null,
+  ]
 }>()
 
 const store = useCliToolsStore()
@@ -46,15 +60,9 @@ const SOURCE_META: Record<CliSource, { label: string; color: string }> = {
   unknown: { label: "未知来源", color: "text-src-plain" },
 }
 
-// ---------- 状态文案与点色 ----------
+// ---------- 状态文案与点色（状态只回答版本问题；时间态已移除） ----------
 const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls: string }> = {
   update_available: { label: "cli.statusUpdate", dot: "bg-accent", labelCls: "text-accent" },
-  recently_installed: {
-    label: "cli.statusRecent",
-    dot: "bg-status-running",
-    labelCls: "text-status-running-deep",
-  },
-  rarely_used: { label: "cli.statusRarely", dot: "bg-ink-muted", labelCls: "text-ink-muted" },
   up_to_date: {
     label: "cli.statusLatest",
     dot: "bg-status-running",
@@ -84,11 +92,49 @@ const filtered = computed(() => {
       (e) =>
         e.tool.name.toLowerCase().includes(q) ||
         (e.tool.package ?? "").toLowerCase().includes(q) ||
+        (e.tool.bins ?? []).some((b) => b.toLowerCase().includes(q)) ||
         (e.note ?? "").toLowerCase().includes(q),
     )
   }
   return list
 })
+
+/** 列表副行：备注与包名共存（`note · package`）；包名与命令同名时省略 */
+function listSubline(entry: CliEntry): string {
+  const pkg =
+    entry.tool.package && entry.tool.package !== entry.tool.name ? entry.tool.package : null
+  return [entry.note ?? null, pkg].filter(Boolean).join(" · ")
+}
+
+/** 包的注册表主页（none = 无统一注册表，不显示链接） */
+function registryUrl(tool: CliTool): string | null {
+  const pkg = tool.package
+  if (!pkg) return null
+  switch (tool.source) {
+    case "homebrew":
+      return `https://formulae.brew.sh/formula/${pkg}`
+    case "npm":
+      return `https://www.npmjs.com/package/${pkg}`
+    case "cargo":
+      return `https://crates.io/crates/${pkg}`
+    case "pipx":
+      return `https://pypi.org/project/${pkg}/`
+    case "go":
+      return `https://pkg.go.dev/${pkg}`
+    default:
+      return null
+  }
+}
+
+const registryLink = computed(() => {
+  const s = selected.value
+  return s ? (registryUrl(s.tool) ?? undefined) : undefined
+})
+
+function openRegistry() {
+  const url = selected.value ? registryUrl(selected.value.tool) : null
+  if (url) void openExternal(url)
+}
 
 function sourceTag(source: CliSource): string {
   // 与侧栏来源分组一致的对齐键（engine 的 source 是 serde snake_case）
@@ -113,14 +159,6 @@ function relDate(ms?: number): string {
   const d = new Date(ms)
   const md = `${d.getMonth() + 1} 月 ${d.getDate()} 日`
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()} 年 ${md}`
-}
-
-function usedText(tool: CliTool): string {
-  if (!tool.last_used_at_ms) return t("cli.lastUsedUnknown")
-  const when = relDate(tool.last_used_at_ms)
-  // "今天/昨天/N 天前" 表主动使用；更久的日期表"此后未用"
-  if (tool.last_used_at_ms > Date.now() - 30 * 86_400_000) return t("cli.usedAgo", { when })
-  return t("cli.notUsedSince", { when })
 }
 
 // ---------- 归因文案（分级） ----------
@@ -149,23 +187,40 @@ function attribDetail(tool: CliTool): string {
 }
 
 // ---------- 动作 ----------
+/** 全部检查（TitleBar ⟳ 语境；spinner 归 TitleBar 的 store.checking） */
 async function checkAll() {
-  toasts.push(t("cli.checking"))
   try {
     await store.checkUpdates()
   } catch {
-    toasts.push(t("cli.checking"), "error")
+    toasts.push(t("cli.checkFailed"), "error")
   }
+}
+
+const checkingKey = ref<string | null>(null)
+let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 单工具检查（卡片/详情入口）：只查它，不惊动其余工具 */
+async function checkOne(entry: CliEntry) {
+  if (checkingKey.value) return
+  checkingKey.value = entry.tool.key
+  try {
+    await store.checkUpdates(entry.tool.key)
+  } catch {
+    toasts.push(t("cli.checkFailed"), "error")
+  }
+  clearTimeout(checkingKeyTimer)
+  // 兜底：网络慢于 15s 时别让按钮一直转（单请求注册表超时 5s）
+  checkingKeyTimer = setTimeout(() => (checkingKey.value = null), 15_000)
 }
 
 async function rescan() {
   await store.rescan()
 }
 
+// ---------- 复制（TitleBar ⋯ 菜单入口；成功静默——与项目域标题栏复制同语言） ----------
 async function copyPath(tool: CliTool) {
   try {
     await writeText(tool.path)
-    toasts.push(`${t("cli.copyPath")} ✓`)
   } catch (e) {
     toasts.push(String(e), "error")
   }
@@ -180,44 +235,66 @@ async function setUser(patch: Parameters<typeof store.setUser>[1]) {
   }
 }
 
-// ---------- 详情动作 ----------
-const detailActions = computed(() => {
-  if (!selected.value) return []
+// ---------- 详情动作（驻 TitleBar，经 defineExpose 供 App.vue 代理调用） ----------
+function checkOneSelected() {
   const s = selected.value
-  return [
-    { id: "check", icon: RefreshCw, label: t("cli.checkUpdates") },
-    {
-      id: "ignore",
-      icon: Ban,
-      label: s.status === "ignored" ? t("cli.unignoreUpdates") : t("cli.ignoreUpdates"),
-    },
-    { id: "pin", icon: Pin, label: s.pinned ? t("cli.unpin") : t("cli.pin") },
-    { id: "reveal", icon: Folder, label: t("cli.revealInFinder") },
-    { id: "copy", icon: Copy, label: t("cli.copyPath") },
-  ] as const
-})
-
-function runAction(id: string) {
-  const entry = selected.value
-  if (!entry) return
-  if (id === "check") checkAll()
-  else if (id === "ignore") setUser({ ignored: entry.status !== "ignored" })
-  else if (id === "pin") setUser({ pinned: !entry.pinned })
-  else if (id === "reveal" && entry.tool.path) revealInFinder(entry.tool.path)
-  else if (id === "copy") copyPath(entry.tool)
+  if (s) void checkOne(s)
 }
 
-// ---------- 备注 ----------
+function toggleIgnoreSelected() {
+  const s = selected.value
+  if (s) void setUser({ ignored: s.status !== "ignored" })
+}
+
+function togglePinSelected() {
+  const s = selected.value
+  if (s) void setUser({ pinned: !s.pinned })
+}
+
+function revealSelected() {
+  const s = selected.value
+  if (s?.tool.path) revealInFinder(s.tool.path)
+}
+
+function copySelectedPath() {
+  const s = selected.value
+  if (s) void copyPath(s.tool)
+}
+
+// ---------- 详情语境上报（TitleBar 详情态 + App 侧栏全屏覆盖依据） ----------
+const detailCtx = computed(() => {
+  const s = selected.value
+  if (!s) return null
+  return {
+    name: s.tool.name,
+    checking: checkingKey.value === s.tool.key,
+    ignored: s.status === "ignored",
+    pinned: s.pinned,
+  }
+})
+watch(detailCtx, (v) => emit("detail-change", v))
+// 组件卸载（域切走）时语境残留会让 TitleBar 卡在详情态
+onUnmounted(() => emit("detail-change", null))
+
+// ---------- 备注（点击值区直接进入编辑，失焦/回车自动保存，Esc 放弃） ----------
 const noteEditing = ref(false)
 const noteDraft = ref("")
+const noteInputRef = ref<HTMLInputElement | null>(null)
 
 function startNoteEdit(entry: CliEntry) {
   noteDraft.value = entry.note ?? ""
   noteEditing.value = true
+  void nextTick(() => noteInputRef.value?.focus())
 }
 
 async function saveNote() {
+  if (!noteEditing.value) return
+  noteEditing.value = false
   await setUser({ note: noteDraft.value.trim() || null })
+}
+
+function cancelNoteEdit() {
+  // 先摘 editing 再失焦：卸载中的 input 不派发 blur，saveNote 的 guard 双保险
   noteEditing.value = false
 }
 
@@ -225,6 +302,14 @@ async function saveNote() {
 const attrFixOpen = ref(false)
 const attrChoice = ref<"mine" | "ai" | "unknown">("mine")
 const attrAgentName = ref("")
+const attrChoices = computed(
+  () =>
+    [
+      { id: "mine", label: t("cli.attrMine"), desc: t("cli.attrMineDesc") },
+      { id: "ai", label: t("cli.attrAi"), desc: t("cli.attrAiDesc") },
+      { id: "unknown", label: t("cli.attrUnknown"), desc: t("cli.attrUnknownDesc") },
+    ] as const,
+)
 
 function openAttrFix(tool: CliTool) {
   if (
@@ -251,76 +336,106 @@ async function saveAttrFix() {
   attrFixOpen.value = false
 }
 
-function openDetail(key: string) {
-  selectedKey.value = key
+// ---------- 详情开合（View Transitions：锚点先落 DOM 再启动形变，见 vt.ts 契约） ----------
+const transitioningKey = ref<string | null>(null)
+
+async function openDetail(key: string) {
+  if (selectedKey.value) return
   noteEditing.value = false
+  transitioningKey.value = key
+  await nextTick()
+  await withViewTransition(() => {
+    selectedKey.value = key
+  })
+  transitioningKey.value = null
 }
 
-function closeDetail() {
-  selectedKey.value = null
+async function closeDetail() {
+  const key = selectedKey.value
+  if (!key) return
   noteEditing.value = false
+  transitioningKey.value = key
+  await nextTick()
+  await withViewTransition(() => {
+    selectedKey.value = null
+  })
+  transitioningKey.value = null
 }
 
 function onPaneKeydown(ev: KeyboardEvent) {
   if (ev.key !== "Escape" || noteEditing.value) return
   if (attrFixOpen.value) attrFixOpen.value = false
-  else if (selectedKey.value) closeDetail()
+  else if (selectedKey.value) void closeDetail()
 }
 
-defineExpose({ checkAll, rescan })
+defineExpose({
+  checkAll,
+  rescan,
+  closeDetail,
+  checkOneSelected,
+  toggleIgnoreSelected,
+  togglePinSelected,
+  revealSelected,
+  copySelectedPath,
+})
 </script>
 
 <template>
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none" tabindex="0" @keydown="onPaneKeydown">
     <!-- 工具详情：与清单互斥渲染（对齐 App 画廊↔ServiceDetail 模式）——
          内容层 token 是 vibrancy 半透明色，叠加式浮层会把清单透出来叠字，
-         必须让清单卸载、详情独占文档流 -->
+         必须让清单卸载、详情独占文档流。形变锚点 .vt-cli-card 与卡片同组，
+         卡片岛底色 bg-card-bg 对齐 ServiceDetail（详情占满内容区） -->
     <div
       v-if="selected"
-      class="flex min-h-0 min-w-0 flex-1 flex-col"
+      class="vt-cli-card flex h-full min-h-0 w-full flex-col bg-card-bg"
       role="dialog"
       :aria-label="selected.tool.name"
     >
-      <div class="flex shrink-0 items-center gap-2.5 border-b-[0.5px] border-hairline px-5 py-3">
-        <button
-          type="button"
-          class="icon-btn -ml-1.5"
-          :aria-label="t('title.backToGallery')"
-          @click="closeDetail"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
-        </button>
-        <p class="flex min-w-0 items-center gap-1.5 text-[15px] font-bold text-ink">
-          <span class="inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center">
-            <Pin v-if="selected.pinned" class="h-[13px] w-[13px] text-ink-muted" aria-hidden="true" />
+      <!-- 详情标题行（对齐 ServiceDetail page-head：20px 大标题；版本紧邻状态
+           胶囊——版本与状态是一件事的两半，分居两端会让人来回对读
+           （2026-09-21 验收）；返回键与操作组在 TitleBar） -->
+      <div class="shrink-0 px-6 pt-4 pb-3 lg:px-8">
+        <div class="flex min-w-0 items-center gap-3">
+          <div
+            data-parity="detail-title"
+            class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
+            :title="selected.tool.name"
+          >
+            {{ selected.tool.name }}
+          </div>
+          <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐 StatusBadge -->
+          <span
+            class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
+            :class="[
+              STATUS_META[selected.status].dot === 'bg-accent'
+                ? 'bg-accent-wash text-accent'
+                : STATUS_META[selected.status].dot === 'bg-status-running'
+                  ? 'bg-running-wash text-status-running-deep'
+                  : 'bg-fill-active text-ink-muted',
+            ]"
+          >
+            <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
+            {{ t(STATUS_META[selected.status].label) }}
           </span>
-          <span class="truncate">{{ selected.tool.name }}</span>
-        </p>
-        <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐 StatusBadge -->
-        <span
-          class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
-          :class="[
-            STATUS_META[selected.status].dot === 'bg-accent'
-              ? 'bg-accent-wash text-accent'
-              : STATUS_META[selected.status].dot === 'bg-status-running'
-                ? 'bg-running-wash text-status-running-deep'
-                : 'bg-fill-active text-ink-muted',
-          ]"
-        >
-          <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
-          {{ t(STATUS_META[selected.status].label) }}
-        </span>
-        <span class="ml-auto shrink-0 whitespace-nowrap font-mono text-[12px] text-ink-muted">
-          <template v-if="selected.status === 'update_available' && selected.tool.latest">
-            {{ selected.tool.version }} → <span class="font-semibold text-accent">{{ selected.tool.latest }}</span>
-          </template>
-          <template v-else>{{ selected.tool.version ?? t("cli.versionUnknown") }}</template>
-        </span>
+          <!-- 版本紧随胶囊：具体数字承接"有没有新版本"；只有新版箭头用 accent -->
+          <span class="shrink-0 whitespace-nowrap font-mono text-[12px]">
+            <template v-if="selected.status === 'update_available' && selected.tool.latest">
+              <span class="text-ink-secondary">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
+              <span class="text-ink-muted"> → </span>
+              <span class="font-semibold text-accent">{{ selected.tool.latest }}</span>
+            </template>
+            <template v-else-if="selected.tool.version">{{ selected.tool.version }}</template>
+            <template v-else><span class="text-ink-muted">{{ t("cli.versionUnknown") }}</span></template>
+          </span>
+        </div>
       </div>
 
-      <div class="flex min-h-0 flex-1 items-start gap-8 overflow-y-auto px-6 py-5">
-        <!-- 左：基本信息（ServiceDetail 同款扁平 divide 行：130px 标签列 + 值列） -->
-        <div class="min-w-0 max-w-[700px] flex-1">
+      <!-- 信息表（ServiceDetail 同款：px-6 pb-8 lg:px-8 滚动区 + 单栏 max-w-700；
+           操作驻 TitleBar，页面只承载信息） -->
+      <div data-parity="detail-scroll" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8">
+        <div class="flex items-start gap-6">
+        <section class="min-w-0 max-w-[700px] flex-1">
           <div class="divide-y divide-[0.5px] divide-hairline">
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoSource") }}</span>
@@ -335,31 +450,19 @@ defineExpose({ checkAll, rescan })
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPath") }}</span>
-              <button
-                type="button"
-                class="w-fit min-w-0 break-all text-left font-mono text-[12.5px] text-ink transition-colors hover:underline hover:decoration-hairline-strong hover:underline-offset-[3px]"
-                :title="t('cli.copyPath')"
-                @click="copyPath(selected.tool)"
+              <!-- 与项目域路径行同组件同 hover 语言（CopyValue：hover 底色微高亮
+                   + 尾部淡入复制图标）；复制失败静默（无项目日志可归因） -->
+              <CopyValue
+                :text="selected.tool.path"
+                class="w-fit break-all font-mono text-[12.5px] text-ink"
               >
                 {{ selected.tool.path || "—" }}
-              </button>
+              </CopyValue>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoVersion") }}</span>
-              <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLatest") }}</span>
-              <span v-if="selected.tool.latest" class="break-all font-mono text-[12.5px]" :class="selected.status === 'update_available' ? 'font-semibold text-accent' : 'text-ink'">{{ selected.tool.latest }}</span>
-              <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.notChecked") }}</span>
-            </div>
+            <!-- 版本已上移页头（紧邻状态胶囊），表内不再重复 -->
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoInstalled") }}</span>
-              <span class="text-[13px] text-ink">{{ relDate(selected.tool.installed_at_ms) || t("cli.lastUsedUnknown") }}</span>
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLastUsed") }}</span>
-              <span class="text-[13px] text-ink">{{ usedText(selected.tool) }}</span>
+              <span class="text-[13px] text-ink">{{ relDate(selected.tool.installed_at_ms) }}</span>
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
@@ -372,43 +475,61 @@ defineExpose({ checkAll, rescan })
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
-              <span v-if="!noteEditing" class="text-[13px] text-ink">
-                <template v-if="selected.note">{{ selected.note }}</template>
-                <button v-else type="button" class="focus-ring rounded-[6px] text-[12px] text-accent transition-opacity hover:opacity-80" @click="startNoteEdit(selected)">
-                  {{ t("cli.noteHint") }}
-                </button>
-              </span>
-              <span v-else class="flex min-w-0 flex-1 items-center gap-2">
-                <input
-                  v-model="noteDraft"
-                  type="text"
-                  class="field-input h-7 flex-1 text-[12px]"
-                  :placeholder="t('cli.notePlaceholder')"
-                  @keydown.enter.prevent="saveNote"
-                  @keydown.esc.stop="noteEditing = false"
-                />
-                <button type="button" class="focus-ring rounded-[6px] text-[11.5px] text-accent hover:opacity-80" @click="saveNote">
-                  {{ t("cli.noteSave") }}
-                </button>
-              </span>
+              <!-- 备注即点即编：点击值区直接进入输入（自动聚焦），失焦/回车保存、Esc 放弃 -->
+              <button
+                v-if="!noteEditing"
+                type="button"
+                class="focus-ring w-fit max-w-full rounded-[6px] px-1 text-left text-[13px]"
+                :class="selected.note ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                :title="selected.note || t('cli.noteHint')"
+                @click="startNoteEdit(selected)"
+              >
+                {{ selected.note || t("cli.noteHint") }}
+              </button>
+              <input
+                v-else
+                ref="noteInputRef"
+                v-model="noteDraft"
+                type="text"
+                class="field-input h-7 w-full max-w-[420px] text-[12px]"
+                :placeholder="t('cli.notePlaceholder')"
+                @blur="saveNote"
+                @keydown.enter.prevent="saveNote"
+                @keydown.esc.stop.prevent="cancelNoteEdit"
+              />
             </div>
           </div>
-        </div>
+        </section>
 
-        <!-- 右：操作（扁平 hover 行，备忘录语言；标题栏集成列下轮 IA） -->
-        <div class="w-[220px] shrink-0">
-          <div class="flex flex-col gap-px pt-[9px]">
-            <button
-              v-for="action in detailActions"
-              :key="action.id"
-              type="button"
-              class="flex w-full items-center gap-2.5 rounded-[6px] px-2 py-[7px] text-left text-[12.5px] text-ink transition-colors hover:bg-fill-active"
-              @click="runAction(action.id)"
+        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 含哪些命令。
+             独立二进制无包语义，不出栏 -->
+        <aside v-if="selected.tool.package" class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3">
+          <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.infoPackage") }}</h3>
+            <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</p>
+            <a
+              v-if="registryLink"
+              :href="registryLink"
+              class="mt-2 flex w-fit items-center gap-1 text-[11.5px] text-accent hover:underline"
+              @click.prevent="openRegistry"
             >
-              <component :is="action.icon" class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-              {{ action.label }}
-            </button>
-          </div>
+              {{ t("cli.viewRegistry", { source: SOURCE_META[selected.tool.source].label }) }}
+              <span aria-hidden="true">↗</span>
+            </a>
+          </section>
+          <section v-if="(selected.tool.bins?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.infoBins") }}
+              <span class="text-[11px] font-normal">{{ t("cli.binsCount", { n: (selected.tool.bins?.length ?? 0) + 1 }) }}</span>
+            </h3>
+            <ul class="space-y-1">
+              <li class="break-all font-mono text-[12px] text-ink">{{ selected.tool.name }}</li>
+              <li v-for="binName in selected.tool.bins" :key="binName" class="break-all font-mono text-[12px] text-ink-secondary">
+                {{ binName }}
+              </li>
+            </ul>
+          </section>
+        </aside>
         </div>
       </div>
     </div>
@@ -447,8 +568,12 @@ defineExpose({ checkAll, rescan })
         <article
           v-for="entry in filtered"
           :key="entry.tool.key"
+          data-parity="card"
           class="flex min-h-[150px] cursor-pointer flex-col justify-between overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-4 transition-[box-shadow,border-color] duration-150 hover:border-hairline-strong hover:shadow-[var(--nt-shadow-card-hover)] focus-visible:border-hairline-strong focus-visible:shadow-[var(--nt-shadow-card-hover)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          :class="entry.status === 'ignored' ? 'opacity-55' : ''"
+          :class="[
+            entry.status === 'ignored' ? 'opacity-55' : '',
+            transitioningKey === entry.tool.key ? 'vt-cli-card' : '',
+          ]"
           :aria-label="entry.tool.name"
           tabindex="0"
           @click="openDetail(entry.tool.key)"
@@ -456,7 +581,7 @@ defineExpose({ checkAll, rescan })
         >
           <div>
             <div class="mb-3 flex items-start justify-between gap-2">
-              <p class="flex min-w-0 items-center gap-[5px] text-[14px] font-semibold text-ink" :title="entry.tool.path">
+              <p data-parity="card-title" class="flex min-w-0 items-center gap-[5px] text-[14px] font-semibold text-ink" :title="entry.tool.path">
                 <!-- 置顶槽位：固定宽度，未置顶保留空位，名称不跳动 -->
                 <span class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                   <Pin v-if="entry.pinned" class="h-[11px] w-[11px] text-ink-muted" aria-hidden="true" />
@@ -483,8 +608,17 @@ defineExpose({ checkAll, rescan })
                 </template>
                 <span v-else class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.versionUnknown") }}</span>
               </div>
-              <div class="truncate text-[11px] leading-[16px] text-ink-muted" :title="entry.note">
-                {{ usedText(entry.tool) }} · {{ t("cli.installedOn", { when: relDate(entry.tool.installed_at_ms) || t("cli.lastUsedUnknown") }) }}
+              <!-- 副行备注优先（用户自己写的最重要）；无备注展示安装时间，
+                   多命令包附命令数（聚合标识） -->
+              <div
+                class="truncate text-[11px] leading-[16px]"
+                :class="entry.note ? 'text-ink-secondary' : 'text-ink-muted'"
+                :title="entry.note || t('cli.installedOn', { when: relDate(entry.tool.installed_at_ms) })"
+              >
+                <template v-if="entry.note">{{ entry.note }}</template>
+                <template v-else>
+                  {{ t("cli.installedOn", { when: relDate(entry.tool.installed_at_ms) }) }}<template v-if="(entry.tool.bins?.length ?? 0) > 0"> · {{ t("cli.binsHint", { n: (entry.tool.bins?.length ?? 0) + 1 }) }}</template>
+                </template>
               </div>
             </div>
           </div>
@@ -494,12 +628,13 @@ defineExpose({ checkAll, rescan })
             <button
               type="button"
               class="control-btn"
-              :disabled="store.checking"
-              :title="t('cli.checkAllUpdates')"
+              :disabled="checkingKey !== null"
+              :title="t('cli.checkUpdates')"
               tabindex="-1"
-              @click.stop="checkAll()"
+              @click.stop="checkOne(entry)"
             >
-              <RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+              <Loader2 v-if="checkingKey === entry.tool.key" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <span class="flex min-w-0 items-center gap-1 truncate text-[11px] text-ink-muted">
               <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
@@ -517,15 +652,19 @@ defineExpose({ checkAll, rescan })
         <span class="min-w-0 flex-[1.5] truncate">{{ t("cli.colName") }}</span>
         <span class="w-[88px] shrink-0">{{ t("cli.colSource") }}</span>
         <span class="w-[165px] shrink-0">{{ t("cli.colVersion") }}</span>
-        <span class="w-[100px] shrink-0">{{ t("cli.colLastUsed") }}</span>
         <span class="w-[110px] shrink-0">{{ t("cli.colInstaller") }}</span>
       </div>
-      <div class="min-h-0 flex-1 overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]">
+      <!-- pt-[10px]：mask 顶部 10px 渐隐要落在 padding 上——否则静置时第一行
+           被渐隐吃掉一截（2026-09-21 真机验收）；滚动时行穿过渐隐带效果不变 -->
+      <div class="min-h-0 flex-1 overflow-y-auto pt-[10px] [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]">
         <div
           v-for="entry in filtered"
           :key="entry.tool.key"
           class="mx-3 my-[2px] flex cursor-pointer items-center gap-4 rounded-[8px] py-[10px] pl-3 pr-4 hover:bg-fill-active"
-          :class="entry.status === 'ignored' ? 'opacity-55' : ''"
+          :class="[
+            entry.status === 'ignored' ? 'opacity-55' : '',
+            transitioningKey === entry.tool.key ? 'vt-cli-card' : '',
+          ]"
           role="button"
           :aria-label="entry.tool.name"
           tabindex="0"
@@ -540,8 +679,10 @@ defineExpose({ checkAll, rescan })
               <span class="truncate text-[12.5px] font-semibold text-ink">{{ entry.tool.name }}</span>
               <span class="shrink-0 text-[11px] font-medium" :class="STATUS_META[entry.status].labelCls">{{ t(STATUS_META[entry.status].label) }}</span>
             </span>
-            <span class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted" :class="entry.note ? '' : 'font-mono'">
-              {{ entry.note ?? (entry.tool.package && entry.tool.package !== entry.tool.name ? entry.tool.package : "") }}
+            <!-- 副行：备注与包名共存（备注是人话、包名是身份，都不该被挤掉）；
+                 包名与命令同名时无信息量，省略 -->
+            <span class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted" :class="entry.note ? '' : 'font-mono'" :title="listSubline(entry)">
+              {{ listSubline(entry) }}
             </span>
           </span>
           <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ SOURCE_META[entry.tool.source].label }}</span>
@@ -552,7 +693,6 @@ defineExpose({ checkAll, rescan })
             <template v-else-if="entry.tool.version">{{ entry.tool.version }}<span v-if="!entry.tool.latest"> · {{ t("cli.notChecked") }}</span></template>
             <template v-else>{{ t("cli.versionUnknown") }}</template>
           </span>
-          <span class="w-[100px] shrink-0 truncate text-[11.5px] text-ink-muted">{{ relDate(entry.tool.last_used_at_ms) || t("cli.lastUsedUnknown") }}</span>
           <span class="flex w-[110px] shrink-0 items-center gap-1 truncate text-[11px] text-ink-muted">
             <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
             {{ attribCard(entry.tool) }}
@@ -573,26 +713,45 @@ defineExpose({ checkAll, rescan })
         @click.self="attrFixOpen = false"
       >
         <div class="w-[430px] max-w-[88vw] rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-5 shadow-[var(--nt-shadow-float)]">
-          <p class="mb-0.5 text-[15px] font-bold text-ink">{{ t("cli.attrFixTitle") }}</p>
-          <p class="mb-4 text-[12px] leading-relaxed text-ink-muted">{{ t("cli.attrFixDesc") }}</p>
-          <label class="mb-2 flex cursor-pointer items-center gap-2.5 rounded-[6px] border-[0.5px] border-hairline-strong px-3 py-2 text-[12.5px] text-ink transition-colors hover:bg-fill">
-            <input v-model="attrChoice" type="radio" value="mine" style="accent-color: var(--nt-accent)" />
-            {{ t("cli.attrMine") }}
-            <span class="ml-auto text-[11px] text-ink-muted">{{ t("cli.attrMineDesc") }}</span>
-          </label>
-          <label class="mb-2 flex cursor-pointer items-center gap-2.5 rounded-[6px] border-[0.5px] border-hairline-strong px-3 py-2 text-[12.5px] text-ink transition-colors hover:bg-fill">
-            <input v-model="attrChoice" type="radio" value="ai" style="accent-color: var(--nt-accent)" />
-            {{ t("cli.attrAi") }}
-            <span class="ml-auto text-[11px] text-ink-muted">{{ t("cli.attrAiDesc") }}</span>
-          </label>
-          <div v-if="attrChoice === 'ai'" class="mb-2 ml-1 mr-1">
+          <p class="mb-3 flex items-center gap-1.5 text-[15px] font-bold text-ink">
+            {{ t("cli.attrFixTitle") }}
+            <InfoTip :text="t('cli.attrFixDesc')" />
+          </p>
+          <!-- 选项是一组贴在一起的单选段（共享外框、hairline 分隔），不是三个独立卡片 -->
+          <div
+            class="overflow-hidden rounded-[8px] border-[0.5px] border-hairline-strong"
+            role="radiogroup"
+            :aria-label="t('cli.attrFixTitle')"
+          >
+            <button
+              v-for="(choice, i) in attrChoices"
+              :key="choice.id"
+              type="button"
+              role="radio"
+              :aria-checked="attrChoice === choice.id"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12.5px] transition-colors"
+              :class="[
+                i > 0 ? 'border-t-[0.5px] border-hairline' : '',
+                attrChoice === choice.id ? 'bg-accent-wash' : 'hover:bg-fill',
+              ]"
+              @click="attrChoice = choice.id"
+            >
+              <span
+                class="flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-full border-[0.5px] transition-colors"
+                :class="attrChoice === choice.id ? 'border-accent' : 'border-hairline-strong'"
+              >
+                <span
+                  v-if="attrChoice === choice.id"
+                  class="h-[5px] w-[5px] rounded-full bg-accent"
+                />
+              </span>
+              <span class="text-ink">{{ choice.label }}</span>
+              <span class="ml-auto shrink-0 text-[11px] text-ink-muted">{{ choice.desc }}</span>
+            </button>
+          </div>
+          <div v-if="attrChoice === 'ai'" class="mt-2.5">
             <input v-model="attrAgentName" type="text" class="field-input h-8 text-[12.5px]" :placeholder="t('cli.attrAgentPlaceholder')" :aria-label="t('cli.attrAgentName')" />
           </div>
-          <label class="flex cursor-pointer items-center gap-2.5 rounded-[6px] border-[0.5px] border-hairline-strong px-3 py-2 text-[12.5px] text-ink transition-colors hover:bg-fill">
-            <input v-model="attrChoice" type="radio" value="unknown" style="accent-color: var(--nt-accent)" />
-            {{ t("cli.attrUnknown") }}
-            <span class="ml-auto text-[11px] text-ink-muted">{{ t("cli.attrUnknownDesc") }}</span>
-          </label>
           <div class="mt-4 flex justify-end gap-2">
             <button type="button" class="btn-secondary h-8" @click="attrFixOpen = false">{{ t("common.cancel") }}</button>
             <button type="button" class="btn-primary h-8 px-4" @click="saveAttrFix">{{ t("cli.save") }}</button>

@@ -78,13 +78,15 @@ export const useCliToolsStore = defineStore("clitools", () => {
     }
   }
 
-  /** 查询全部工具最新版本（网络动作显式触发；结果经 cli-event 回流清 checking） */
-  async function checkUpdates() {
-    checking.value = true
+  /** 查询最新版本（网络动作显式触发；结果经 cli-event 回流清 checking）。
+   *  传 key 只查该工具（卡片/详情的局部 spinner 由调用方自管，不动全局）；
+   *  缺省查全部（TitleBar ⟳ 走全局 checking） */
+  async function checkUpdates(key?: string) {
+    if (!key) checking.value = true
     try {
-      await api.cliCheckUpdates()
+      await api.cliCheckUpdates(key)
     } catch (e) {
-      checking.value = false
+      if (!key) checking.value = false
       throw e
     }
     // 兜底：网络慢于 20s 时别让按钮永远转下去
