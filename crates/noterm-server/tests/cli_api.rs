@@ -123,8 +123,8 @@ async fn install_report_creates_agent_attribution() {
     assert_eq!(tools[0]["tool"]["name"], json!("newcli"));
     assert_eq!(tools[0]["tool"]["version"], json!("0.1.0"));
     assert_eq!(tools[0]["tool"]["attribution"]["kind"], json!("agent"));
-    // 刚上报（installed_at = now）→ 刚装好
-    assert_eq!(tools[0]["status"], json!("recently_installed"));
+    // 刚上报（installed_at = now）→ 未检查（状态只回答版本问题）
+    assert_eq!(tools[0]["status"], json!("not_checked"));
 }
 
 #[tokio::test]
@@ -168,6 +168,25 @@ async fn registry_adapters_query_stub() {
 }
 
 #[tokio::test]
+async fn check_updates_accepts_optional_keys_body() {
+    // 无 body（旧调用方/MCP）与带 keys（单工具检查）都接受；
+    // 实际网络查询是 spawn 的后台任务，不阻塞响应
+    let (status, body) = call("POST", "/api/cli/check-updates", Some(TOKEN), None).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(body["data"]["started"], json!(true));
+
+    let (status, body) = call(
+        "POST",
+        "/api/cli/check-updates",
+        Some(TOKEN),
+        Some(json!({ "keys": ["npm:demo:demo"] })),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(body["data"]["started"], json!(true));
+}
+
+#[tokio::test]
 async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     // 上报存根来源未知 → check_latest_once 不猜源，latest 保持未检查
     let engine = Arc::new(Engine::new(None));
@@ -178,13 +197,10 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
         format!("{base}/brew"),
     ));
     engine.report_cli_install("x", Some("x"), Some("1.0.0"), "T");
-    check_latest_once(&engine, &registry).await;
+    check_latest_once(&engine, &registry, None).await;
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.latest, None);
-    assert_eq!(
-        snap.tools[0].status,
-        noterm_engine::CliStatus::RecentlyInstalled
-    );
+    assert_eq!(snap.tools[0].status, noterm_engine::CliStatus::NotChecked);
 
     // server 查回后的"告知"入口：写 latest → 状态翻为有新版本（引擎单点判定）
     let key = snap.tools[0].tool.key.clone();

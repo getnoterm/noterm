@@ -1,7 +1,11 @@
-//! 工具状态机：六态人话状态、版本比较与清单排序。
+//! 工具状态机：版本人话状态、版本比较与清单排序。
 //!
 //! 状态判定是引擎单点（GUI/HTTP/MCP 三路消费同一结果，不出现第二份实现）。
-//! 优先级（高 → 低）：已忽略 > 有新版本 > 刚装好 > 很少使用 > 已是最新 > 未检查。
+//! 优先级（高 → 低）：已忽略 > 有新版本 > 已是最新 > 未检查。
+//!
+//! 「刚装好/很少使用」两类时间态已于 2026-09-21 移除：时间态与版本态混在
+//! 一起互相干扰，且时间依据（Spotlight 最近使用）在多数机器探测不出来、
+//! 装不出准确状态——清单只回答版本问题。
 
 use std::cmp::Ordering;
 
@@ -9,17 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{CliTool, CliUserEntry};
 
-/// 距安装时间多少天内算「刚装好」
-pub const RECENTLY_INSTALLED_MS: u64 = 7 * 24 * 3600 * 1000;
-/// 最近使用超过多少天算「很少使用」（有 last_used 才判，无则不猜）
-pub const RARELY_USED_MS: u64 = 30 * 24 * 3600 * 1000;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliStatus {
     UpdateAvailable,
-    RecentlyInstalled,
-    RarelyUsed,
     UpToDate,
     NotChecked,
     Ignored,
@@ -30,17 +27,15 @@ impl CliStatus {
     pub fn rank(self) -> u8 {
         match self {
             Self::UpdateAvailable => 1,
-            Self::RecentlyInstalled => 2,
-            Self::RarelyUsed => 3,
-            Self::UpToDate => 4,
-            Self::NotChecked => 5,
+            Self::UpToDate => 2,
+            Self::NotChecked => 3,
             Self::Ignored => 9,
         }
     }
 }
 
 /// 合并人工层后的状态判定。ignored 人工标记压过一切（跳过检查与建议）。
-pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>, now_ms: u64) -> CliStatus {
+pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>, _now_ms: u64) -> CliStatus {
     if user.is_some_and(|u| u.ignored) {
         return CliStatus::Ignored;
     }
@@ -48,16 +43,6 @@ pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>, now_ms: u64) -> CliS
         && compare_version(v, l) == Ordering::Less
     {
         return CliStatus::UpdateAvailable;
-    }
-    if let Some(installed) = tool.installed_at_ms
-        && now_ms.saturating_sub(installed) <= RECENTLY_INSTALLED_MS
-    {
-        return CliStatus::RecentlyInstalled;
-    }
-    if let Some(used) = tool.last_used_at_ms
-        && now_ms.saturating_sub(used) >= RARELY_USED_MS
-    {
-        return CliStatus::RarelyUsed;
     }
     if tool.latest.is_some() {
         CliStatus::UpToDate
@@ -130,18 +115,18 @@ fn leading_number(s: &str) -> Option<u64> {
     }
 }
 
-/// 快照排序：置顶 > 状态优先级 > 最近使用倒序（未知沉底）> 名称字典序
+/// 快照排序：置顶 > 状态优先级 > 新装在前（安装时间倒序）> 名称字典序
 pub fn sort_entries(entries: &mut [super::CliEntry]) {
     entries.sort_by(|a, b| {
         let ap = b.pinned.cmp(&a.pinned);
         let sp = a.status.rank().cmp(&b.status.rank());
-        let up = b
+        let ip = b
             .tool
-            .last_used_at_ms
+            .installed_at_ms
             .unwrap_or(0)
-            .cmp(&a.tool.last_used_at_ms.unwrap_or(0));
+            .cmp(&a.tool.installed_at_ms.unwrap_or(0));
         ap.then(sp)
-            .then(up)
+            .then(ip)
             .then_with(|| a.tool.name.cmp(&b.tool.name))
     });
 }
@@ -158,10 +143,10 @@ mod tests {
             path: "/bin/a".into(),
             source: CliSource::Npm,
             package: Some("a".into()),
+            bins: None,
             version: Some("1.0.0".into()),
             latest: Some("1.0.0".into()),
             installed_at_ms: Some(now - 90 * 24 * 3600 * 1000),
-            last_used_at_ms: Some(now - 60_000),
             attribution: Attribution::unknown(),
         }
     }
@@ -182,35 +167,24 @@ mod tests {
     }
 
     #[test]
-    fn status_priority() {
+    fn status_is_version_only() {
         let now: u64 = 10_000_000_000_000;
         let t = tool(now);
-        // 已查且一致 → 已是最新
+        // 已查且一致 → 已是最新（与安装时间无关）
         assert_eq!(compute(&t, None, now), CliStatus::UpToDate);
         // 未查 → 未检查
         let mut t2 = tool(now);
         t2.latest = None;
         assert_eq!(compute(&t2, None, now), CliStatus::NotChecked);
-        // 本地落后 → 有新版本（压过刚装好/很少使用）
+        // 本地落后 → 有新版本
         let mut t3 = tool(now);
         t3.latest = Some("2.0.0".into());
-        t3.installed_at_ms = Some(now - 1000);
-        t3.last_used_at_ms = Some(now - 40 * 24 * 3600 * 1000);
         assert_eq!(compute(&t3, None, now), CliStatus::UpdateAvailable);
-        // 刚装好（7 天内）压过很少使用
+        // 刚安装也只按版本说事（时间态已移除）
         let mut t4 = tool(now);
-        t4.installed_at_ms = Some(now - 3 * 24 * 3600 * 1000);
-        t4.last_used_at_ms = Some(now - 40 * 24 * 3600 * 1000);
-        assert_eq!(compute(&t4, None, now), CliStatus::RecentlyInstalled);
-        // 30 天未用 → 很少使用
-        let mut t5 = tool(now);
-        t5.installed_at_ms = Some(now - 90 * 24 * 3600 * 1000);
-        t5.last_used_at_ms = Some(now - 31 * 24 * 3600 * 1000);
-        assert_eq!(compute(&t5, None, now), CliStatus::RarelyUsed);
-        // 无 last_used 不猜
-        let mut t6 = t5.clone();
-        t6.last_used_at_ms = None;
-        assert_eq!(compute(&t6, None, now), CliStatus::UpToDate);
+        t4.latest = None;
+        t4.installed_at_ms = Some(now - 1000);
+        assert_eq!(compute(&t4, None, now), CliStatus::NotChecked);
         // 忽略压过一切（即便有新版本）
         let user = CliUserEntry {
             ignored: true,
@@ -220,19 +194,19 @@ mod tests {
     }
 
     #[test]
-    fn sort_pinned_then_status_then_recency() {
+    fn sort_pinned_then_status_then_install_recency() {
         use crate::cli::CliEntry;
-        let mk = |name: &str, pinned: bool, status: CliStatus, used: Option<u64>| CliEntry {
+        let mk = |name: &str, pinned: bool, status: CliStatus, installed: Option<u64>| CliEntry {
             tool: CliTool {
                 key: format!("k{name}"),
                 name: name.into(),
                 path: String::new(),
                 source: CliSource::Npm,
                 package: None,
+                bins: None,
                 version: None,
                 latest: None,
-                installed_at_ms: None,
-                last_used_at_ms: used,
+                installed_at_ms: installed,
                 attribution: Attribution::unknown(),
             },
             status,
@@ -240,13 +214,13 @@ mod tests {
             pinned,
         };
         let mut v = vec![
-            mk("z-old", false, CliStatus::RarelyUsed, Some(100)),
+            mk("old", false, CliStatus::NotChecked, Some(100)),
             mk("upd", false, CliStatus::UpdateAvailable, Some(50)),
             mk("pin-me", true, CliStatus::UpToDate, None),
-            mk("a-old", false, CliStatus::RarelyUsed, Some(900)),
+            mk("new", false, CliStatus::NotChecked, Some(900)),
         ];
         sort_entries(&mut v);
         let names: Vec<&str> = v.iter().map(|e| e.tool.name.as_str()).collect();
-        assert_eq!(names, vec!["pin-me", "upd", "a-old", "z-old"]);
+        assert_eq!(names, vec!["pin-me", "upd", "new", "old"]);
     }
 }

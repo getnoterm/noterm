@@ -1,7 +1,16 @@
-//! CLI 清单扫描：PATH 发现、来源归因、版本补齐、时间戳与取证证据接线。
+//! CLI 清单扫描：PATH 发现、来源归因、版本补齐、安装时间与取证证据接线。
+//!（最近使用时间已移除——Spotlight 探测在多数机器拿不到数据，不足以支撑展示）
 //!
-//! 扫描范围只覆盖"用户工具目录"（brew/npm/cargo/pipx/go/自定义 bin），
-//! 系统目录（/usr/bin、/bin 等）几百个系统二进制是噪音，排除。
+//! 清单的价值在「用户主动装了什么」，不是机器上全部可执行文件的倒出——
+//! 降噪三层（2026-09-21 用户反馈"几百个包换谁谁懵逼"后确立）：
+//! 1. 系统目录（/usr/bin、/bin 等）与运行时/SDK 目录（SDKMAN、rustup、
+//!    pyenv、flutter、Android SDK…）不扫——后者是语言运行时的组成部分，
+//!    一个 SDK 目录就带几百个二进制；
+//! 2. Homebrew 只收 `installed_on_request` 的公式（读 INSTALL_RECEIPT.json，
+//!    零子进程）——被依赖带进来的公式不进清单，brew 依赖树是噪音大头；
+//! 3. npm/cargo 的全局 bin 与运行时自带二进制同目录：npm 只收全局清单
+//!    命中的 bin（node/npm/corepack 及其借名 shim 滤掉），cargo 只收
+//!    `cargo install --list` 命中的（rustup shim 滤掉）。
 //!
 //! 版本只从包管理器元数据（零子进程）获取。**刻意不做 `--version` 子进程
 //! 探测**——2026-09-22 真实事故：对陌生二进制跑 `--version` 会误伤 GUI
@@ -23,10 +32,11 @@ pub struct RawTool {
     pub path: String,
     pub source: CliSource,
     pub package: Option<String>,
+    /// 同包其余命令名（聚合时填充；主命令是 name，不在此列）
+    pub bins: Option<Vec<String>>,
     pub version: Option<String>,
     /// birthtime（epoch ms）
     pub installed_at_ms: Option<u64>,
-    pub last_used_at_ms: Option<u64>,
     /// 取证归因（None = 无证据）
     pub attribution: Option<Attribution>,
 }
@@ -40,6 +50,42 @@ const SYSTEM_DIR_PREFIXES: &[&str] = &[
     "/System",
     "/Library/Apple",
 ];
+
+/// 运行时/SDK 目录特征：这些目录里的二进制是语言运行时、版本管理器或
+/// 开发 SDK 的组成部分（SDKMAN 的 java 工具族、rustup 工具链、flutter
+/// 自带工具……一个目录就是上百个），不是用户主动安装的独立工具，整目录
+/// 不收。npm 全局 bin 与 cargo bin 豁免——它们与运行时自带二进制同目录，
+/// 由 discover 按包管理器元数据逐文件过滤。`.nvm` 也不在此列：nvm 的
+/// node bin 目录就是 npm 全局 bin，走同样的元数据过滤。
+const RUNTIME_DIR_PATTERNS: &[&str] = &[
+    "/.sdkman/",
+    "/.rustup/",
+    "/.pyenv/",
+    "/.rbenv/",
+    "/.rvm/",
+    "/.jenv/",
+    "/.gvm/",
+    "/.volta/",
+    "/.nodenv/",
+    "/.asdf/",
+    "/.ghcup/",
+    "/.opam/",
+    "/flutter/bin",
+    "/platform-tools",
+    "/Android/sdk",
+    "/android-sdk",
+    "/Library/Developer/",
+    "/Library/Java/",
+    "/Applications/",
+];
+
+/// 目录是否落在运行时/SDK 特征里（目录级豁免 npm/cargo 全局 bin）
+fn is_runtime_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path) -> bool {
+    if npm_bin_dir.is_some_and(|p| p == Path::new(dir)) || Path::new(dir) == cargo_bin {
+        return false;
+    }
+    RUNTIME_DIR_PATTERNS.iter().any(|p| dir.contains(p))
+}
 
 /// 身份键：`{来源}:{包名或规范名}:{bin 名}`。独立二进制无包名时用所在目录
 /// 防同名撞车。不用绝对路径——nvm 切 Node 大版本后 bin 路径整体迁移，
@@ -74,7 +120,14 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     let (npm_bin_dir, npm_map) = npm_global_map(shell_path).await;
     let cargo_map = cargo_installed_map(shell_path).await;
 
-    let mut raw = discover(shell_path, npm_bin_dir.as_deref(), &cargo_bin, &home);
+    let mut raw = discover(
+        shell_path,
+        npm_bin_dir.as_deref(),
+        &npm_map,
+        &cargo_bin,
+        &cargo_map,
+        &home,
+    );
     // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
     for t in &mut raw {
         match t.source {
@@ -98,20 +151,19 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
         }
     }
 
-    // Spotlight 最近使用时间（一次子进程批量拿，分块防 ARG_MAX）
-    let paths: Vec<String> = raw.iter().map(|t| t.path.clone()).collect();
-    let last_used = mdls_last_used(&paths).await;
-
-    // 版本不再做 --version 子进程探测（见模块头注释的事故记录）；
+    // 版本不做 --version 子进程探测（见模块头注释的事故记录）；
     // 元数据缺位的工具保持 version = None → UI 显示「版本未知」
 
     // 取证归因
     let history = history_hits(&home);
     let npm_logs = npm_log_hits(&home);
     for t in &mut raw {
-        t.last_used_at_ms = last_used.get(&t.path).copied();
         t.attribution = forensics(t, &history, &npm_logs);
     }
+
+    // 按包聚合：多 bin 的 formula/包（ffmpeg → ffmpeg/ffprobe/…）合并为一条，
+    // 其余命令名挂 bins——逐 bin 枚举会把清单撑爆（真机 136 条的根因之一）
+    let raw = aggregate_packages(raw);
 
     raw.into_iter()
         .map(|t| {
@@ -125,10 +177,10 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     path: t.path,
                     source: t.source,
                     package: t.package,
+                    bins: t.bins,
                     version: t.version,
                     latest: None,
                     installed_at_ms: t.installed_at_ms,
-                    last_used_at_ms: t.last_used_at_ms,
                     attribution,
                 },
             )
@@ -137,10 +189,14 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
 }
 
 /// PATH 目录扫描（同步、纯 fs）。同一名字多处出现时 PATH 顺序靠前者胜出。
+/// npm_map/cargo_map 用于同目录的运行时自带二进制过滤（见模块头注释）；
+/// map 拿不到（对应工具链不在/失败）时不按目录过滤，退回全收。
 fn discover(
     path_env: &str,
     npm_bin_dir: Option<&Path>,
+    npm_map: &HashMap<String, (String, String)>,
     cargo_bin: &Path,
+    cargo_map: &HashMap<String, (String, String)>,
     home: &str,
 ) -> Vec<RawTool> {
     let mut seen = std::collections::HashSet::new();
@@ -151,6 +207,14 @@ fn discover(
         if SYSTEM_DIR_PREFIXES.iter().any(|p| dir_str.starts_with(p)) {
             continue;
         }
+        if is_runtime_dir(dir_str, npm_bin_dir, cargo_bin) {
+            continue;
+        }
+        // npm 全局 bin：与 node 自带二进制（node/npm/npx）同目录，
+        // 按全局清单过滤——清单命中的才是 `npm i -g` 装的
+        let is_npm_bin = npm_bin_dir.is_some_and(|p| p == Path::new(dir_str))
+            || dir_str.contains("/.nvm/versions/node/");
+        let is_cargo_bin = Path::new(dir_str) == cargo_bin;
         let Ok(entries) = std::fs::read_dir(&dir_path) else {
             continue;
         };
@@ -173,7 +237,8 @@ fn discover(
                 .map(|d| d.as_millis() as u64);
             let path_str = full.to_string_lossy().to_string();
 
-            // brew：符号链接指向 Cellar，链接目标自带 formula 与版本
+            // brew：符号链接指向 Cellar，链接目标自带 formula 与版本；
+            // 依赖带进来的公式（installed_on_request=false）不进清单
             let brew_meta = std::fs::read_link(&full).ok().map(|link| {
                 let resolved = if link.is_absolute() {
                     link
@@ -185,16 +250,53 @@ fn discover(
             if let Some(resolved) = &brew_meta
                 && let Some((formula, version)) = parse_cellar_path(resolved)
             {
-                out.push(RawTool {
-                    name: name.clone(),
-                    path: path_str,
-                    source: CliSource::Homebrew,
-                    package: Some(formula),
-                    version: Some(version),
-                    installed_at_ms,
-                    last_used_at_ms: None,
-                    attribution: None,
-                });
+                if brew_explicitly_installed(resolved) {
+                    out.push(RawTool {
+                        name: name.clone(),
+                        path: path_str,
+                        source: CliSource::Homebrew,
+                        package: Some(formula),
+                        bins: None,
+                        version: Some(version),
+                        installed_at_ms,
+                        attribution: None,
+                    });
+                }
+                continue;
+            }
+
+            // cargo bin 里的 rustup shim（rustc/rustup/cargo 等工具链本体）
+            // 不是用户 `cargo install` 装的：只收 install 清单命中的
+            if is_cargo_bin && !cargo_map.is_empty() {
+                if let Some((pkg, ver)) = cargo_map.get(&name) {
+                    out.push(RawTool {
+                        name: name.clone(),
+                        path: path_str,
+                        source: CliSource::Cargo,
+                        package: Some(pkg.clone()),
+                        bins: None,
+                        version: Some(ver.clone()),
+                        installed_at_ms,
+                        attribution: None,
+                    });
+                }
+                continue;
+            }
+
+            // npm 全局 bin：清单命中才收（node/npm/npx/corepack 不在清单里）
+            if is_npm_bin && !npm_map.is_empty() {
+                if let Some((pkg, ver)) = npm_map.get(&name) {
+                    out.push(RawTool {
+                        name: name.clone(),
+                        path: path_str,
+                        source: CliSource::Npm,
+                        package: Some(pkg.clone()),
+                        bins: None,
+                        version: Some(ver.clone()),
+                        installed_at_ms,
+                        attribution: None,
+                    });
+                }
                 continue;
             }
 
@@ -204,14 +306,35 @@ fn discover(
                 path: path_str,
                 source,
                 package: None,
+                bins: None,
                 version: None,
                 installed_at_ms,
-                last_used_at_ms: None,
                 attribution: None,
             });
         }
     }
     out
+}
+
+/// Homebrew 安装回执判定：`installed_on_request=false` 是被其它公式依赖
+/// 带进来的（brew 依赖树常上百个公式），不是用户敲 install 装的。
+/// 回执缺失/字段缺失时保守收录——宁可多显不误删用户工具。
+fn brew_explicitly_installed(resolved: &str) -> bool {
+    let parts: Vec<&str> = resolved.split('/').collect();
+    let Some(i) = parts.iter().position(|p| *p == "Cellar") else {
+        return true;
+    };
+    if parts.len() < i + 3 {
+        return true;
+    }
+    let receipt = format!("{}/INSTALL_RECEIPT.json", parts[..i + 3].join("/"));
+    match std::fs::read_to_string(&receipt) {
+        Ok(json) => serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .and_then(|v| v["installed_on_request"].as_bool())
+            .unwrap_or(true),
+        Err(_) => true,
+    }
 }
 
 /// `/opt/homebrew/Cellar/gh/2.97.0/bin/gh` → ("gh", "2.97.0")
@@ -305,6 +428,12 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, (String, String)>) 
     let (Some(name), Some(version)) = (name, version) else {
         return;
     };
+    // Node 发行版自带 npm/corepack（corepack 还借名提供 yarn/pnpm shim）：
+    // 环境组成部分不是用户装的，不进清单。用户 `npm i -g yarn` 装的
+    // name 是 "yarn"，不受影响。
+    if name == "npm" || name == "corepack" {
+        return;
+    }
     let mut push_bin = |bin: &str| {
         let bin = bin.trim();
         if !bin.is_empty() {
@@ -358,74 +487,6 @@ fn parse_cargo_install(text: &str) -> HashMap<String, (String, String)> {
         }
     }
     map
-}
-
-/// Spotlight 最近使用时间：`mdls -name kMDItemLastUsedDate <paths…>`，
-/// 分块防 ARG_MAX；索引关闭/属性缺失返回缺席（UI 显示"使用时间未知"，不猜）。
-async fn mdls_last_used(paths: &[String]) -> HashMap<String, u64> {
-    let mut map = HashMap::new();
-    for chunk in paths.chunks(50) {
-        if chunk.is_empty() {
-            continue;
-        }
-        let mut cmd = tokio::process::Command::new("mdls");
-        cmd.arg("-name").arg("kMDItemLastUsedDate").args(chunk);
-        let Ok(out) = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            cmd.stdin(std::process::Stdio::null()).output(),
-        )
-        .await
-        else {
-            continue;
-        };
-        let Ok(out) = out else { continue };
-        let text = String::from_utf8_lossy(&out.stdout);
-        map.extend(parse_mdls_output(&text));
-    }
-    map
-}
-
-/// mdls 输出解析：每个文件一块 `<path>\nkMDItemLastUsedDate = <value>\n\n`
-fn parse_mdls_output(text: &str) -> HashMap<String, u64> {
-    let mut map = HashMap::new();
-    let mut current_path: Option<String> = None;
-    for line in text.lines() {
-        let line = line.trim_end();
-        if let Some(value) = line.strip_prefix("kMDItemLastUsedDate = ") {
-            if let (Some(path), Some(ms)) = (&current_path, parse_mdls_date(value)) {
-                map.insert(path.clone(), ms);
-            }
-        } else if !line.is_empty() {
-            current_path = Some(line.to_string());
-        }
-    }
-    map
-}
-
-/// `2026-07-31 01:38:16 +0000` → epoch ms（jiff 吃 RFC3339，先规范化）
-fn parse_mdls_date(value: &str) -> Option<u64> {
-    use std::str::FromStr as _;
-    let value = value.trim();
-    if value == "(null)" || value.is_empty() {
-        return None;
-    }
-    let mut parts = value.split_whitespace();
-    let date = parts.next()?;
-    let time = parts.next()?;
-    let tz = parts.next().unwrap_or("+0000");
-    let tz_norm = if tz.starts_with('+') || tz.starts_with('-') {
-        if tz.len() == 5 && !tz.contains(':') {
-            format!("{}:{}", &tz[..3], &tz[3..])
-        } else {
-            tz.to_string()
-        }
-    } else {
-        "+00:00".to_string()
-    };
-    let iso = format!("{date}T{time}{tz_norm}");
-    jiff::Timestamp::from_str(&iso)
-        .ok()
-        .map(|t| t.as_millisecond() as u64)
 }
 
 /// 交互历史里的安装命令（zsh 优先，bash 兜底；纯本地解析）
@@ -518,6 +579,143 @@ fn forensics(
     None
 }
 
+/// 按包聚合：同 (source, package) 的多 bin 合并为一条（ffmpeg/ffprobe/… → 一张卡）。
+/// 主命令选取：与包名同名者优先（ffmpeg 包 → ffmpeg），否则 PATH 顺序首个
+/// （ripgrep 包 → rg）；身份键基于主命令，与聚合前该 bin 自己的键一致，
+/// 已有人工标注不失联。事实合并：安装时间取最早（首次落盘）、最近使用取
+/// 最新（包的任何命令被用都算在用）、归因取首个有证据者。单 bin 与无包名
+/// （独立二进制）原样通过。
+fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut groups: HashMap<(CliSource, String), Vec<usize>> = HashMap::new();
+    for (i, t) in raw.iter().enumerate() {
+        if let Some(pkg) = &t.package {
+            groups.entry((t.source, pkg.clone())).or_default().push(i);
+        }
+    }
+
+    struct Merge {
+        bins: Vec<String>,
+        installed_at_ms: Option<u64>,
+        attribution: Option<Attribution>,
+    }
+    let mut merges: HashMap<usize, Merge> = HashMap::new();
+    let mut absorbed: HashSet<usize> = HashSet::new();
+    for members in groups.values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let pkg = raw[members[0]].package.clone().unwrap_or_default();
+        let base = pkg.rsplit('/').next().unwrap_or(&pkg);
+        let lead = *members
+            .iter()
+            .find(|&&j| raw[j].name == base)
+            .unwrap_or(&members[0]);
+        let mut m = Merge {
+            bins: Vec::new(),
+            installed_at_ms: None,
+            attribution: None,
+        };
+        for &j in members {
+            if j == lead {
+                continue;
+            }
+            absorbed.insert(j);
+            m.bins.push(raw[j].name.clone());
+            m.installed_at_ms = min_opt(m.installed_at_ms, raw[j].installed_at_ms);
+            if m.attribution.is_none() {
+                m.attribution = raw[j].attribution.clone();
+            }
+        }
+        merges.insert(lead, m);
+    }
+
+    let mut out = Vec::with_capacity(raw.len() - absorbed.len());
+    for (i, mut t) in raw.into_iter().enumerate() {
+        if absorbed.contains(&i) {
+            continue;
+        }
+        if let Some(mut m) = merges.remove(&i) {
+            m.bins.sort();
+            t.installed_at_ms = min_opt(t.installed_at_ms, m.installed_at_ms);
+            if t.attribution.is_none() {
+                t.attribution = m.attribution;
+            }
+            t.bins = Some(m.bins);
+        }
+        out.push(t);
+    }
+    out
+}
+
+fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    }
+}
+
+/// 按包聚合：多 bin 合并为一条、主命令选包名同名者、事实按最早/最新合并
+#[test]
+fn aggregate_packages_merges_multibin() {
+    let bin = |name: &str, installed: Option<u64>| RawTool {
+        name: name.into(),
+        path: format!("/opt/homebrew/bin/{name}"),
+        source: CliSource::Homebrew,
+        package: Some("ffmpeg".into()),
+        bins: None,
+        version: Some("8.1.1".into()),
+        installed_at_ms: installed,
+        attribution: None,
+    };
+    // PATH 顺序：ffprobe 先出现，但主命令应是同名包名的 ffmpeg
+    let raw = vec![
+        bin("ffprobe", Some(5_000)),
+        bin("ffmpeg", Some(9_000)),
+        bin("ffplay", Some(5_000)),
+    ];
+    let mut out = aggregate_packages(raw);
+    assert_eq!(out.len(), 1, "三条 bin 聚合为一条");
+    let t = out.first_mut().unwrap();
+    assert_eq!(t.name, "ffmpeg", "与包名同名的 bin 当主命令");
+    assert_eq!(
+        t.bins.as_deref(),
+        Some(&["ffplay".to_string(), "ffprobe".to_string()][..]),
+        "其余命令入 bins（字母序），不含主命令"
+    );
+    assert_eq!(t.installed_at_ms, Some(5_000), "安装时间取最早");
+}
+
+#[test]
+fn aggregate_packages_keeps_single_and_unpackaged() {
+    let mk = |name: &str, pkg: Option<&str>| RawTool {
+        name: name.into(),
+        path: format!("/bin/{name}"),
+        source: CliSource::Standalone,
+        package: pkg.map(str::to_string),
+        bins: None,
+        version: None,
+        installed_at_ms: None,
+        attribution: None,
+    };
+    // 包名与 bin 名不同（ripgrep→rg）：无同名 bin，PATH 首个当主命令
+    let rg = mk("rg", Some("ripgrep"));
+    let raw = vec![rg, mk("ripgrep-all", Some("ripgrep")), mk("dws", None)];
+    let out = aggregate_packages(raw);
+    assert_eq!(out.len(), 2);
+    let pkg = out
+        .iter()
+        .find(|t| t.package.as_deref() == Some("ripgrep"))
+        .unwrap();
+    assert_eq!(pkg.name, "rg", "无同名 bin 时 PATH 首个当主命令");
+    assert_eq!(pkg.bins.as_deref(), Some(&["ripgrep-all".to_string()][..]));
+    let dws = out.iter().find(|t| t.package.is_none()).unwrap();
+    assert_eq!(dws.name, "dws");
+    assert_eq!(dws.bins, None, "独立二进制不聚合");
+}
+
 /// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不报错打断扫描）
 async fn run_capture(
     program: &str,
@@ -568,6 +766,12 @@ mod tests {
         for d in [&cellar, &bin, &cargo, &custom] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // 显式安装回执：discover 只认 installed_on_request=true（或缺失）
+        std::fs::write(
+            brew.join("Cellar/gh/2.97.0/INSTALL_RECEIPT.json"),
+            r#"{"installed_on_request":true,"installed_as_dependency":false}"#,
+        )
+        .unwrap();
         write_exec(&cellar, "gh");
         #[cfg(unix)]
         std::os::unix::fs::symlink("../Cellar/gh/2.97.0/bin/gh", bin.join("gh")).unwrap();
@@ -580,7 +784,8 @@ mod tests {
             cargo.display(),
             custom.display()
         );
-        let raw = discover(&path_env, None, &cargo, "/nonexistent-home");
+        let empty = HashMap::new();
+        let raw = discover(&path_env, None, &empty, &cargo, &empty, "/nonexistent-home");
         // /usr/bin 被排除（系统目录）；其余三个都在
         assert_eq!(raw.len(), 3);
         let gh = raw.iter().find(|t| t.name == "gh").unwrap();
@@ -592,7 +797,143 @@ mod tests {
         assert_eq!(ct.source, CliSource::Cargo);
         let mt = raw.iter().find(|t| t.name == "mytool").unwrap();
         assert_eq!(mt.source, CliSource::Standalone);
-        assert_eq!(mt.version, None, "独立二进制无元数据 → 版本未知（不做子进程探测）");
+        assert_eq!(
+            mt.version, None,
+            "独立二进制无元数据 → 版本未知（不做子进程探测）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// brew 依赖树是清单噪音大头：依赖公式（installed_on_request=false）
+    /// 必须滤掉；回执缺失时保守收录
+    #[test]
+    fn brew_dependency_formulae_filtered() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-brewdep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let brew = dir.join("brew");
+        let cellar = brew.join("Cellar");
+        let bin = brew.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (formula, on_request) in [("gh", "true"), ("pcre2", "false")] {
+            let fdir = cellar.join(formula).join("1.0.0/bin");
+            std::fs::create_dir_all(&fdir).unwrap();
+            std::fs::write(
+                cellar.join(formula).join("1.0.0/INSTALL_RECEIPT.json"),
+                format!(r#"{{"installed_on_request":{on_request}}}"#),
+            )
+            .unwrap();
+            write_exec(&fdir, formula);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(
+                format!("../Cellar/{formula}/1.0.0/bin/{formula}"),
+                bin.join(formula),
+            )
+            .unwrap();
+        }
+        // 无回执的公式（异常形状）→ 保守收录
+        let legacy = cellar.join("old-tool/0.9.0/bin");
+        std::fs::create_dir_all(&legacy).unwrap();
+        write_exec(&legacy, "old-tool");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "../Cellar/old-tool/0.9.0/bin/old-tool",
+            bin.join("old-tool"),
+        )
+        .unwrap();
+
+        let path_env = format!("{}", bin.display());
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        let names: Vec<&str> = raw.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["gh", "old-tool"],
+            "依赖公式被滤，显式/无回执的保留"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SDK/运行时目录整目录不收（SDKMAN 一个 java 目录就是上百个二进制）
+    #[test]
+    fn runtime_dirs_skipped() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sdkman = dir.join(".sdkman/candidates/java/current/bin");
+        let rustup = dir.join(".rustup/toolchains/stable/bin");
+        let flutter = dir.join("flutter/bin");
+        let mine = dir.join("mybin");
+        for d in [&sdkman, &rustup, &flutter, &mine] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        write_exec(&sdkman, "jconsole");
+        write_exec(&rustup, "rustc");
+        write_exec(&flutter, "dart");
+        write_exec(&mine, "mytool");
+
+        let path_env = format!(
+            "{}:{}:{}:{}",
+            sdkman.display(),
+            rustup.display(),
+            flutter.display(),
+            mine.display()
+        );
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        assert_eq!(raw.len(), 1, "只有用户自建目录的工具被收录");
+        assert_eq!(raw[0].name, "mytool");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cargo bin 只收 `cargo install --list` 命中（rustup shim 滤掉）；
+    /// npm 全局 bin 只收清单命中（node 自带滤掉）
+    #[test]
+    fn cargo_and_npm_bins_filtered_by_manifest() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cargo = dir.join("cargo-bin");
+        let npm = dir.join("npm-bin");
+        for d in [&cargo, &npm] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // rustup shim（不在 install 清单）与用户 cargo install 的工具同目录
+        write_exec(&cargo, "rustc");
+        write_exec(&cargo, "cargo-tauri");
+        // node 自带（不在 npm 清单）与用户 npm -g 装的同目录
+        write_exec(&npm, "node");
+        write_exec(&npm, "claude");
+
+        let cargo_map = HashMap::from([(
+            "cargo-tauri".to_string(),
+            ("tauri-cli".to_string(), "2.11.0".to_string()),
+        )]);
+        let npm_map = HashMap::from([(
+            "claude".to_string(),
+            ("@scope/claude-code".to_string(), "2.1.0".to_string()),
+        )]);
+        let path_env = format!("{}:{}", cargo.display(), npm.display());
+        let raw = discover(&path_env, Some(&npm), &npm_map, &cargo, &cargo_map, "/h");
+        assert_eq!(raw.len(), 2, "shim 与 node 自带被滤，清单命中的保留");
+        let ct = raw.iter().find(|t| t.name == "cargo-tauri").unwrap();
+        assert_eq!(ct.source, CliSource::Cargo);
+        assert_eq!(ct.package.as_deref(), Some("tauri-cli"));
+        assert_eq!(ct.version.as_deref(), Some("2.11.0"));
+        let cl = raw.iter().find(|t| t.name == "claude").unwrap();
+        assert_eq!(cl.source, CliSource::Npm);
+        assert_eq!(cl.package.as_deref(), Some("@scope/claude-code"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -633,6 +974,21 @@ mod tests {
             &("@scope/claude-code".to_string(), "2.1.263".to_string())
         );
         assert!(map.contains_key("claude-alt"));
+        // Node 发行版自带（npm/corepack 及其借名 bin）不进清单
+        for builtin in ["npm", "corepack"] {
+            let d = dir.join(builtin);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("package.json"),
+                format!(
+                    r#"{{"name":"{builtin}","version":"10.0.0","bin":{{"{builtin}":"x.js"}}}}"#
+                ),
+            )
+            .unwrap();
+            collect_npm_package(&d, &mut map);
+        }
+        assert!(!map.contains_key("npm"));
+        assert!(!map.contains_key("corepack"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -651,24 +1007,15 @@ mod tests {
     }
 
     #[test]
-    fn mdls_output_parses() {
-        let text = "/opt/homebrew/bin/gh\nkMDItemLastUsedDate = 2026-07-31 01:38:16 +0000\n\n/opt/homebrew/bin/aws\nkMDItemLastUsedDate = (null)\n\n";
-        let map = parse_mdls_output(text);
-        assert_eq!(map.len(), 1);
-        let ms = map["/opt/homebrew/bin/gh"];
-        assert!(ms > 1_750_000_000_000 && ms < 1_800_000_000_000);
-    }
-
-    #[test]
     fn forensics_prefers_history_and_falls_back_to_npm_log() {
         let mut tool = RawTool {
             name: "agentsmesh".into(),
             path: "/bin/agentsmesh".into(),
             source: CliSource::Npm,
             package: Some("agentsmesh".into()),
+            bins: None,
             version: None,
             installed_at_ms: None,
-            last_used_at_ms: None,
             attribution: None,
         };
         let history = vec![HistoryHit {

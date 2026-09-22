@@ -331,23 +331,43 @@ async fn cli_scan(State(state): State<ApiState>) -> Response {
     ok(json!({ "started": true }))
 }
 
-/// 查询全部工具的最新版本（注册表 → 引擎 set_latest → cli-event 广播）。
+#[derive(Default, Deserialize)]
+struct CliCheckBody {
+    /// 只查这些身份键；缺省 = 全部（与无 body 的旧调用方兼容）
+    #[serde(default)]
+    keys: Option<Vec<String>>,
+}
+
+/// 查询工具的最新版本（注册表 → 引擎 set_latest → cli-event 广播）。
+/// body 可选指定 `keys`（身份键清单）只查个别工具；缺省查全部。
 /// 异步触发即返回；结果到达经既有事件通道推送。
-async fn cli_check_updates(State(state): State<ApiState>) -> Response {
+async fn cli_check_updates(
+    State(state): State<ApiState>,
+    body: Option<Json<CliCheckBody>>,
+) -> Response {
+    let keys = body.map(|Json(b)| b.keys).unwrap_or_default();
     let engine = Arc::clone(&state.engine);
     let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
-        check_latest_once(&engine, &registry).await;
+        check_latest_once(&engine, &registry, keys.as_deref()).await;
     });
     ok(json!({ "started": true }))
 }
 
-/// 一次完整最新版检查：按来源分组查注册表，结果写回引擎（None = 未查到，
+/// 一次最新版检查：按来源分组查注册表，结果写回引擎（None = 未查到，
 /// 显式覆盖旧值——重新检查后"未检查"是诚实状态）。
-pub async fn check_latest_once(engine: &Arc<Engine>, registry: &Arc<cli_registry::Registry>) {
+/// `keys` 过滤只查个别工具（单工具入口）；None = 全部。
+pub async fn check_latest_once(
+    engine: &Arc<Engine>,
+    registry: &Arc<cli_registry::Registry>,
+    keys: Option<&[String]>,
+) {
     let snapshot = engine.cli_snapshot();
     let mut by_source: HashMap<CliSource, Vec<(String, String)>> = HashMap::new();
     for entry in &snapshot.tools {
+        if keys.is_some_and(|ks| !ks.contains(&entry.tool.key)) {
+            continue;
+        }
         if let Some(pkg) = &entry.tool.package
             && !pkg.is_empty()
         {
