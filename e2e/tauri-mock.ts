@@ -92,6 +92,8 @@ export function installTauriMock(state: MockState): void {
         return true
       case "cli_check_updates":
         return null
+      case "cli_run_action":
+        return null
       case "cli_set_user": {
         const entry = state.cliTools.find((e) => e.tool.key === args.key)
         if (!entry) throw new Error(`noterm-mock: cli_set_user 未知工具 ${String(args.key)}`)

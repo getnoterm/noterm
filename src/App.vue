@@ -87,6 +87,9 @@ const cliDetail = ref<{
   checking: boolean
   ignored: boolean
   pinned: boolean
+  canUpdate: boolean
+  updating: boolean
+  canUninstall: boolean
 } | null>(null)
 
 /** 任一域的详情态：侧栏让位、画廊语境退出（项目详情 = activeSnapshot） */
@@ -94,10 +97,14 @@ const sidebarVisible = computed(
   () => sidebarOpen.value && !activeSnapshot.value && !cliDetail.value,
 )
 
-function onCliDetailAction(id: "check" | "ignore" | "pin" | "reveal" | "copy") {
+function onCliDetailAction(
+  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy",
+) {
   const pane = cliPaneRef.value
   if (!pane) return
   if (id === "check") pane.checkOneSelected()
+  else if (id === "update") pane.updateSelected()
+  else if (id === "uninstall") pane.confirmUninstallSelected()
   else if (id === "ignore") pane.toggleIgnoreSelected()
   else if (id === "pin") pane.togglePinSelected()
   else if (id === "reveal") pane.revealSelected()

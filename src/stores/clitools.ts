@@ -13,6 +13,8 @@ export const useCliToolsStore = defineStore("clitools", () => {
   const loaded = ref(false)
   /** 扫描进行中：快照携带（引擎单点），rescan 触发时先乐观置真 */
   const scanning = ref(false)
+  /** 进行中的动作（key → 动作；局部 spinner 与禁用态依据） */
+  const runningActions = ref<Record<string, "update" | "uninstall">>({})
   /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
   const checking = ref(false)
   let inited = false
@@ -63,6 +65,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
     lastSeq = snap.seq
     tools.value = snap.tools
     scanning.value = snap.scanning
+    runningActions.value = snap.running_actions ?? {}
     loaded.value = true
     // 任何清单事件回流（含最新版写入）都视作检查动作已落地
     if (snap.seq > 0) checking.value = false
@@ -100,10 +103,16 @@ export const useCliToolsStore = defineStore("clitools", () => {
     await api.cliSetUser(key, patch)
   }
 
+  /** 执行动作（更新/卸载）：进度经事件回流（runningActions），错误抛给调用方 toast */
+  async function runAction(key: string, action: "update" | "uninstall") {
+    await api.cliRunAction(key, action)
+  }
+
   return {
     tools,
     loaded,
     scanning,
+    runningActions,
     checking,
     updatableCount,
     aiInstalledCount,
@@ -114,5 +123,6 @@ export const useCliToolsStore = defineStore("clitools", () => {
     rescan,
     checkUpdates,
     setUser,
+    runAction,
   }
 })
