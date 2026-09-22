@@ -29,14 +29,19 @@ pub async fn cli_rescan(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<b
     Ok(true)
 }
 
-/// 查询全部工具的最新版本（注册表 → 引擎 set_latest → cli-event 推送）。
+/// 查询工具的最新版本（注册表 → 引擎 set_latest → cli-event 推送）。
+/// 传 `key` 只查单个工具（卡片/详情入口），缺省查全部（TitleBar 全局 ⟳）。
 /// 异步触发即返回；网络只在此命令与 server 端点两处出现。
 #[tauri::command]
-pub async fn cli_check_updates(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<()> {
+pub async fn cli_check_updates(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: Option<String>,
+) -> CmdResult<()> {
     let engine = engine_of(&state);
     let registry = Arc::new(noterm_server::cli_registry::Registry::from_env());
+    let keys = key.map(|k| vec![k]);
     tauri::async_runtime::spawn(async move {
-        noterm_server::check_latest_once(&engine, &registry).await;
+        noterm_server::check_latest_once(&engine, &registry, keys.as_deref()).await;
     });
     Ok(())
 }

@@ -61,10 +61,10 @@ mod tests {
                 path: "/opt/homebrew/bin/gh".into(),
                 source: CliSource::Homebrew,
                 package: Some("gh".into()),
+                bins: None,
                 version: Some("2.97.0".into()),
                 latest: Some("2.101.0".into()),
                 installed_at_ms: Some(1),
-                last_used_at_ms: None,
                 attribution: Attribution::unknown(),
             }],
         };
