@@ -10,3 +10,6 @@ target
 
 # ZCode 本地会话产物
 .zcode/
+
+# Playwright E2E 产物（截图基准 e2e/__screenshots__ 是测试资产，需提交）
+e2e/.artifacts/

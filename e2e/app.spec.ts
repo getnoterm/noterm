@@ -1,0 +1,115 @@
+import { expect } from "@playwright/test"
+import { test } from "./fixtures"
+
+/**
+ * 黄金路径 E2E（headless）：项目画廊/详情 + 工具清单/详情/归因/备注/检查/复制。
+ * 同时承担视觉回归基准——"样式不一致"在这层红掉，而不是等人眼验收。
+ * 视觉断言（截图）用 --update-snapshots 重建基准；行为断言与截图无关。
+ */
+
+test.describe("项目域", () => {
+  test("画廊卡片渲染（备注/状态/栈）", async ({ app }) => {
+    const { page } = app
+    await expect(page.getByText("演示 API 服务")).toBeVisible()
+    await expect(page.getByText("验收用演示项目")).toBeVisible()
+    await expect(page.getByText("端口 9100 被占用")).toBeVisible()
+    await expect(page).toHaveScreenshot("gallery-card.png")
+  })
+
+  test("打开详情再返回", async ({ app }) => {
+    const { page } = app
+    await page.getByText("文档站").first().click()
+    await expect(page.getByText("启动命令")).toBeVisible()
+    await expect(page).toHaveScreenshot("project-detail.png")
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await expect(page.getByText("演示 API 服务")).toBeVisible()
+  })
+
+  test("menu-action 切列表视图", async ({ app }) => {
+    const { page } = app
+    await app.emit("menu-action", "view-list")
+    await expect(page.getByText("文档站").first()).toBeVisible()
+    await expect(page).toHaveScreenshot("gallery-list.png")
+  })
+})
+
+test.describe("CLI 工具域", () => {
+  test.beforeEach(async ({ app }) => {
+    // 侧栏"工具"分组标题不可点；域切换走导航项"全部工具"
+    await app.page.getByRole("button", { name: "工具", exact: true }).click()
+    await app.page.getByRole("button", { name: "工具", exact: true }).click()
+    await app.page.getByText("全部工具").click()
+    await expect(app.page.getByText("gh")).toBeVisible()
+  })
+
+  test("清单卡片渲染（备注上卡片/置顶/来源）", async ({ app }) => {
+    const { page } = app
+    // 备注是用户写的，卡片副行必须直接可见（2026-09-21 验收要求）
+    await expect(page.getByText("主力 Agent CLI")).toBeVisible()
+    await expect(page.getByText("同事写的发布工具")).toBeVisible()
+    await expect(page).toHaveScreenshot("cli-gallery-card.png")
+  })
+
+  test("工具详情与形变锚点", async ({ app }) => {
+    const { page } = app
+    await page.locator("article", { hasText: "gh" }).click()
+    await expect(page.getByText("可执行文件")).toBeVisible()
+    // 详情根携带形变锚点类（View Transitions 与项目域同配方）
+    await expect(page.locator(".vt-cli-card")).toHaveCount(1)
+    await expect(page).toHaveScreenshot("cli-detail.png")
+  })
+
+  test("归因修正 sheet：选项为一组单选段", async ({ app }) => {
+    const { page } = app
+    await page.locator("article", { hasText: "gh" }).click()
+    await page.getByRole("button", { name: "修正" }).click()
+    const radios = page.getByRole("radio")
+    await expect(radios).toHaveCount(3)
+    // 说明不再占版面，收进 ⓘ tip
+    await expect(page.locator(".nt-tip")).toHaveCount(1)
+    await radios.filter({ hasText: "AI 装的" }).click()
+    await expect(page.getByLabel("哪个 Agent（可选）")).toBeVisible()
+    await expect(page).toHaveScreenshot("cli-attr-sheet.png")
+  })
+
+  test("备注即点即编：失焦自动保存并回流显示", async ({ app }) => {
+    const { page } = app
+    await page.locator("article", { hasText: "gh" }).click()
+    await page.getByRole("button", { name: "添加备注" }).click()
+    const input = page.getByPlaceholder("如：公司内部发布工具")
+    await expect(input).toBeFocused()
+    await input.fill("内部发布工具")
+    await input.blur()
+    // 保存走 cli_set_user（写人工层），事件回流后详情原位显示新备注
+    const calls = await app.invoked()
+    const setUserCall = calls.find((c) => c.cmd === "cli_set_user")
+    expect(setUserCall?.args).toMatchObject({ key: "brew:gh:gh", patch: { note: "内部发布工具" } })
+    await expect(page.getByText("内部发布工具")).toBeVisible()
+  })
+
+  test("卡片 ⟳ 只检查该工具", async ({ app }) => {
+    const { page } = app
+    await page.locator("article", { hasText: "gh" }).locator(".control-btn").click()
+    const calls = await app.invoked()
+    const checkCall = calls.find((c) => c.cmd === "cli_check_updates")
+    expect(checkCall?.args).toEqual({ key: "brew:gh:gh" })
+  })
+
+  test("复制路径：就近反馈而非 toast（操作驻 TitleBar，反馈在路径行）", async ({ app }) => {
+    const { page } = app
+    // 精确匹配工具名：子串会撞上 gh 卡的"Claude Code 装的"归因
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("claude", { exact: true }) })
+      .click()
+    // 复制走详情路径行点击（CopyValue，与项目域同组件同 hover 语言）
+    await page.locator(".vt-cli-card .copy-item").click()
+    await expect.poll(() => app.clipboard()).toContainEqual("/opt/homebrew/bin/claude")
+    // 绿勾就地出现在详情路径行，不是 toast
+    await expect(page.locator(".vt-cli-card svg.text-status-running")).toBeVisible()
+    // 右栏：包卡 + 命令卡（多 bin 聚合展示）
+    await expect(page.locator("aside").getByText("@scope/claude-code")).toBeVisible()
+    await expect(page.locator("aside").getByText("包含命令")).toBeVisible()
+    await expect(page.locator("aside").getByText("claude-agent")).toBeVisible()
+  })
+})
