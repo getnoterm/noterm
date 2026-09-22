@@ -95,6 +95,28 @@ test.describe("CLI 工具域", () => {
     expect(checkCall?.args).toEqual({ key: "brew:gh:gh" })
   })
 
+  test("更新动作（二期）：有新版本时 TitleBar 出更新按钮，点击只作用于该工具", async ({ app }) => {
+    const { page } = app
+    // gh：brew + update_available → canUpdate
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    const updateBtn = page.getByTitle("更新", { exact: true })
+    await expect(updateBtn).toBeVisible()
+    await updateBtn.click()
+    const calls = await app.invoked()
+    const action = calls.find((c) => c.cmd === "cli_run_action")
+    expect(action?.args).toEqual({ key: "brew:gh:gh", action: "update" })
+    // claude：已是最新 → 更新按钮不显示
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("claude", { exact: true }) })
+      .click()
+    await expect(page.getByTitle("更新", { exact: true })).toBeHidden()
+  })
+
   test("复制路径：就近反馈而非 toast（操作驻 TitleBar，反馈在路径行）", async ({ app }) => {
     const { page } = app
     // 精确匹配工具名：子串会撞上 gh 卡的"Claude Code 装的"归因

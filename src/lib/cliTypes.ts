@@ -45,6 +45,8 @@ export interface CliSnapshot {
   seq: number
   /** 扫描进行中（UI loading 态；空清单 + 扫描中 ≠ 空结果） */
   scanning: boolean
+  /** 进行中的动作（key → update/uninstall；局部 spinner 与禁用态依据） */
+  running_actions?: Record<string, "update" | "uninstall">
 }
 
 /** CLI 清单变更事件（载荷只有 seq，收到后全量重拉） */

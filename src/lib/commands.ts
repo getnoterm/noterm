@@ -75,4 +75,8 @@ export const api = {
 
   /** 人工层写入（归因修正/备注/忽略/置顶；仅 GUI 有此入口） */
   cliSetUser: (key: string, patch: CliUserPatch) => invoke<void>("cli_set_user", { key, patch }),
+
+  /** 执行工具动作（更新/卸载；仅 GUI 入口，结果错误 reject 回 toast） */
+  cliRunAction: (key: string, action: "update" | "uninstall") =>
+    invoke<void>("cli_run_action", { key, action }),
 }

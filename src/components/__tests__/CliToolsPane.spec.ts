@@ -24,6 +24,7 @@ vi.mock("@/lib/commands", () => ({
     cliRescan: vi.fn(async () => true),
     cliCheckUpdates: vi.fn(async () => {}),
     cliSetUser: vi.fn(async () => {}),
+    cliRunAction: vi.fn(async () => {}),
   },
 }))
 
@@ -117,9 +118,16 @@ describe("CliToolsPane 渲染", () => {
     const card = wrapper.find("article")
     await card.trigger("click")
     expect(wrapper.text()).toContain(t("cli.infoSource"))
-    // 详情语境上报 TitleBar（返回键与操作组驻标题栏的依据）
+    // 详情语境上报 TitleBar（返回键与操作组驻标题栏的依据）；brew + 有新版本
+    // → canUpdate/canUninstall（更新按钮与卸载菜单的显示条件）
     const last = wrapper.emitted("detail-change")?.at(-1)?.[0]
-    expect(last).toMatchObject({ name: "demo", checking: false, ignored: false })
+    expect(last).toMatchObject({
+      name: "demo",
+      checking: false,
+      ignored: false,
+      canUpdate: true,
+      canUninstall: true,
+    })
     // 打开归因修正 sheet（Teleport 到 body，不在 wrapper 树内）
     const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
     await fixBtn?.trigger("click")
@@ -198,4 +206,30 @@ describe("CliToolsPane 渲染", () => {
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
   })
+})
+
+it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_action", async () => {
+  vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [entry()], seq: 1 } as CliSnapshot)
+  const store = useCliToolsStore()
+  await store.init()
+  const wrapper = mount(CliToolsPane, {
+    props: { search: "", filter: "all", viewForm: "card" },
+    attachTo: document.body,
+  })
+  await new Promise((r) => setTimeout(r, 0))
+  await wrapper.find("article").trigger("click")
+  // 第一步意图（⋯ 菜单项的等价入口）→ 确认框出现（危险语义）
+  wrapper.vm.confirmUninstallSelected()
+  await new Promise((r) => setTimeout(r, 0))
+  expect(document.body.textContent).toContain("卸载 demo？")
+  expect(document.body.textContent).toContain("此操作不可撤销")
+  // 第二步：确认 → cli_run_action(key, uninstall)
+  const confirmBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("卸载"),
+  )
+  confirmBtn?.dispatchEvent(new Event("click"))
+  await new Promise((r) => setTimeout(r, 0))
+  await Promise.resolve()
+  expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "uninstall")
+  wrapper.unmount()
 })
