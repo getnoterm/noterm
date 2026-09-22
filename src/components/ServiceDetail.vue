@@ -195,6 +195,7 @@ const breakablePath = computed(() =>
       <div class="flex min-w-0 items-center gap-3">
         <!-- 截断时 tooltip 兜底：详情态项目名是"我在哪"的最后线索 -->
         <div
+          data-parity="detail-title"
           class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
           :title="snapshot.config.name"
         >
@@ -221,7 +222,11 @@ const breakablePath = computed(() =>
 
     <!-- 信息页签：双栏——左基本信息大表（130px 标签列 + hairline 行分隔，阅读动线
          收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，见 DetailLiveRail） -->
-    <div v-if="activeTab === 'info'" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8">
+    <div
+      v-if="activeTab === 'info'"
+      data-parity="detail-scroll"
+      class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8"
+    >
       <div class="flex items-start gap-6">
         <section class="min-w-0 max-w-[700px] flex-1">
           <div class="divide-y divide-[0.5px] divide-hairline">

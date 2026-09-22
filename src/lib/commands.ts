@@ -70,8 +70,8 @@ export const api = {
   /** 触发后台重扫；false = 已有扫描在进行 */
   cliRescan: () => invoke<boolean>("cli_rescan"),
 
-  /** 查询全部工具最新版本（结果经 cli-event 推送回填） */
-  cliCheckUpdates: () => invoke<void>("cli_check_updates"),
+  /** 查询工具最新版本（传 key 只查该工具；结果经 cli-event 推送回填） */
+  cliCheckUpdates: (key?: string) => invoke<void>("cli_check_updates", { key }),
 
   /** 人工层写入（归因修正/备注/忽略/置顶；仅 GUI 有此入口） */
   cliSetUser: (key: string, patch: CliUserPatch) => invoke<void>("cli_set_user", { key, patch }),

@@ -8,8 +8,9 @@ import { useLogsStore } from "@/stores/logs"
 const props = defineProps<{
   /** 待复制文本（点击时写入剪贴板） */
   text: string
-  /** 复制失败时日志归因的项目（必填：就地失败反馈进项目日志，不弹 toast） */
-  projectId: string
+  /** 复制失败时日志归因的项目；缺省（CLI 工具域等无项目日志的场景）失败走静默——
+   *  剪贴板写入失败极罕见，不值得为它引入 toast */
+  projectId?: string
 }>()
 
 const logs = useLogsStore()
@@ -23,7 +24,9 @@ async function copy() {
   try {
     await writeText(props.text)
   } catch (e) {
-    logs.push(props.projectId, "error", t("common.copyFailed", { error: String(e) }))
+    if (props.projectId) {
+      logs.push(props.projectId, "error", t("common.copyFailed", { error: String(e) }))
+    }
     return
   }
   state.value = "copied"

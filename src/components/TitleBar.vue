@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import {
   ExternalLink,
+  Folder,
   Loader2,
   MoreHorizontal,
   PanelLeft,
+  Pin,
   Play,
   Plus,
   RefreshCw,
@@ -11,6 +13,7 @@ import {
   Search,
   Square,
   SquarePen,
+  Wrench,
   X,
 } from "@lucide/vue"
 import { LogicalPosition } from "@tauri-apps/api/window"
@@ -43,6 +46,9 @@ const props = defineProps<{
   contextDomain?: "projects" | "tools"
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
+  /** CLI 工具详情语境（tools 域详情态）：操作组与项目详情组同构——
+   *  检查/忽略/置顶/Finder/复制驻标题栏，页面只承载信息 */
+  cliDetail?: { name: string; checking: boolean; ignored: boolean; pinned: boolean } | null
 }>()
 
 const emit = defineEmits<{
@@ -63,6 +69,10 @@ const emit = defineEmits<{
   copyDetailPath: []
   deleteDetail: []
   checkCliUpdates: []
+  cliDetailAction: [id: "check" | "ignore" | "pin" | "reveal" | "copy"]
+  rescanCli: []
+  /** 分段控制切域（项目 / 工具） */
+  switchDomain: [domain: "projects" | "tools"]
 }>()
 
 // ---------- 原生菜单（macOS NSMenu：系统渲染、vibrancy、键盘导航白送） ----------
@@ -91,22 +101,37 @@ async function showCreateMenu(e: MouseEvent) {
   )
 }
 
-/** ⋯ 更多：视图切换 / 设置 / 批量启停（按运行状态二选一：全跑 → Stop all）。
- *  视图项的快捷键随当前形态标注目标视图（⌘1 画廊 / ⌘2 列表，应用菜单注册） */
+/** ⋯ 更多：域感知。项目域 = 视图/设置/批量启停（全跑 → Stop all）；
+ *  工具域 = 视图/设置/重新扫描——批量启停是项目语义，工具清单没有
+ *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）。
+ *  视图项的快捷键随当前形态标注目标视图（⌘1 画廊 / ⌘2 列表） */
 async function showMoreMenu(e: MouseEvent) {
-  const items: NativeMenuEntry[] = [
-    {
-      type: "item",
-      id: "view",
-      label: props.viewForm === "card" ? t("menu.switchToList") : t("menu.switchToGallery"),
-      accelerator: props.viewForm === "card" ? "CmdOrCtrl+2" : "CmdOrCtrl+1",
-    },
-    { type: "item", id: "settings", label: t("menu.settings"), accelerator: "CmdOrCtrl+," },
-    { type: "separator" },
-    props.allRunning
-      ? { type: "item", id: "stopAll", label: t("menu.stopAll") }
-      : { type: "item", id: "startAll", label: t("menu.startAll") },
-  ]
+  const items: NativeMenuEntry[] =
+    props.contextDomain === "tools"
+      ? [
+          {
+            type: "item",
+            id: "view",
+            label: props.viewForm === "card" ? t("menu.switchToList") : t("menu.switchToGallery"),
+            accelerator: props.viewForm === "card" ? "CmdOrCtrl+2" : "CmdOrCtrl+1",
+          },
+          { type: "item", id: "settings", label: t("menu.settings"), accelerator: "CmdOrCtrl+," },
+          { type: "separator" },
+          { type: "item", id: "rescanCli", label: t("cli.rescan") },
+        ]
+      : [
+          {
+            type: "item",
+            id: "view",
+            label: props.viewForm === "card" ? t("menu.switchToList") : t("menu.switchToGallery"),
+            accelerator: props.viewForm === "card" ? "CmdOrCtrl+2" : "CmdOrCtrl+1",
+          },
+          { type: "item", id: "settings", label: t("menu.settings"), accelerator: "CmdOrCtrl+," },
+          { type: "separator" },
+          props.allRunning
+            ? { type: "item", id: "stopAll", label: t("menu.stopAll") }
+            : { type: "item", id: "startAll", label: t("menu.startAll") },
+        ]
   await popupNativeMenu(
     items,
     (id) => {
@@ -114,6 +139,29 @@ async function showMoreMenu(e: MouseEvent) {
       else if (id === "settings") emit("openSettings")
       else if (id === "startAll") emit("startAll")
       else if (id === "stopAll") emit("stopAll")
+      else if (id === "rescanCli") emit("rescanCli")
+    },
+    anchorFor(e),
+  )
+}
+
+/** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），
+ *  高频的检查更新/置顶留在外线；工具无删除语义 */
+async function showCliDetailMoreMenu(e: MouseEvent) {
+  const ignored = props.cliDetail?.ignored ?? false
+  await popupNativeMenu(
+    [
+      { type: "item", id: "reveal", label: t("cli.revealInFinder") },
+      { type: "item", id: "copy", label: t("cli.copyPath") },
+      { type: "separator" },
+      {
+        type: "item",
+        id: "ignore",
+        label: t(ignored ? "cli.unignoreUpdates" : "cli.ignoreUpdates"),
+      },
+    ],
+    (id) => {
+      if (id === "reveal" || id === "copy" || id === "ignore") emit("cliDetailAction", id)
     },
     anchorFor(e),
   )
@@ -210,18 +258,61 @@ onBeforeUnmount(() => {
         <PanelLeft class="h-4 w-4" />
       </button>
 
-      <!-- 详情态返回键 -->
-      <button
-        v-if="detailTitle"
-        type="button"
-        class="icon-btn"
-        :title="t('title.backToGallery')"
-        @click="emit('back')"
+      <!-- 返回键固定位（w-7 = icon-btn 宽）：详情态出返回键，画廊态留空——
+           分段控制与右区动作不随态跳位（2026-09-21 验收定案） -->
+      <div class="flex w-7 shrink-0 justify-center">
+        <button
+          v-if="detailTitle"
+          type="button"
+          class="icon-btn"
+          :title="t('title.backToGallery')"
+          @click="emit('back')"
+        >
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
+           图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
+           切换时滑块平移（全局缓动 --ease-smooth）。提示随工具栏约定走 :title -->
+      <div
+        class="relative flex h-[26px] shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
+        role="group"
+        :aria-label="t('sidebar.domainSwitch')"
       >
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
-        </svg>
-      </button>
+        <span
+          class="absolute left-[2px] top-[2px] h-[22px] w-8 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-smooth"
+          :style="{ transform: `translateX(${contextDomain === 'projects' ? 0 : 34}px)` }"
+          aria-hidden="true"
+        />
+        <button
+          type="button"
+          tabindex="-1"
+          class="relative z-10 flex h-[22px] w-8 items-center justify-center rounded-[6px] transition-colors"
+          :class="contextDomain === 'projects' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
+          :title="t('sidebar.projects')"
+          :aria-label="t('sidebar.projects')"
+          :aria-pressed="contextDomain === 'projects'"
+          @click="emit('switchDomain', 'projects')"
+        >
+          <Folder class="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
+          class="relative z-10 flex h-[22px] w-8 items-center justify-center rounded-[6px] transition-colors"
+          :class="contextDomain === 'tools' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
+          :title="t('cli.sectionTools')"
+          :aria-label="t('cli.sectionTools')"
+          :aria-pressed="contextDomain === 'tools'"
+          @click="emit('switchDomain', 'tools')"
+        >
+          <Wrench class="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
 
       <div class="min-w-4 flex-1" data-tauri-drag-region />
 
@@ -272,6 +363,31 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <!-- 工具详情态：CLI 操作组（与项目操作组同构：高频外线 ⟳/置顶，
+           低频的 Finder/复制/忽略收进 ⋯ 菜单；检查中转 spinner） -->
+      <div v-else-if="detailTitle && cliDetail" class="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          class="icon-btn"
+          :title="t('cli.checkUpdates')"
+          @click="emit('cliDetailAction', 'check')"
+        >
+          <Loader2 v-if="cliDetail.checking" class="h-4 w-4 animate-spin" />
+          <RefreshCw v-else class="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          :title="t(cliDetail.pinned ? 'cli.unpin' : 'cli.pin')"
+          @click="emit('cliDetailAction', 'pin')"
+        >
+          <Pin class="h-4 w-4" />
+        </button>
+        <button type="button" class="icon-btn" :title="t('title.more')" @click="showCliDetailMoreMenu($event)">
+          <MoreHorizontal class="h-4 w-4" />
+        </button>
+      </div>
+
       <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单）；
            工具域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
       <div v-if="!detailTitle" class="flex shrink-0 items-center gap-0.5">
@@ -301,7 +417,7 @@ onBeforeUnmount(() => {
           type="button"
           class="icon-btn"
           :title="t('title.more')"
-          :disabled="!hasProjects"
+          :disabled="contextDomain !== 'tools' && !hasProjects"
           aria-haspopup="menu"
           tabindex="-1"
           @click="showMoreMenu($event)"

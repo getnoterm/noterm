@@ -5,13 +5,7 @@
 
 export type CliSource = "homebrew" | "npm" | "cargo" | "pipx" | "go" | "standalone" | "unknown"
 
-export type CliStatus =
-  | "update_available"
-  | "recently_installed"
-  | "rarely_used"
-  | "up_to_date"
-  | "not_checked"
-  | "ignored"
+export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ignored"
 
 export type AttributionKind = "manual" | "agent" | "inferred" | "unknown"
 
@@ -30,10 +24,11 @@ export interface CliTool {
   path: string
   source: CliSource
   package?: string
+  /** 同包其余命令名（多 bin 包聚合；主命令是 name，不在此列） */
+  bins?: string[]
   version?: string
   latest?: string
   installed_at_ms?: number
-  last_used_at_ms?: number
   attribution: Attribution
 }
 
