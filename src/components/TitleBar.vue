@@ -47,8 +47,19 @@ const props = defineProps<{
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
   /** CLI 工具详情语境（tools 域详情态）：操作组与项目详情组同构——
-   *  检查/忽略/置顶/Finder/复制驻标题栏，页面只承载信息 */
-  cliDetail?: { name: string; checking: boolean; ignored: boolean; pinned: boolean } | null
+   *  高频动作（检查/更新/置顶）外线，低频（Finder/复制/忽略/卸载）进 ⋯ 菜单 */
+  cliDetail?: {
+    name: string
+    checking: boolean
+    ignored: boolean
+    pinned: boolean
+    /** 有新版本且来源支持 → 显示「更新」（二期） */
+    canUpdate: boolean
+    /** 更新执行中（局部 spinner） */
+    updating: boolean
+    /** 来源支持卸载 → ⋯ 菜单出「卸载」（两步确认的第二步在页面弹确认框） */
+    canUninstall: boolean
+  } | null
 }>()
 
 const emit = defineEmits<{
@@ -69,7 +80,7 @@ const emit = defineEmits<{
   copyDetailPath: []
   deleteDetail: []
   checkCliUpdates: []
-  cliDetailAction: [id: "check" | "ignore" | "pin" | "reveal" | "copy"]
+  cliDetailAction: [id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy"]
   rescanCli: []
   /** 分段控制切域（项目 / 工具） */
   switchDomain: [domain: "projects" | "tools"]
@@ -145,23 +156,30 @@ async function showMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），
- *  高频的检查更新/置顶留在外线；工具无删除语义 */
+/** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），高频的
+ *  检查/更新/置顶留在外线；卸载是破坏性动作，进菜单（第一步意图），页面
+ *  弹确认框完成两步确认 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
-  const ignored = props.cliDetail?.ignored ?? false
+  const d = props.cliDetail
+  const items: NativeMenuEntry[] = [
+    { type: "item", id: "reveal", label: t("cli.revealInFinder") },
+    { type: "item", id: "copy", label: t("cli.copyPath") },
+    { type: "separator" },
+    {
+      type: "item",
+      id: "ignore",
+      label: t((d?.ignored ?? false) ? "cli.unignoreUpdates" : "cli.ignoreUpdates"),
+    },
+  ]
+  if (d?.canUninstall) {
+    items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
+  }
   await popupNativeMenu(
-    [
-      { type: "item", id: "reveal", label: t("cli.revealInFinder") },
-      { type: "item", id: "copy", label: t("cli.copyPath") },
-      { type: "separator" },
-      {
-        type: "item",
-        id: "ignore",
-        label: t(ignored ? "cli.unignoreUpdates" : "cli.ignoreUpdates"),
-      },
-    ],
+    items,
     (id) => {
-      if (id === "reveal" || id === "copy" || id === "ignore") emit("cliDetailAction", id)
+      if (id === "reveal" || id === "copy" || id === "ignore" || id === "uninstall") {
+        emit("cliDetailAction", id)
+      }
     },
     anchorFor(e),
   )
@@ -363,8 +381,8 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 工具详情态：CLI 操作组（与项目操作组同构：高频外线 ⟳/置顶，
-           低频的 Finder/复制/忽略收进 ⋯ 菜单；检查中转 spinner） -->
+      <!-- 工具详情态：CLI 操作组（与项目操作组同构：高频外线 ⟳/⬇更新/📌置顶，
+           低频的 Finder/复制/忽略/卸载收进 ⋯ 菜单；执行中转 spinner） -->
       <div v-else-if="detailTitle && cliDetail" class="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
@@ -374,6 +392,17 @@ onBeforeUnmount(() => {
         >
           <Loader2 v-if="cliDetail.checking" class="h-4 w-4 animate-spin" />
           <RefreshCw v-else class="h-4 w-4" />
+        </button>
+        <button
+          v-if="cliDetail.canUpdate"
+          type="button"
+          class="icon-btn"
+          :disabled="cliDetail.updating"
+          :title="t('cli.update')"
+          @click="emit('cliDetailAction', 'update')"
+        >
+          <Loader2 v-if="cliDetail.updating" class="h-4 w-4 animate-spin" />
+          <ArrowDownToLine v-else class="h-4 w-4" />
         </button>
         <button
           type="button"

@@ -14,6 +14,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onUnmounted, ref, watch } from "vue"
 // 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被
 // "优化"成 type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
+import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
 import InfoTip from "@/components/InfoTip.vue"
 import type { CliEntry, CliSource, CliStatus, CliTool, ManualAttribution } from "@/lib/cliTypes"
@@ -36,9 +37,21 @@ const props = defineProps<{
  *  TitleBar，本组件只上报语境、代理动作（App.vue 经 ref 调用）。 */
 const emit = defineEmits<{
   "detail-change": [
-    ctx: { name: string; checking: boolean; ignored: boolean; pinned: boolean } | null,
+    ctx: {
+      name: string
+      checking: boolean
+      ignored: boolean
+      pinned: boolean
+      canUpdate: boolean
+      updating: boolean
+      canUninstall: boolean
+    } | null,
   ]
 }>()
+
+/** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
+const ACTION_SOURCES = new Set(["homebrew", "npm", "cargo"])
+const actionSupported = (tool: CliTool) => ACTION_SOURCES.has(tool.source) && !!tool.package
 
 const store = useCliToolsStore()
 const toasts = useToastsStore()
@@ -261,6 +274,30 @@ function copySelectedPath() {
   if (s) void copyPath(s.tool)
 }
 
+/** 更新（二期）：直接执行——按钮即逐项确认；进度经事件回流，成功不 toast（重扫即结果） */
+function updateSelected() {
+  const s = selected.value
+  if (!s) return
+  store.runAction(s.tool.key, "update").catch((e: unknown) => toasts.push(String(e), "error"))
+}
+
+/** 卸载两步确认：⋯ 菜单（第一步意图）→ 本确认框（第二步）；对齐删除确认交互 */
+const uninstallTarget = ref<CliEntry | null>(null)
+
+function confirmUninstallSelected() {
+  const s = selected.value
+  if (s && actionSupported(s.tool)) uninstallTarget.value = s
+}
+
+function doUninstall() {
+  const target = uninstallTarget.value
+  uninstallTarget.value = null
+  if (!target) return
+  store
+    .runAction(target.tool.key, "uninstall")
+    .catch((e: unknown) => toasts.push(String(e), "error"))
+}
+
 // ---------- 详情语境上报（TitleBar 详情态 + App 侧栏全屏覆盖依据） ----------
 const detailCtx = computed(() => {
   const s = selected.value
@@ -270,6 +307,9 @@ const detailCtx = computed(() => {
     checking: checkingKey.value === s.tool.key,
     ignored: s.status === "ignored",
     pinned: s.pinned,
+    canUpdate: s.status === "update_available" && actionSupported(s.tool),
+    updating: store.runningActions[s.tool.key] === "update",
+    canUninstall: actionSupported(s.tool),
   }
 })
 watch(detailCtx, (v) => emit("detail-change", v))
@@ -364,6 +404,8 @@ async function closeDetail() {
 
 function onPaneKeydown(ev: KeyboardEvent) {
   if (ev.key !== "Escape" || noteEditing.value) return
+  // 卸载确认框自管 Esc（ConfirmDialog 内建）；归因 sheet 的 Esc 在这里收
+  if (uninstallTarget.value) return
   if (attrFixOpen.value) attrFixOpen.value = false
   else if (selectedKey.value) void closeDetail()
 }
@@ -373,6 +415,8 @@ defineExpose({
   rescan,
   closeDetail,
   checkOneSelected,
+  updateSelected,
+  confirmUninstallSelected,
   toggleIgnoreSelected,
   togglePinSelected,
   revealSelected,
@@ -759,5 +803,20 @@ defineExpose({
         </div>
       </div>
     </Teleport>
+
+    <!-- 卸载确认（两步确认的第二步；⋯ 菜单点击是第一步意图） -->
+    <ConfirmDialog
+      v-if="uninstallTarget"
+      :title="t('cli.uninstallTitle', { name: uninstallTarget.tool.name })"
+      :body="t('cli.uninstallBody', {
+        name: uninstallTarget.tool.name,
+        pkg: uninstallTarget.tool.package ?? uninstallTarget.tool.name,
+      })"
+      :confirm-text="t('cli.uninstall')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @close="uninstallTarget = null"
+      @confirm="doUninstall"
+    />
   </div>
 </template>
