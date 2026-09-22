@@ -57,10 +57,17 @@ export interface CliEvent {
 /** 人工修正归因的值（serde externally tagged：unit 变体是裸字符串） */
 export type ManualAttribution = "mine" | { ai: { agent?: string } }
 
-/** 人工层写补丁：null = 不改动该字段；attribution 里 null = 清除人工归因 */
+/**
+ * 人工层写补丁（IPC 语义与 serde 对齐）：字段缺省 = 不改动。
+ * 「清除」必须用显式语义——`null` 在 IPC 上反序列化为"缺省"（serde
+ * double-option 陷阱）：备注清除 = note 传空串；归因清除 = clear_attribution。
+ */
 export interface CliUserPatch {
-  note?: string | null
-  attribution?: ManualAttribution | null
+  /** 空串 = 清除备注 */
+  note?: string
+  attribution?: ManualAttribution
+  /** true = 清除人工归因（回退自动层） */
+  clear_attribution?: boolean
   ignored?: boolean
   pinned?: boolean
 }

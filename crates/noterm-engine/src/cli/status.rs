@@ -35,7 +35,7 @@ impl CliStatus {
 }
 
 /// 合并人工层后的状态判定。ignored 人工标记压过一切（跳过检查与建议）。
-pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>, _now_ms: u64) -> CliStatus {
+pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> CliStatus {
     if user.is_some_and(|u| u.ignored) {
         return CliStatus::Ignored;
     }
@@ -171,26 +171,26 @@ mod tests {
         let now: u64 = 10_000_000_000_000;
         let t = tool(now);
         // 已查且一致 → 已是最新（与安装时间无关）
-        assert_eq!(compute(&t, None, now), CliStatus::UpToDate);
+        assert_eq!(compute(&t, None), CliStatus::UpToDate);
         // 未查 → 未检查
         let mut t2 = tool(now);
         t2.latest = None;
-        assert_eq!(compute(&t2, None, now), CliStatus::NotChecked);
+        assert_eq!(compute(&t2, None), CliStatus::NotChecked);
         // 本地落后 → 有新版本
         let mut t3 = tool(now);
         t3.latest = Some("2.0.0".into());
-        assert_eq!(compute(&t3, None, now), CliStatus::UpdateAvailable);
+        assert_eq!(compute(&t3, None), CliStatus::UpdateAvailable);
         // 刚安装也只按版本说事（时间态已移除）
         let mut t4 = tool(now);
         t4.latest = None;
         t4.installed_at_ms = Some(now - 1000);
-        assert_eq!(compute(&t4, None, now), CliStatus::NotChecked);
+        assert_eq!(compute(&t4, None), CliStatus::NotChecked);
         // 忽略压过一切（即便有新版本）
         let user = CliUserEntry {
             ignored: true,
             ..Default::default()
         };
-        assert_eq!(compute(&t3, Some(&user), now), CliStatus::Ignored);
+        assert_eq!(compute(&t3, Some(&user)), CliStatus::Ignored);
     }
 
     #[test]

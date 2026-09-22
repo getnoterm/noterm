@@ -166,12 +166,16 @@ function relDate(ms?: number): string {
   if (!ms) return ""
   const now = Date.now()
   const diffDays = Math.floor((now - ms) / 86_400_000)
-  if (diffDays <= 0) return "今天"
-  if (diffDays === 1) return "昨天"
-  if (diffDays < 30) return `${diffDays} 天前`
+  if (diffDays <= 0) return t("cli.relToday")
+  if (diffDays === 1) return t("cli.relYesterday")
+  if (diffDays < 30) return t("cli.relDaysAgo", { n: diffDays })
   const d = new Date(ms)
-  const md = `${d.getMonth() + 1} 月 ${d.getDate()} 日`
-  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()} 年 ${md}`
+  const sameYear = d.getFullYear() === new Date().getFullYear()
+  return t(sameYear ? "cli.relDate" : "cli.relDateYear", {
+    y: d.getFullYear(),
+    m: d.getMonth() + 1,
+    d: d.getDate(),
+  })
 }
 
 // ---------- 归因文案（分级） ----------
@@ -225,6 +229,18 @@ async function checkOne(entry: CliEntry) {
   // 兜底：网络慢于 15s 时别让按钮一直转（单请求注册表超时 5s）
   checkingKeyTimer = setTimeout(() => (checkingKey.value = null), 15_000)
 }
+
+// 检查完成即清 spinner：结果经 cli-event 回流后 store.tools 重算，被查条目
+// 引用一变即视为落地（不能只靠 15s 兜底——那会让每次单查都白转十几秒）
+watch(
+  () => (checkingKey.value ? store.tools.find((e) => e.tool.key === checkingKey.value) : null),
+  (entry, prev) => {
+    if (checkingKey.value && prev && entry) {
+      clearTimeout(checkingKeyTimer)
+      checkingKey.value = null
+    }
+  },
+)
 
 async function rescan() {
   await store.rescan()
@@ -330,7 +346,8 @@ function startNoteEdit(entry: CliEntry) {
 async function saveNote() {
   if (!noteEditing.value) return
   noteEditing.value = false
-  await setUser({ note: noteDraft.value.trim() || null })
+  // 清除语义 = 空串（IPC 上 null 会反序列化为"不改动"——serde 陷阱）
+  await setUser({ note: noteDraft.value.trim() })
 }
 
 function cancelNoteEdit() {
@@ -367,12 +384,16 @@ function openAttrFix(tool: CliTool) {
 }
 
 async function saveAttrFix() {
-  let attribution: ManualAttribution | null
-  if (attrChoice.value === "mine") attribution = "mine"
-  else if (attrChoice.value === "ai")
-    attribution = { ai: { agent: attrAgentName.value.trim() || undefined } }
-  else attribution = null
-  await setUser({ attribution })
+  // 「不确定」= 清除人工归因：走显式 clear_attribution（null 会变成"不改动"）
+  if (attrChoice.value === "unknown") {
+    await setUser({ clear_attribution: true })
+  } else {
+    const attribution: ManualAttribution =
+      attrChoice.value === "mine"
+        ? "mine"
+        : { ai: { agent: attrAgentName.value.trim() || undefined } }
+    await setUser({ attribution })
+  }
   attrFixOpen.value = false
 }
 

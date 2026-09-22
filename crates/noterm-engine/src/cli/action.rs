@@ -98,11 +98,10 @@ impl ActiveActions {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn insert(&self, key: &str, action: CliAction) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.into(), action);
+    /// CAS 语义的登记：已在执行则返回 false（防双击重复触发同一动作）
+    pub fn insert_if_absent(&self, key: &str, action: CliAction) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(key.into(), action).is_none()
     }
 
     pub fn remove(&self, key: &str) {
@@ -156,10 +155,11 @@ mod tests {
     #[test]
     fn active_actions_tracks_keys() {
         let a = ActiveActions::default();
-        a.insert("k", CliAction::Update);
+        assert!(a.insert_if_absent("k", CliAction::Update));
+        assert!(!a.insert_if_absent("k", CliAction::Update), "重复登记被拒");
         assert!(a.contains("k"));
         assert_eq!(a.snapshot().len(), 1);
         a.remove("k");
-        assert!(!a.contains("k"));
+        assert!(a.insert_if_absent("k", CliAction::Update), "移除后可再登记");
     }
 }

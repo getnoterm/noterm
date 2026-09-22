@@ -233,3 +233,50 @@ it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_a
   expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "uninstall")
   wrapper.unmount()
 })
+
+it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载、取消确认不执行", async () => {
+  // ignored：状态非 update_available → canUpdate 关，但卸载仍可用
+  vi.mocked(api.cliSnapshot).mockResolvedValue({
+    tools: [
+      entry({ status: "ignored" }),
+      entry({
+        status: "not_checked",
+        tool: {
+          key: "s:dws:dws",
+          name: "dws",
+          source: "standalone",
+          package: undefined,
+          version: undefined,
+          latest: undefined,
+        },
+      }),
+    ],
+    seq: 1,
+  } as CliSnapshot)
+  const store = useCliToolsStore()
+  await store.init()
+  const wrapper = mount(CliToolsPane, {
+    props: { search: "", filter: "all", viewForm: "card" },
+    attachTo: document.body,
+  })
+  await new Promise((r) => setTimeout(r, 0))
+  // 第一张卡（demo，brew+ignored）：canUpdate 关
+  await wrapper.findAll("article")[0].trigger("click")
+  let ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
+  expect(ctx).toMatchObject({ canUpdate: false, canUninstall: true })
+  await wrapper.vm.closeDetail()
+  // 第二张卡（standalone）：无包语义 → 两个动作都不可用
+  await wrapper.findAll("article")[1].trigger("click")
+  ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
+  expect(ctx).toMatchObject({ canUpdate: false, canUninstall: false })
+  // 取消确认：不打 cli_run_action
+  wrapper.vm.confirmUninstallSelected()
+  await new Promise((r) => setTimeout(r, 0))
+  const cancel = Array.from(document.body.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("取消"),
+  )
+  cancel?.dispatchEvent(new Event("click"))
+  await new Promise((r) => setTimeout(r, 0))
+  expect(api.cliRunAction).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
