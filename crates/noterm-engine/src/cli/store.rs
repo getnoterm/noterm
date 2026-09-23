@@ -77,6 +77,8 @@ mod tests {
                     attribution: None,
                     ignored: false,
                     pinned: true,
+                    check_cmd: None,
+                    update_cmd: None,
                 },
             )]
             .into_iter()

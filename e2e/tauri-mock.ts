@@ -91,7 +91,8 @@ export function installTauriMock(state: MockState): void {
       case "cli_rescan":
         return true
       case "cli_check_updates":
-      case "cli_run_action": {
+      case "cli_run_action":
+      case "cli_run_user_command": {
         // 模拟引擎行为：结果落盘后广播 cli-event（前端据此重拉快照清 spinner）。
         // 延迟广播留出可观测的"进行中"窗口——同步 emit 会让 spinner 出现即消失
         const seq = ++cliSeq

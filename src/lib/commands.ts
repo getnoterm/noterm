@@ -79,4 +79,8 @@ export const api = {
   /** 执行工具动作（更新/卸载；仅 GUI 入口，结果错误 reject 回 toast） */
   cliRunAction: (key: string, action: "update" | "uninstall") =>
     invoke<void>("cli_run_action", { key, action }),
+
+  /** 执行人工层自定义命令（check 返回解析/原始结果文本；仅 GUI 入口） */
+  cliRunUserCommand: (key: string, kind: "check" | "update") =>
+    invoke<string>("cli_run_user_command", { key, kind }),
 }

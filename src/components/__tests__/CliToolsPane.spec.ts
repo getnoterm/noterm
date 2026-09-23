@@ -25,6 +25,7 @@ vi.mock("@/lib/commands", () => ({
     cliCheckUpdates: vi.fn(async () => {}),
     cliSetUser: vi.fn(async () => {}),
     cliRunAction: vi.fn(async () => {}),
+    cliRunUserCommand: vi.fn(async () => ""),
   },
 }))
 
@@ -47,6 +48,7 @@ function entry(partial: EntryFixture = {}): CliEntry {
       ...tool,
     },
     status: "update_available",
+    checkable: true,
     pinned: false,
     ...rest,
   } as CliEntry
