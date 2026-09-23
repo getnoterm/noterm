@@ -1122,6 +1122,15 @@ fn parse_latest_version_prefers_keyword_then_max() {
         parse_latest_version("Current: 1.9.6\nNew: 1.14.0\n").as_deref(),
         Some("1.14.0")
     );
+    // 箭头升级行（dws upgrade --check 真例缩样）：箭头后的版本号即答案，
+    // 即便发布说明正文提到更高的 beta 号（箭头信号优先于取最大值）
+    let dws = "  检查更新...\n\n  新版本可用:  v1.0.60 → v1.0.62\n  发布日期:    2026-09-16\n  更新内容:\n    • This stable release promotes the sealed v1.0.62-beta.8 baseline.\n\n  运行 dws upgrade 进行升级\n";
+    assert_eq!(parse_latest_version(dws).as_deref(), Some("1.0.62"));
+    // 已是最新时的输出：关键词行给出 latest==current（状态判"已是最新"）
+    assert_eq!(
+        parse_latest_version("已是最新版本 v1.0.62\n").as_deref(),
+        Some("1.0.62")
+    );
     // 单行输出照常
     assert_eq!(parse_latest_version("2.5.0\n").as_deref(), Some("2.5.0"));
     // 解析不出 → None
@@ -1320,30 +1329,53 @@ async fn probe_version(path: &str, shell_path: &str, timeout_secs: u64) -> Optio
     None
 }
 
+/// 行内的全部点分版本 token（`v1.0.60 → v1.0.62` → ["1.0.60", "1.0.62"]）
+fn version_tokens(line: &str) -> Vec<String> {
+    line.split_whitespace()
+        .filter_map(|tok| {
+            let t = tok.trim_start_matches('v');
+            (t.split('.').count() > 1
+                && t.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && t.len() <= 24)
+                .then(|| t.to_string())
+        })
+        .collect()
+}
+
 /// 从**自检命令**输出取最新版本号。这类输出常是多行且第一行是当前版本
 /// （tapd-cli：`Current: 1.9.6` / `Latest : 1.14.0`）——只看首行会把当前
-/// 版本当成最新版（真机踩过）。两层策略：
+/// 版本当成最新版（真机踩过）。三层策略：
 /// 1. 含 latest/最新 关键词的行优先（该行的点分版本号即答案）；
-/// 2. 无关键词行 → 取全输出所有点分版本号的**最大值**（Current 与 Latest
-///    并存时最大者即最新版）。解析不出 → None（不硬猜）。
+/// 2. **箭头升级行**（`新版本可用: v1.0.60 → v1.0.62`，dws 真例）——箭头后
+///    的版本号就是答案（取全行最后一个版本 token，关键词策略盖不过它时
+///    它优先于取最大值：发布说明正文可能提到更高的 beta 号）；
+/// 3. 无以上信号 → 取全输出所有点分版本号的**最大值**。解析不出 → None
+///    （不硬猜）。
 pub(crate) fn parse_latest_version(text: &str) -> Option<String> {
     let mut all: Vec<String> = Vec::new();
+    let mut arrow: Option<String> = None;
     for line in text.lines() {
         let lower = line.to_lowercase();
         let keyword = lower.contains("latest") || line.contains("最新");
-        if let Some(v) = parse_version_line(line) {
-            if keyword {
-                return Some(v);
-            }
-            all.push(v);
+        let versions = version_tokens(line);
+        if let (true, Some(first)) = (keyword, versions.first()) {
+            return Some(first.clone());
+        }
+        if (line.contains('→') || line.contains("->")) && versions.len() >= 2 && arrow.is_none() {
+            arrow = versions.last().cloned();
+        }
+        if let Some(v) = versions.first() {
+            all.push(v.clone());
         }
     }
-    all.into_iter().reduce(|a, b| {
-        if super::status::compare_version(&b, &a) == std::cmp::Ordering::Greater {
-            b
-        } else {
-            a
-        }
+    arrow.or_else(|| {
+        all.into_iter().reduce(|a, b| {
+            if super::status::compare_version(&b, &a) == std::cmp::Ordering::Greater {
+                b
+            } else {
+                a
+            }
+        })
     })
 }
 
