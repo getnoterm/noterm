@@ -67,6 +67,22 @@ pub fn action_command(
             program: "npm".into(),
             args: vec!["uninstall".into(), "-g".into(), pkg.into()],
         }),
+        (CliSource::Pnpm, CliAction::Update) => Some(ActionCommand {
+            program: "pnpm".into(),
+            args: vec!["add".into(), "-g".into(), format!("{pkg}@latest")],
+        }),
+        (CliSource::Pnpm, CliAction::Uninstall) => Some(ActionCommand {
+            program: "pnpm".into(),
+            args: vec!["remove".into(), "-g".into(), pkg.into()],
+        }),
+        (CliSource::Bun, CliAction::Update) => Some(ActionCommand {
+            program: "bun".into(),
+            args: vec!["add".into(), "-g".into(), format!("{pkg}@latest")],
+        }),
+        (CliSource::Bun, CliAction::Uninstall) => Some(ActionCommand {
+            program: "bun".into(),
+            args: vec!["remove".into(), "-g".into(), pkg.into()],
+        }),
         (CliSource::Cargo, CliAction::Update) => Some(ActionCommand {
             program: "cargo".into(),
             // 不加 --locked：升级场景恰恰要更新锁外依赖
@@ -138,6 +154,7 @@ mod tests {
         for source in [
             CliSource::Pipx,
             CliSource::Go,
+            CliSource::Npx,
             CliSource::Standalone,
             CliSource::Unknown,
         ] {
@@ -150,6 +167,22 @@ mod tests {
         }
         // 空包名同样拒绝
         assert!(action_command(CliSource::Homebrew, "  ", CliAction::Update).is_none());
+    }
+
+    /// npm 系三通道（npm/pnpm/bun）命令各自正确——归因准头直接决定升级
+    /// 落到哪个包管理器（npm -g 装不进 pnpm 的目录，会留下双份旧版）
+    #[test]
+    fn npm_family_commands_route_to_their_manager() {
+        let pnpm_up = action_command(CliSource::Pnpm, "prettier", CliAction::Update).unwrap();
+        assert_eq!(pnpm_up.program, "pnpm");
+        assert_eq!(pnpm_up.args, vec!["add", "-g", "prettier@latest"]);
+        let bun_up = action_command(CliSource::Bun, "prettier", CliAction::Update).unwrap();
+        assert_eq!(bun_up.program, "bun");
+        assert_eq!(bun_up.args, vec!["add", "-g", "prettier@latest"]);
+        let pnpm_rm = action_command(CliSource::Pnpm, "prettier", CliAction::Uninstall).unwrap();
+        assert_eq!(pnpm_rm.args, vec!["remove", "-g", "prettier"]);
+        let bun_rm = action_command(CliSource::Bun, "prettier", CliAction::Uninstall).unwrap();
+        assert_eq!(bun_rm.args, vec!["remove", "-g", "prettier"]);
     }
 
     #[test]

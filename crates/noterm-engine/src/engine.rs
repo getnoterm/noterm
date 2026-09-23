@@ -268,6 +268,14 @@ impl Engine {
         self.cli.set_user(key, patch)
     }
 
+    /// 集成测试专用：直接植入一个工具条目（server 侧测试需要造带包语义的
+    /// 可查工具，而扫描/上报路径都到不了那个形状）。生产代码不得调用。
+    #[doc(hidden)]
+    pub fn seed_cli_tool(&self, tool: crate::cli::CliTool) {
+        self.cli
+            .apply_scan(HashMap::from([(tool.key.clone(), tool)]));
+    }
+
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
     /// 覆盖全部来源/状态/多 bin 包/归因形态，供 UI 验收与二期动作联调——
     /// 不动真实扫描结果、不写人工层。幂等：重复调用不产生重复条目。
@@ -294,6 +302,9 @@ impl Engine {
                 bins,
                 version: version.map(str::to_string),
                 latest: latest.map(str::to_string),
+                checked_at_ms: None,
+                repository: None,
+                install_cmd: None,
                 installed_at_ms: Some(now - installed_days_ago * day),
                 attribution,
             }
@@ -1585,6 +1596,9 @@ mod tests {
             bins: None,
             version: Some("1.0.0".into()),
             latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
             installed_at_ms: None,
             attribution: crate::cli::Attribution::unknown(),
         };

@@ -24,7 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use noterm_engine::{Actor, CliSource, Engine, ProjectConfig};
+use noterm_engine::{Actor, Engine, ProjectConfig};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -349,46 +349,75 @@ async fn cli_check_updates(
     let engine = Arc::clone(&state.engine);
     let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
-        check_latest_once(&engine, &registry, keys.as_deref()).await;
+        // HTTP 入口走节流（agent 反复触发不能打爆 GitHub 限流）；GUI 手动
+        // 检查经 Tauri 命令直查不节流
+        check_latest_once(&engine, &registry, keys.as_deref(), false).await;
     });
     ok(json!({ "started": true }))
 }
 
-/// 一次最新版检查：按来源分组查注册表，结果写回引擎（None = 未查到，
-/// 显式覆盖旧值——重新检查后"未检查"是诚实状态）。
+/// 一次最新版检查：按**版本来源**（VersionSource，与安装来源解耦）分组查询，
+/// 结果写回引擎（None = 未查到，显式覆盖旧值——重新检查后"未检查"是诚实状态）。
 /// `keys` 过滤只查个别工具（单工具入口）；None = 全部。
+/// `force=false`（HTTP/agent 触发）时 TTL 节流：checked_at 在 6h 内的跳过，
+/// GitHub 未认证限流 60 次/时/IP，批量端点不能每次全量打过去；GUI 手动
+/// 检查传 force=true 不受限（用户意图明确，单次代价可接受）。
 pub async fn check_latest_once(
     engine: &Arc<Engine>,
     registry: &Arc<cli_registry::Registry>,
     keys: Option<&[String]>,
+    force: bool,
 ) {
+    const LATEST_TTL_MS: u64 = 6 * 3600 * 1000;
     let snapshot = engine.cli_snapshot();
-    let mut by_source: HashMap<CliSource, Vec<(String, String)>> = HashMap::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    // 版本来源 → {ident（包名/仓库）→ 身份键}；checkable 判定与分派同源
+    //（引擎单点 version_source，server 不再自己按 CliSource 猜）
+    let mut by_target: HashMap<noterm_engine::VersionSource, HashMap<String, Vec<String>>> =
+        HashMap::new();
     for entry in &snapshot.tools {
         if keys.is_some_and(|ks| !ks.contains(&entry.tool.key)) {
             continue;
         }
-        if let Some(pkg) = &entry.tool.package
-            && !pkg.is_empty()
+        if !force
+            && entry
+                .tool
+                .checked_at_ms
+                .is_some_and(|at| now.saturating_sub(at) < LATEST_TTL_MS)
         {
-            by_source
-                .entry(entry.tool.source)
-                .or_default()
-                .push((entry.tool.key.clone(), pkg.clone()));
+            continue;
         }
+        let Some(target) =
+            noterm_engine::cli::status::version_source(&entry.tool, entry.repo_url.as_deref())
+        else {
+            continue;
+        };
+        let ident = match &target {
+            noterm_engine::VersionSource::GitRepo { repo, .. } => repo.clone(),
+            _ => entry.tool.package.clone().unwrap_or_default(),
+        };
+        if ident.is_empty() {
+            continue;
+        }
+        by_target
+            .entry(target)
+            .or_default()
+            .entry(ident)
+            .or_default()
+            .push(entry.tool.key.clone());
     }
     let mut latest: HashMap<String, Option<String>> = HashMap::new();
-    for (source, list) in by_source {
-        let packages: Vec<String> = {
-            let mut seen = std::collections::HashSet::new();
-            list.iter()
-                .map(|(_, pkg)| pkg.clone())
-                .filter(|p| seen.insert(p.clone()))
-                .collect()
-        };
-        let found = registry.fetch_latest(source, &packages).await;
-        for (key, pkg) in list {
-            latest.insert(key, found.get(&pkg).cloned().flatten());
+    for (target, ident_map) in by_target {
+        let idents: Vec<String> = ident_map.keys().cloned().collect();
+        let found = registry.fetch_latest(&target, &idents).await;
+        for (ident, tool_keys) in ident_map {
+            let value = found.get(&ident).cloned().flatten();
+            for key in tool_keys {
+                latest.insert(key, value.clone());
+            }
         }
     }
     if !latest.is_empty() {

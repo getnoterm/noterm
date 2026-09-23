@@ -64,6 +64,9 @@ mod tests {
                 bins: None,
                 version: Some("2.97.0".into()),
                 latest: Some("2.101.0".into()),
+                checked_at_ms: Some(1),
+                repository: None,
+                install_cmd: None,
                 installed_at_ms: Some(1),
                 attribution: Attribution::unknown(),
             }],
@@ -79,6 +82,7 @@ mod tests {
                     pinned: true,
                     check_cmd: None,
                     update_cmd: None,
+                    repo_url: None,
                 },
             )]
             .into_iter()

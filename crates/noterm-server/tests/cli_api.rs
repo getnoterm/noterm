@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{Router, routing::get};
-use noterm_engine::{CliSource, Engine};
+use noterm_engine::{Engine, VersionSource};
 use noterm_server::{build_router, check_latest_once, cli_registry::Registry};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -148,23 +148,21 @@ async fn registry_adapters_query_stub() {
         format!("{base}/crates"),
         format!("{base}/brew"),
     );
+    // 分派键是版本来源（与安装来源解耦）：npm/pnpm/bun/npx 都走 NpmRegistry
     let npm = registry
-        .fetch_latest(CliSource::Npm, &["foo".to_string()])
+        .fetch_latest(&VersionSource::NpmRegistry, &["foo".to_string()])
         .await;
     assert_eq!(npm.get("foo").unwrap().as_deref(), Some("9.9.9"));
     let cargo = registry
-        .fetch_latest(CliSource::Cargo, &["bar".to_string()])
+        .fetch_latest(&VersionSource::CratesIo, &["bar".to_string()])
         .await;
     assert_eq!(cargo.get("bar").unwrap().as_deref(), Some("1.2.3"));
     let brew = registry
-        .fetch_latest(CliSource::Homebrew, &["gh".to_string()])
+        .fetch_latest(&VersionSource::BrewApi, &["gh".to_string()])
         .await;
     assert_eq!(brew.get("gh").unwrap().as_deref(), Some("4.5.6"));
-    // 无注册表的来源整批 None（诚实：查不到就是查不到）
-    let plain = registry
-        .fetch_latest(CliSource::Standalone, &["dws".to_string()])
-        .await;
-    assert!(plain.get("dws").unwrap().is_none());
+    // 无版本来源的工具（standalone 无仓库地址）在引擎侧 version_source 就
+    // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
 
 #[tokio::test]
@@ -197,7 +195,8 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
         format!("{base}/brew"),
     ));
     engine.report_cli_install("x", Some("x"), Some("1.0.0"), "T");
-    check_latest_once(&engine, &registry, None).await;
+    // force=true（GUI 语义）：无 checked_at 时两态等价；节流路径见下方专项
+    check_latest_once(&engine, &registry, None, true).await;
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.latest, None);
     assert_eq!(snap.tools[0].status, None);
@@ -210,5 +209,76 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     assert_eq!(
         snap2.tools[0].status,
         Some(noterm_engine::CliStatus::UpdateAvailable)
+    );
+}
+
+/// TTL 节流：HTTP/agent 入口（force=false）在 checked_at 后 6h 内不重查——
+/// GitHub 未认证限流 60 次/时/IP，agent 反复触发批量端点不能每次全量打；
+/// GUI 手动检查（force=true，Tauri 命令路径）不受限
+#[tokio::test]
+async fn check_latest_once_throttles_http_path_within_ttl() {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/npm/{pkg}/latest",
+        get(move |_p: axum::extract::Path<String>| {
+            let h = Arc::clone(&h);
+            async move {
+                h.fetch_add(1, AtomicOrdering::SeqCst);
+                axum::Json(json!({ "version": "9.9.9" }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Arc::new(Registry::with_bases(
+        format!("http://{addr}/npm"),
+        format!("http://{addr}/crates"),
+        format!("http://{addr}/brew"),
+    ));
+
+    let engine = Arc::new(Engine::new(None));
+    engine.seed_cli_tool(noterm_engine::CliTool {
+        key: "npm:a:a".into(),
+        name: "a".into(),
+        path: String::new(),
+        source: noterm_engine::CliSource::Npm,
+        package: Some("a".into()),
+        bins: None,
+        version: Some("1.0.0".into()),
+        latest: None,
+        checked_at_ms: None,
+        repository: None,
+        install_cmd: None,
+        installed_at_ms: None,
+        attribution: noterm_engine::Attribution::unknown(),
+    });
+
+    // GUI 语义首查：真打注册表
+    check_latest_once(&engine, &registry, None, true).await;
+    assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
+    let snap = engine.cli_snapshot();
+    assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("9.9.9"));
+    let checked_at = snap.tools[0].tool.checked_at_ms.expect("检查后盖时间戳");
+
+    // HTTP 语义重查（刚查过，TTL 内）：跳过——桩计数不涨、时间戳不动
+    check_latest_once(&engine, &registry, None, false).await;
+    assert_eq!(hits.load(AtomicOrdering::SeqCst), 1, "TTL 内不重复打注册表");
+    let snap = engine.cli_snapshot();
+    assert_eq!(snap.tools[0].tool.checked_at_ms, Some(checked_at));
+
+    // GUI 语义重查：force 语义必查（时间戳刷新）
+    check_latest_once(&engine, &registry, None, true).await;
+    assert_eq!(hits.load(AtomicOrdering::SeqCst), 2);
+    assert!(
+        engine.cli_snapshot().tools[0].tool.checked_at_ms.unwrap() >= checked_at,
+        "强制检查刷新时间戳"
     );
 }
