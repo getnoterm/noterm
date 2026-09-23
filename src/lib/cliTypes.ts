@@ -45,6 +45,8 @@ export interface CliTool {
   /** 归因捕获的安装命令原文（仓库类工具的复制式升级建议） */
   install_cmd?: string
   installed_at_ms?: number
+  /** Homebrew cask（Caskroom 软链认定）：升级/卸载命令带 --cask */
+  cask?: boolean
   attribution: Attribution
 }
 
