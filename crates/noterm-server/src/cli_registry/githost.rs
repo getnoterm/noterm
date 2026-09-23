@@ -58,23 +58,33 @@ async fn git_tags_latest(url: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut best: Option<String> = None;
-    for line in text.lines() {
-        let Some((_, refname)) = line.split_once('\t') else {
-            continue;
-        };
-        let Some(tag) = refname.strip_prefix("refs/tags/") else {
-            continue;
-        };
-        if let Some(v) = tag_to_version(tag)
-            && best
-                .as_ref()
-                .is_none_or(|b| compare_version(&v, b) == Ordering::Greater)
-        {
-            best = Some(v);
+    let versions = text.lines().filter_map(|line| {
+        let (_, refname) = line.split_once('\t')?;
+        refname.strip_prefix("refs/tags/").and_then(tag_to_version)
+    });
+    pick_latest_version(versions)
+}
+
+/// 从 tag 版本集合里选最新：**优先稳定版**（不含 `-` 预发布后缀）——
+/// 仓库只发过 beta tag 时才把预发布当最新。GitHub API 的 `releases/latest`
+/// 本就不返回 prerelease，ls-remote 兜底必须对齐这个语义，否则用户会被
+/// "有新版本 → 1.0.63-beta.3" 引去装 beta（真机 dws 案例）。
+fn pick_latest_version(versions: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut best_stable: Option<String> = None;
+    let mut best_any: Option<String> = None;
+    let better = |v: &str, b: &Option<String>| {
+        b.as_ref()
+            .is_none_or(|x| compare_version(v, x) == Ordering::Greater)
+    };
+    for v in versions {
+        if !v.contains('-') && better(&v, &best_stable) {
+            best_stable = Some(v.clone());
+        }
+        if better(&v, &best_any) {
+            best_any = Some(v);
         }
     }
-    best
+    best_stable.or(best_any)
 }
 
 /// 查询入口：按 host 分派（repo 字段两态的语义见模块头注释）
@@ -148,5 +158,32 @@ mod tests {
             Ordering::Greater,
             "tag 排序依赖 compare_version 的数值语义"
         );
+    }
+
+    /// 预发布 tag 不抢占稳定版；仓库只发过预发布时才用预发布
+    #[test]
+    fn latest_picking_prefers_stable_over_prerelease() {
+        // 稳定与 beta 并存 → 取最大稳定版（beta.3 版本号再高也不抢）
+        assert_eq!(
+            pick_latest_version(["1.0.60", "1.0.63-beta.3", "1.0.62"].map(str::to_string))
+                .as_deref(),
+            Some("1.0.62")
+        );
+        // 只有预发布 tag → 取最大预发布（诚实：它就是能装的最新版；
+        // 预发布之间正常比版本号，1.0.64-rc.1 > 1.0.63-beta.3）
+        assert_eq!(
+            pick_latest_version(
+                ["1.0.63-beta.2", "1.0.63-beta.3", "1.0.64-rc.1"].map(str::to_string)
+            )
+            .as_deref(),
+            Some("1.0.64-rc.1")
+        );
+        // 有任何稳定版就不推预发布（老稳定 + 新 beta → 稳定版即最新）
+        assert_eq!(
+            pick_latest_version(["1.0.60", "1.0.63-beta.2", "1.0.63-beta.3"].map(str::to_string))
+                .as_deref(),
+            Some("1.0.60")
+        );
+        assert_eq!(pick_latest_version(Vec::new()), None);
     }
 }

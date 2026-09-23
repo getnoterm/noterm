@@ -147,14 +147,15 @@ function registryUrl(tool: CliTool, repoUrl?: string): string | null {
     }
   }
   // 包语义缺席（独立/未知来源）或无注册表：配了仓库地址 → releases 页
-  //（github/cnb 拼得到路径，其余 host 回仓库主页）
-  if (repoUrl) {
-    const r = repoUrl.replace(/\/+$/, "")
-    if (/^(https?:\/\/)?(www\.)?github\.com\//i.test(r)) return `${normalizeUrl(r)}/releases`
-    if (/^(https?:\/\/)?(www\.)?cnb\.cool\//i.test(r)) return `${normalizeUrl(r)}/-/releases`
-    return normalizeUrl(r)
-  }
-  return null
+  return repoUrl ? repoUrlToLink(repoUrl) : null
+}
+
+/** 仓库地址 → releases 页（github/cnb 拼得到路径，其余 host 回仓库主页） */
+function repoUrlToLink(url: string): string {
+  const r = url.replace(/\/+$/, "")
+  if (/^(https?:\/\/)?(www\.)?github\.com\//i.test(r)) return `${normalizeUrl(r)}/releases`
+  if (/^(https?:\/\/)?(www\.)?cnb\.cool\//i.test(r)) return `${normalizeUrl(r)}/-/releases`
+  return normalizeUrl(r)
 }
 
 function normalizeUrl(input: string): string {
@@ -169,6 +170,17 @@ const registryLink = computed(() => {
 function openRegistry() {
   const s = selected.value
   const url = s ? registryUrl(s.tool, s.repo_url) : null
+  if (url) void openExternal(url)
+}
+
+/** 右栏仓库卡的 releases 链接（只按仓库算，与包语义无关——包卡与仓库卡各链各的） */
+const repoLink = computed(() => {
+  const r = selected.value?.repo_url
+  return r ? repoUrlToLink(r) : null
+})
+
+function openRepoLink() {
+  const url = repoLink.value
   if (url) void openExternal(url)
 }
 
@@ -742,36 +754,38 @@ defineExpose({
                 @keydown.esc.stop.prevent="cancelNoteEdit"
               />
             </div>
-            <!-- 自定义命令配置（仅无更新源工具）：即点即编，空串清除 -->
-            <template v-if="!selected.checkable">
-              <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-                <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCheckCmd") }}</span>
-                <button
-                  v-if="cmdEditing !== 'check'"
-                  type="button"
-                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
-                  :class="selected.check_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
-                  :title="selected.check_cmd || t('cli.checkCmdHint')"
-                  @click="startCmdEdit('check')"
-                >
-                  {{ selected.check_cmd || t("cli.checkCmdHint") }}
-                </button>
-                <input
-                  v-else
-                  ref="cmdInputRef"
-                  v-model="cmdDraft"
-                  type="text"
-                  class="field-input h-7 w-full font-mono text-[12px]"
-                  :placeholder="t('cli.checkCmdHint')"
-                  @blur="saveCmdEdit"
-                  @keydown.enter.prevent="saveCmdEdit"
-                  @keydown.esc.stop.prevent="cmdEditing = null"
-                />
-              </div>
-              <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-                <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoUpdateCmd") }}</span>
-                <button
-                  v-if="cmdEditing !== 'update'"
+            <!-- 自定义命令配置：即点即编，空串清除。
+                 检查命令只对无更新源工具出现（registry/仓库已是检查通道，配了也不被用）；
+                 升级命令对一切无包管理器升级通道的来源开放——独立/未知/pipx/go/npx，
+                 以及配了仓库地址的工具（如 dws：配上 `dws upgrade` 后 TitleBar ⬇ 即出现） -->
+            <div v-if="!selected.checkable" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCheckCmd") }}</span>
+              <button
+                v-if="cmdEditing !== 'check'"
+                type="button"
+                class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
+                :class="selected.check_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                :title="selected.check_cmd || t('cli.checkCmdHint')"
+                @click="startCmdEdit('check')"
+              >
+                {{ selected.check_cmd || t("cli.checkCmdHint") }}
+              </button>
+              <input
+                v-else
+                ref="cmdInputRef"
+                v-model="cmdDraft"
+                type="text"
+                class="field-input h-7 w-full font-mono text-[12px]"
+                :placeholder="t('cli.checkCmdHint')"
+                @blur="saveCmdEdit"
+                @keydown.enter.prevent="saveCmdEdit"
+                @keydown.esc.stop.prevent="cmdEditing = null"
+              />
+            </div>
+            <div v-if="!actionSupported(selected.tool)" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoUpdateCmd") }}</span>
+              <button
+                v-if="cmdEditing !== 'update'"
                   type="button"
                   class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
                   :class="selected.update_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
@@ -791,15 +805,14 @@ defineExpose({
                   @keydown.enter.prevent="saveCmdEdit"
                   @keydown.esc.stop.prevent="cmdEditing = null"
                 />
-              </div>
-            </template>
+            </div>
           </div>
         </section>
 
-        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 含哪些命令 +
-             常用指令（可复制）。独立工具配置了自定义命令时也出栏 -->
+        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 版本来源仓库 +
+             常用指令（可复制）。独立工具配了仓库或自定义命令时也出栏 -->
         <aside
-          v-if="selected.tool.package || railCommands.length > 0"
+          v-if="selected.tool.package || selected.repo_url || railCommands.length > 0"
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
           <section v-if="railCommands.length > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
@@ -817,7 +830,20 @@ defineExpose({
               </div>
             </div>
           </section>
-          <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+          <section v-if="selected.repo_url" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.repoCard") }}</h3>
+            <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.repo_url }}</p>
+            <a
+              v-if="repoLink"
+              :href="repoLink"
+              class="mt-2 flex w-fit items-center gap-1 text-[11.5px] text-accent hover:underline"
+              @click.prevent="openRepoLink"
+            >
+              {{ t("cli.viewReleases") }}
+              <span aria-hidden="true">↗</span>
+            </a>
+          </section>
+          <section v-if="selected.tool.package" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.infoPackage") }}</h3>
             <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</p>
             <a
