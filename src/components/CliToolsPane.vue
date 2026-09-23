@@ -907,8 +907,14 @@ defineExpose({
               >{{ t(STATUS_META[entry.status].label) }}</span>
             </span>
             <!-- 副行：备注与包名共存（备注是人话、包名是身份，都不该被挤掉）；
-                 包名与命令同名时无信息量，省略 -->
-            <span class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted" :class="entry.note ? '' : 'font-mono'" :title="listSubline(entry)">
+                 包名与命令同名时无信息量，省略。两者皆空时整行不渲染——
+                 占位空槽会把名称顶得偏离其它列的垂直中线（2026-09-23 验收） -->
+            <span
+              v-if="listSubline(entry)"
+              class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted"
+              :class="entry.note ? '' : 'font-mono'"
+              :title="listSubline(entry)"
+            >
               {{ listSubline(entry) }}
             </span>
           </span>
