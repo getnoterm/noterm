@@ -220,9 +220,12 @@ const cliSourceGroups = computed(() => {
   const LABELS: { tag: CliSource; label: string }[] = [
     { tag: "homebrew", label: "Homebrew" },
     { tag: "npm", label: "npm" },
+    { tag: "pnpm", label: "pnpm" },
+    { tag: "bun", label: "Bun" },
     { tag: "cargo", label: "Cargo" },
     { tag: "pipx", label: "pipx" },
     { tag: "go", label: "Go" },
+    { tag: "npx", label: "npx" },
     { tag: "standalone", label: "独立安装" },
   ]
   const counts = clitools.sourceCounts

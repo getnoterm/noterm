@@ -69,10 +69,15 @@ fn from_evidence(e: &Evidence) -> Attribution {
 /// 历史中命中的一条安装命令
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryHit {
-    /// 目标名（npm 包名 / brew formula / cargo crate / pipx 包）
+    /// 目标名（npm 包名 / brew formula / cargo crate / pipx 包）；
+    /// **脚本安装时为空**——curl|sh 装什么由脚本决定，命令不点名目标，
+    /// 交给 scan 侧"仓库尾段含 bin 名 + 时间窗"配对
     pub target: String,
     pub command: String,
     pub at_ms: Option<u64>,
+    /// 脚本安装（curl … | sh）捕获的仓库 URL（解析得出仓库身份才记录；
+    /// get.deno.land 这类落地页解析不出，不产生证据）
+    pub script_repo: Option<String>,
 }
 
 /// 解析 zsh 交互历史，抽取全局安装命令。
@@ -93,7 +98,7 @@ pub fn parse_history(text: &str) -> Vec<HistoryHit> {
                 pending = Some(cmd);
                 continue;
             }
-            if let Some(hit) = match_install_command(&cmd, None) {
+            if let Some(hit) = match_any_install(&cmd, None) {
                 hits.push(hit);
             }
             continue;
@@ -106,7 +111,7 @@ pub fn parse_history(text: &str) -> Vec<HistoryHit> {
             pending = Some(head);
             continue;
         }
-        if let Some(hit) = match_install_command(&command, ts) {
+        if let Some(hit) = match_any_install(&command, ts) {
             hits.push(hit);
         }
     }
@@ -130,7 +135,15 @@ fn split_history_line(line: &str) -> (Option<u64>, Option<String>) {
     (ts, Some(command.to_string()))
 }
 
-/// 从一条命令里识别全局安装并抽出目标名
+/// 从一条命令里识别安装证据：先按包管理器形态抽目标名，抽不到再按
+/// curl|sh 脚本安装解析（两类证据在 scan 侧分开消费）
+fn match_any_install(command: &str, at_ms: Option<u64>) -> Option<HistoryHit> {
+    if let Some(hit) = match_install_command(command, at_ms) {
+        return Some(hit);
+    }
+    match_script_install(command, at_ms)
+}
+
 fn match_install_command(command: &str, at_ms: Option<u64>) -> Option<HistoryHit> {
     let tokens: Vec<&str> = command.split_whitespace().collect();
     let target = install_target(&tokens)?;
@@ -138,6 +151,38 @@ fn match_install_command(command: &str, at_ms: Option<u64>) -> Option<HistoryHit
         target: target.to_string(),
         command: command.to_string(),
         at_ms,
+        script_repo: None,
+    })
+}
+
+/// `curl -fsSL <url> | sh` / `wget -qO- <url> | bash`（含 `| sudo sh` 形态）：
+/// 提取首个 URL，能从中回推出 git 仓库的（raw.githubusercontent、github
+/// releases、cnb 的 /-/ 路径……）记一条脚本安装证据。URL 解析不出仓库的
+/// （get.deno.land 等自建落地页）不记——回推不出版本通道，证据无下游。
+fn match_script_install(command: &str, at_ms: Option<u64>) -> Option<HistoryHit> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let pipes_to_shell = tokens.windows(2).any(|w| {
+        if w[0] != "|" {
+            return false;
+        }
+        matches!(w[1], "sh" | "bash" | "zsh" | "sudo")
+    });
+    if !pipes_to_shell {
+        return None;
+    }
+    if !tokens.iter().any(|t| *t == "curl" || *t == "wget") {
+        return None;
+    }
+    let url = tokens
+        .iter()
+        .find(|t| t.starts_with("http://") || t.starts_with("https://"))?
+        .trim_matches(|c| c == '"' || c == '\'');
+    super::parse_repo_url(url)?;
+    Some(HistoryHit {
+        target: String::new(),
+        command: command.to_string(),
+        at_ms,
+        script_repo: Some(url.to_string()),
     })
 }
 
@@ -322,6 +367,30 @@ mod tests {
         );
     }
 
+    /// curl|sh 脚本安装：能回推出仓库的记证据（target 空 + script_repo 有值），
+    /// 回推不出的（get.deno.land）不记；包管理器命令优先于脚本解析
+    #[test]
+    fn history_parses_script_installs() {
+        let text = ": 1758000000:0;curl -fsSL https://cnb.cool/tapd.cn/skills/tapd-cli/-/git/raw/main/install.sh | sh\n\
+                    : 1758000100:0;curl -fsSL https://get.deno.land/install.sh | sh\n\
+                    : 1758000200:0;wget -qO- https://raw.githubusercontent.com/o/r/main/x.sh | sudo bash\n\
+                    : 1758000300:0;curl -fsSL https://github.com/o/r/releases/download/v1/install.sh -o /tmp/i.sh";
+        let hits = parse_history(text);
+        // 第四条没有管道到 shell——只是下载，不算安装证据
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].target, "");
+        assert_eq!(
+            hits[0].script_repo.as_deref(),
+            Some("https://cnb.cool/tapd.cn/skills/tapd-cli/-/git/raw/main/install.sh")
+        );
+        assert_eq!(
+            hits[1].script_repo.as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/main/x.sh")
+        );
+        // 从回推出的仓库能解析出身份（scan 侧据此配对工具）
+        assert!(super::super::parse_repo_url(hits[0].script_repo.as_deref().unwrap()).is_some());
+    }
+
     #[test]
     fn history_scoped_package_keeps_scope() {
         let hits = parse_history("npm install -g @anthropic-ai/claude-code");
@@ -330,7 +399,6 @@ mod tests {
         let hits = parse_history(": 1:0;npm i -g pnpm@10.2.0");
         assert_eq!(hits[0].target, "pnpm");
     }
-
     #[test]
     fn npm_log_parses_argv() {
         let text = "0 silly logfile cleaning\n\

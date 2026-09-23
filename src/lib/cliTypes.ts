@@ -3,7 +3,17 @@
  * （snake_case；新增来源 additive，前端遇到未知来源按 unknown 兜底）。
  */
 
-export type CliSource = "homebrew" | "npm" | "cargo" | "pipx" | "go" | "standalone" | "unknown"
+export type CliSource =
+  | "homebrew"
+  | "npm"
+  | "pnpm"
+  | "bun"
+  | "cargo"
+  | "pipx"
+  | "go"
+  | "npx"
+  | "standalone"
+  | "unknown"
 
 export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ignored"
 
@@ -28,6 +38,12 @@ export interface CliTool {
   bins?: string[]
   version?: string
   latest?: string
+  /** 上次最新版检查时间（节流依据；与 latest 同生共死） */
+  checked_at_ms?: number
+  /** 归因推断的来源仓库（curl|sh 安装证据；人工层 repo_url 优先） */
+  repository?: string
+  /** 归因捕获的安装命令原文（仓库类工具的复制式升级建议） */
+  install_cmd?: string
   installed_at_ms?: number
   attribution: Attribution
 }
@@ -35,10 +51,12 @@ export interface CliTool {
 /** 快照条目：引擎算好状态与人工层字段，前端直接消费 */
 export interface CliEntry {
   tool: CliTool
-  /** None/undefined = 无更新源（独立安装等），任何状态都是谎话——不显示徽章 */
+  /** None/undefined = 无更新源（未配仓库地址的独立安装等），任何状态都是谎话 */
   status: CliStatus | null
-  /** 有更新源可查（引擎单点判定；前端据此显隐检查类控件） */
+  /** 有更新源可查（注册表或 git 仓库；引擎单点判定，前端据此显隐检查类控件） */
   checkable?: boolean
+  /** 生效的版本来源仓库（人工层 repo_url > 自动层推断；None = 未认定） */
+  repo_url?: string
   note?: string
   pinned: boolean
   /** 人工层自定义命令（独立工具的自检/自升级通道） */
@@ -79,4 +97,6 @@ export interface CliUserPatch {
   /** 自定义检查/升级命令；空串 = 清除 */
   check_cmd?: string
   update_cmd?: string
+  /** 版本来源仓库（github.com/o/r 等，可缺 scheme）；空串 = 清除（回退自动层） */
+  repo_url?: string
 }

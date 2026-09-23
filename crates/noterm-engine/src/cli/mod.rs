@@ -35,9 +35,16 @@ use tokio::sync::broadcast;
 pub enum CliSource {
     Homebrew,
     Npm,
+    /// pnpm 全局（`pnpm add -g`；pnpm v7+ 落在 PNPM_HOME，bin 是指向
+    /// global/.pnpm 虚拟存储的软链）
+    Pnpm,
+    /// bun 全局（`bun add -g`；bins 在 ~/.bun/bin，包在 ~/.bun/install/global）
+    Bun,
     Cargo,
     Pipx,
     Go,
+    /// npx 缓存里的包（~/.npm/_npx；不在 PATH 上，版本事实在缓存 package.json）
+    Npx,
     /// 独立二进制 / 官方安装脚本落下、不属于任何已知包管理器
     Standalone,
     Unknown,
@@ -49,13 +56,110 @@ impl CliSource {
         match self {
             Self::Homebrew => "brew",
             Self::Npm => "npm",
+            Self::Pnpm => "pnpm",
+            Self::Bun => "bun",
             Self::Cargo => "cargo",
             Self::Pipx => "pipx",
             Self::Go => "go",
+            Self::Npx => "npx",
             Self::Standalone => "bin",
             Self::Unknown => "unknown",
         }
     }
+}
+
+/// git 托管平台（最新版本查询的 host 分派；`Git` = 任意 git 主机的兜底）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHostKind {
+    GitHub,
+    Cnb,
+    /// 任意 git 主机：走 `git ls-remote --tags` 通用兜底（对任何 host 都生效）
+    Git,
+}
+
+/// 最新版本的查询源。**安装来源与版本来源解耦**（架构设计定案）：
+/// tapd-cli 是 curl 脚本装的（source=Standalone），但最新版在 CNB 仓库
+/// （version_source=GitRepo）；npx 缓存的包查 npm registry；用户在详情页
+/// 配置仓库地址即可让无更新源的工具获得版本追踪。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum VersionSource {
+    /// npm registry（npm/pnpm/bun/npx 全适用——同一份注册表）
+    NpmRegistry,
+    CratesIo,
+    BrewApi,
+    /// git 仓库的 releases/tags（curl 直装 / go install 的版本通道）
+    GitRepo {
+        host: GitHostKind,
+        repo: String,
+    },
+}
+
+/// 从用户输入或安装脚本 URL 解析 git 仓库。
+/// 宽松接受：缺 scheme（github.com/o/r）、`.git` 后缀、SSH 形（git@host:o/r）、
+/// 深路径里的已知标记截断（cnb 的 `/-/`、github 的 raw/releases/archive 等）。
+/// 解析不出（无 host 或无路径）返回 None——不硬猜。
+pub fn parse_repo_url(input: &str) -> Option<(GitHostKind, String)> {
+    let s = input.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return None;
+    }
+    // SSH 形：git@host:path
+    let (host, rest) = if let Some(r) = s.strip_prefix("git@") {
+        let (h, p) = r.split_once(':')?;
+        (h.to_string(), p.to_string())
+    } else {
+        // URL 形：剥 scheme（缺 scheme 的裸 host/path 也接受）
+        let no_scheme = s
+            .strip_prefix("https://")
+            .or_else(|| s.strip_prefix("http://"))
+            .unwrap_or(s);
+        let (h, p) = no_scheme.split_once('/')?;
+        (h.to_string(), p.to_string())
+    };
+    if !host.contains('.') || rest.is_empty() {
+        return None;
+    }
+    let repo = rest.trim_end_matches(".git");
+    if repo.is_empty() {
+        return None;
+    }
+    // 深路径截断：遇到仓库路径之后的已知标记即止
+    //（cnb.cool/o/r/-/git/raw/…、github.com/o/r/releases/…）
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in repo.split('/') {
+        if seg == "-"
+            || matches!(
+                seg,
+                "releases" | "raw" | "archive" | "tags" | "blob" | "tree"
+            )
+        {
+            break;
+        }
+        segments.push(seg);
+    }
+    // raw.githubusercontent.com/o/r/<branch>/…：仓库恒为前两段
+    if host == "raw.githubusercontent.com" {
+        segments.truncate(2);
+    }
+    // 仓库路径至少两段（host/<owner>/<repo>）；末段带点像文件（install.sh、
+    // tool.tar.gz）——单段"仓库"要么是用户主页要么是落地页脚本，都不回推。
+    // 注意只查末段：CNB 的组织名可以带点（tapd.cn/skills/tapd-cli）
+    if segments.len() < 2 || segments.last().is_some_and(|s| s.contains('.')) {
+        return None;
+    }
+    let kind = match host.as_str() {
+        "github.com" | "raw.githubusercontent.com" | "www.github.com" => GitHostKind::GitHub,
+        "cnb.cool" | "www.cnb.cool" | "api.cnb.cool" => GitHostKind::Cnb,
+        _ => GitHostKind::Git,
+    };
+    // 通用 host 的 repo 字段直接存完整 URL（ls-remote 需要；GitHub/Cnb 存
+    // owner/path 供 API 拼接）——两种形态由 host kind 区分，消费方按 kind 取
+    let repo = match kind {
+        GitHostKind::Git => format!("https://{host}/{}", segments.join("/")),
+        _ => segments.join("/"),
+    };
+    Some((kind, repo))
 }
 
 /// 安装归因（自动层结果；人工修正存 [`CliUserEntry::attribution`]，快照时覆盖）
@@ -139,12 +243,24 @@ pub struct CliTool {
     /// 会把清单撑爆（真机 136 条、单 ffmpeg 就占几十条）——按包聚合后挂这里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bins: Option<Vec<String>>,
-    /// 本地版本：只来自包管理器元数据（brew 链接 / npm 清单 / cargo list）；
-    /// 缺位 = 版本未知（刻意不做 `--version` 子进程探测，见 scan.rs 头注释）
+    /// 本地版本：包管理器元数据优先（brew 链接 / npm 清单 / cargo list），
+    /// 元数据缺位的走 `--version` 探测（见 scan.rs 头注释）；缺位 = 版本未知
     pub version: Option<String>,
     /// 注册表最新版（server 查回后写入；None = 未检查）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<String>,
+    /// 上次最新版检查时间（节流依据：HTTP/agent 触发的批量检查在 TTL 内跳过；
+    /// GUI 手动检查不受限）。与 latest 同生共死——保留 latest 的重扫也保留它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<u64>,
+    /// 归因推断出的来源仓库（curl|sh 安装命令里的 URL；自动层证据，可被
+    /// 人工层 repo_url 覆盖）。有了它，独立安装的工具也能查 GitHost 最新版
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// 归因捕获的安装命令原文（curl … | sh）：仓库类工具的"复制式升级"
+    /// 建议（重跑安装脚本即升级；不让 GUI 代跑远程脚本——安全边界）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_cmd: Option<String>,
     /// APFS birthtime（安装时间的最佳近似）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at_ms: Option<u64>,
@@ -170,6 +286,10 @@ pub struct CliUserEntry {
     /// 自定义升级命令（如 `tapd-cli self update`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_cmd: Option<String>,
+    /// 人工确认的版本来源仓库（github.com/o/r / cnb.cool/o/r 等，可缺 scheme）：
+    /// 覆盖自动层推断，让独立安装的工具接上 GitHost 版本追踪
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_url: Option<String>,
 }
 
 /// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）。
@@ -187,6 +307,8 @@ pub struct CliUserPatch {
     /// 自定义检查/升级命令；空串 = 清除
     pub check_cmd: Option<String>,
     pub update_cmd: Option<String>,
+    /// 版本来源仓库；空串 = 清除（回退自动层推断）
+    pub repo_url: Option<String>,
     pub ignored: Option<bool>,
     pub pinned: Option<bool>,
 }
@@ -196,11 +318,15 @@ pub struct CliUserPatch {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CliEntry {
     pub tool: CliTool,
-    /// 状态只对"有更新源"的工具存在：独立/pipx/go/未知来源没有可查询的
-    /// 登记处，任何状态都是谎话——None = 不显示徽章（详情页也不出检查钮）
+    /// 状态只对"有更新源"的工具存在；版本来源与安装来源解耦后，配置了
+    /// 仓库地址的独立工具同样可查（GitHost）。None = 不显示徽章
     pub status: Option<CliStatus>,
-    /// 是否有更新源可查（引擎单点判定；前端只据此显隐检查类控件）
+    /// 是否有更新源可查（注册表或 git 仓库；引擎单点判定，前端据此显隐
+    /// 检查类控件与自定义命令配置行）
     pub checkable: bool,
+    /// 生效的版本来源仓库（人工层 repo_url > 自动层 repository；None = 未认定）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_url: Option<String>,
     /// 人工层备注（None = 未写）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -342,11 +468,15 @@ impl CliState {
                     merged.attribution = manual_to_attribution(m);
                 }
                 let status = status::compute(&merged, user);
-                let checkable = status::checkable(&merged);
+                let repo_url = user
+                    .and_then(|u| u.repo_url.clone())
+                    .or_else(|| merged.repository.clone());
+                let checkable = status::checkable(&merged, repo_url.as_deref());
                 CliEntry {
                     tool: merged,
                     status,
                     checkable,
+                    repo_url,
                     note: user.and_then(|u| u.note.clone()),
                     pinned: user.is_some_and(|u| u.pinned),
                     check_cmd: user.and_then(|u| u.check_cmd.clone()),
@@ -391,6 +521,7 @@ impl CliState {
         for (field, value) in [
             (&mut entry.check_cmd, patch.check_cmd),
             (&mut entry.update_cmd, patch.update_cmd),
+            (&mut entry.repo_url, patch.repo_url),
         ] {
             if let Some(v) = value {
                 *field = if v.trim().is_empty() { None } else { Some(v) };
@@ -408,13 +539,16 @@ impl CliState {
         true
     }
 
-    /// server 查回注册表最新版后的"告知"入口：只更新 latest，不触碰其他事实。
-    /// `latest` 以身份键索引；查不到的键不写（保留旧值），传 None 值 = 标记未检查。
+    /// server 查回注册表最新版后的"告知"入口：只更新 latest 与检查时间戳，
+    /// 不触碰其他事实。`latest` 以身份键索引；查不到的键不写（保留旧值），
+    /// 传 None 值 = 标记未检查。
     pub fn set_latest(&self, latest: HashMap<String, Option<String>>) {
+        let now = crate::types::now_ms();
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         for (key, value) in latest {
             if let Some(t) = tools.get_mut(&key) {
                 t.latest = value;
+                t.checked_at_ms = Some(now);
             }
         }
         drop(tools);
@@ -448,6 +582,9 @@ impl CliState {
             bins: None,
             version: None,
             latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
             installed_at_ms: None,
             attribution: Attribution::unknown(),
         });
@@ -513,6 +650,8 @@ impl CliState {
             if let Some(old) = tools.get(&key) {
                 if new_tool.latest.is_none() {
                     new_tool.latest = old.latest.clone();
+                    // 检查时间戳与 latest 同生共死：保留旧版就必须保留"何时查的"
+                    new_tool.checked_at_ms = old.checked_at_ms;
                 }
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
@@ -625,6 +764,9 @@ mod tests {
             bins: None,
             version: Some("1.0.0".into()),
             latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
             installed_at_ms: None,
             attribution: Attribution::unknown(),
         }
@@ -634,6 +776,107 @@ mod tests {
     fn source_tag_is_stable() {
         assert_eq!(CliSource::Homebrew.tag(), "brew");
         assert_eq!(CliSource::Standalone.tag(), "bin");
+        assert_eq!(CliSource::Pnpm.tag(), "pnpm");
+        assert_eq!(CliSource::Bun.tag(), "bun");
+        assert_eq!(CliSource::Npx.tag(), "npx");
+    }
+
+    /// 仓库解析的宽容度矩阵：详情页手输、安装脚本 URL、SSH 形都要能吃
+    #[test]
+    fn parse_repo_url_accepts_real_world_shapes() {
+        let p = |s: &str| parse_repo_url(s).map(|(k, r)| (format!("{k:?}"), r));
+        assert_eq!(
+            p("https://github.com/owner/repo"),
+            Some(("GitHub".into(), "owner/repo".into()))
+        );
+        assert_eq!(
+            p("github.com/owner/repo"),
+            Some(("GitHub".into(), "owner/repo".into()))
+        );
+        // .git 后缀与尾斜杠
+        assert_eq!(
+            p("https://github.com/owner/repo.git/"),
+            Some(("GitHub".into(), "owner/repo".into()))
+        );
+        // 安装脚本深路径截断：cnb 的 /-/ 与 github 的 releases/raw
+        assert_eq!(
+            p("https://cnb.cool/tapd.cn/skills/tapd-cli/-/git/raw/main/install.sh"),
+            Some(("Cnb".into(), "tapd.cn/skills/tapd-cli".into()))
+        );
+        assert_eq!(
+            p("https://github.com/o/r/releases/download/v1/install.sh"),
+            Some(("GitHub".into(), "o/r".into()))
+        );
+        assert_eq!(
+            p("https://raw.githubusercontent.com/o/r/main/install.sh"),
+            Some(("GitHub".into(), "o/r".into()))
+        );
+        // SSH 形（通用 host → 规范化完整 URL）
+        assert_eq!(
+            p("git@gitlab.com:o/r.git"),
+            Some(("Git".into(), "https://gitlab.com/o/r".into()))
+        );
+        // 自建 host → 通用 git 兜底（repo 字段是完整 URL）
+        assert_eq!(
+            p("https://git.mycorp.dev/team/tool"),
+            Some(("Git".into(), "https://git.mycorp.dev/team/tool".into()))
+        );
+        // 解析不出：空、无路径、无 host 点号
+        assert_eq!(p(""), None);
+        assert_eq!(p("https://github.com"), None);
+        assert_eq!(p("localhost/repo"), None);
+    }
+
+    /// 版本来源解耦的端到端语义：独立工具配仓库地址 → checkable 亮起、
+    /// 人工层覆盖自动层推断、清除后回退
+    #[test]
+    fn repo_url_enables_checkable_and_user_overrides_inferred() {
+        let state = CliState::new(None, None);
+        let mut t = tool("bin:tapd:tapd", "tapd");
+        t.repository = Some("https://cnb.cool/tapd.cn/skills/tapd-cli".into());
+        state.apply_scan(HashMap::from([("bin:tapd:tapd".into(), t)]));
+        let snap = state.snapshot();
+        // 自动层推断即生效
+        assert!(snap.tools[0].checkable);
+        assert!(snap.tools[0].repo_url.is_some());
+
+        // 人工层覆盖
+        state.set_user(
+            "bin:tapd:tapd",
+            CliUserPatch {
+                repo_url: Some("github.com/other/tapd".into()),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].repo_url.as_deref(),
+            Some("github.com/other/tapd")
+        );
+        let vs = status::version_source(&snap.tools[0].tool, snap.tools[0].repo_url.as_deref());
+        assert_eq!(
+            vs,
+            Some(VersionSource::GitRepo {
+                host: GitHostKind::GitHub,
+                repo: "other/tapd".into()
+            })
+        );
+
+        // 空串清除 → 回退自动层
+        state.set_user(
+            "bin:tapd:tapd",
+            CliUserPatch {
+                repo_url: Some(String::new()),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert!(
+            snap.tools[0]
+                .repo_url
+                .as_deref()
+                .is_some_and(|u| u.contains("cnb.cool"))
+        );
     }
 
     #[test]
@@ -652,6 +895,7 @@ mod tests {
                 pinned: None,
                 check_cmd: None,
                 update_cmd: None,
+                repo_url: None,
             },
         );
         assert!(ok);

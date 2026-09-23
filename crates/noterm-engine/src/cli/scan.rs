@@ -4,16 +4,27 @@
 //! 清单的价值在「用户主动装了什么」，不是机器上全部可执行文件的倒出——
 //! 降噪三层（2026-09-21 用户反馈"几百个包换谁谁懵逼"后确立）：
 //! 1. 系统目录（/usr/bin、/bin 等）与运行时/SDK 目录（SDKMAN、rustup、
-//!    pyenv、flutter、Android SDK…）不扫——后者是语言运行时的组成部分，
-//!    一个 SDK 目录就带几百个二进制；
+//!    pyenv、mise/volta 垫片、flutter、Android SDK…）不扫——后者是语言运行时
+//!    的组成部分，一个 SDK 目录就带几百个二进制；
 //! 2. Homebrew 只收 `installed_on_request` 的公式（读 INSTALL_RECEIPT.json，
 //!    零子进程）——被依赖带进来的公式不进清单，brew 依赖树是噪音大头；
-//! 3. npm/cargo 的全局 bin 与运行时自带二进制同目录：npm 只收全局清单
-//!    命中的 bin（node/npm/corepack 及其借名 shim 滤掉），cargo 只收
-//!    `cargo install --list` 命中的（rustup shim 滤掉）。
+//! 3. npm/cargo/pnpm/bun 的全局 bin 与运行时自带二进制同目录或相邻：
+//!    npm 只收全局清单命中的 bin（node/npm/corepack 及其借名 shim 滤掉），
+//!    cargo 只收 `cargo install --list` 命中的（rustup shim 滤掉），
+//!    pnpm/bun 按软链目标归因（`.pnpm` 虚拟存储 / `install/global` 目录）。
+//!
+//! 来源归因的证据强度（2026-09 定案"安装来源与版本来源解耦"后补全）：
+//! 软链目标 > 包管理器清单 > 目录前缀。`~/.local/bin`、`/usr/local/bin` 这类
+//! 公共下水道一律先看软链（pipx venv / pnpm store / bun global），看不出的
+//! 才落 Standalone——目录前缀是最弱证据，不再当定论。
+//!
+//! PATH 之外还有一路：npx 缓存（`~/.npm/_npx`）——服务经 `npx pkg` 拉起时
+//! 版本事实在缓存 package.json 里（npx 裸调用会一直用缓存不跟进新版，
+//! npm/cli#700），作为 npm 系第四类证据源独立收集。
 //!
 //! 版本两层获取：
-//! 1. **包管理器元数据优先**（brew 链接 / npm 清单 / cargo list，零额外子进程）；
+//! 1. **包管理器元数据优先**（brew 链接 / npm 清单 / cargo list / pnpm 软链 /
+//!    pipx metadata / go buildinfo，零或一次子进程）；
 //! 2. 元数据缺位的工具（独立安装、brew 本体等）**用 `--version`/`-V` 探测**。
 //!    探测曾在 2026-09-22 被整体禁用（jconsole 事故：GUI 启动器被拉起 +
 //!    超时留孤儿），2026-09-23 owner 裁决恢复——"版本未知"让常用工具失去
@@ -44,6 +55,10 @@ pub struct RawTool {
     pub installed_at_ms: Option<u64>,
     /// 取证归因（None = 无证据）
     pub attribution: Option<Attribution>,
+    /// curl|sh 归因推断的来源仓库（版本追踪通道；见 attribution.rs）
+    pub repository: Option<String>,
+    /// 归因捕获的安装命令原文（复制式升级建议用）
+    pub install_cmd: Option<String>,
 }
 
 /// 系统目录前缀：这些目录里的二进制是操作系统的一部分，不属于"用户装的 CLI"
@@ -73,6 +88,7 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/.volta/",
     "/.nodenv/",
     "/.asdf/",
+    "/.local/share/mise/",
     "/.ghcup/",
     "/.opam/",
     "/flutter/bin",
@@ -142,6 +158,8 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
         &cargo_map,
         &home,
     );
+    // PATH 之外的第四路：npx 缓存（服务经 npx 拉起的版本事实源）
+    raw.extend(npx_cache_tools(&home));
     // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
     for t in &mut raw {
         match t.source {
@@ -165,8 +183,9 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
         }
     }
 
-    // 版本不做 --version 子进程探测（见模块头注释的事故记录）；
-    // 元数据缺位的工具保持 version = None → UI 显示「版本未知」
+    // Go 工具：`go version -m` 读内嵌 module/版本（比 --version 探测准，
+    // 且 module path 直接接上 GitHost 版本追踪）
+    enrich_go_tools(&mut raw, shell_path).await;
 
     // 取证归因（同步 fs 大读——history 可达数十 MB、npm 日志至多 200 份，
     // 放 spawn_blocking 别占共享 runtime 线程）
@@ -179,6 +198,24 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     .unwrap_or_else(|_| (Vec::new(), Vec::new()));
     for t in &mut raw {
         t.attribution = forensics(t, &history, &npm_logs);
+    }
+    // curl|sh 脚本安装的仓库归因：命令不点名目标 bin，靠"仓库尾段含 bin 名 +
+    // birthtime 时间窗"配对（保守：只给还没有任何归因的独立/未知工具补）
+    for t in &mut raw {
+        if t.attribution.is_none()
+            && matches!(t.source, CliSource::Standalone | CliSource::Unknown)
+            && let Some(hit) = history.iter().find(|h| script_matches_tool(h, t))
+        {
+            t.attribution = Some(attribution::merge(
+                Attribution::unknown(),
+                Evidence::History {
+                    command: hit.command.clone(),
+                    at_ms: hit.at_ms,
+                },
+            ));
+            t.repository = hit.script_repo.clone();
+            t.install_cmd = Some(hit.command.clone());
+        }
     }
 
     // 按包聚合：多 bin 的 formula/包（ffmpeg → ffmpeg/ffprobe/…）合并为一条，
@@ -205,12 +242,31 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     bins: t.bins,
                     version: t.version,
                     latest: None,
+                    checked_at_ms: None,
+                    repository: t.repository,
+                    install_cmd: t.install_cmd,
                     installed_at_ms: t.installed_at_ms,
                     attribution,
                 },
             )
         })
         .collect()
+}
+
+/// 脚本安装命中与工具的配对：仓库尾段包含 bin 名（tapd-cli ← tapd），
+/// 且安装时间窗吻合（history_matches_birthtime 的同一容差）。名字过短的
+/// （<2 字符）匹配太松，拒绝——宁可少归因不误归因。
+fn script_matches_tool(hit: &HistoryHit, tool: &RawTool) -> bool {
+    let Some(repo) = &hit.script_repo else {
+        return false;
+    };
+    let Some((_, repo_id)) = super::parse_repo_url(repo) else {
+        return false;
+    };
+    let last = repo_id.rsplit('/').next().unwrap_or("");
+    tool.name.len() >= 2
+        && last.to_lowercase().contains(&tool.name.to_lowercase())
+        && attribution::history_matches_birthtime(hit.at_ms, tool.installed_at_ms)
 }
 
 /// PATH 目录扫描（同步、纯 fs）。同一名字多处出现时 PATH 顺序靠前者胜出。
@@ -262,9 +318,9 @@ fn discover(
                 .map(|d| d.as_millis() as u64);
             let path_str = full.to_string_lossy().to_string();
 
-            // brew：符号链接指向 Cellar，链接目标自带 formula 与版本；
-            // 依赖带进来的公式（installed_on_request=false）不进清单
-            let brew_meta = std::fs::read_link(&full).ok().map(|link| {
+            // 软链目标解析一次，三处消费：brew Cellar、pnpm/bun 虚拟存储、pipx venv
+            //（链接目标自带包名与版本线索，比目录前缀强一个量级）
+            let link_target = std::fs::read_link(&full).ok().map(|link| {
                 let resolved = if link.is_absolute() {
                     link
                 } else {
@@ -272,7 +328,10 @@ fn discover(
                 };
                 resolved.to_string_lossy().to_string()
             });
-            if let Some(resolved) = &brew_meta
+
+            // brew：符号链接指向 Cellar，链接目标自带 formula 与版本；
+            // 依赖带进来的公式（installed_on_request=false）不进清单
+            if let Some(resolved) = &link_target
                 && let Some((formula, version)) = parse_cellar_path(resolved)
             {
                 if brew_explicitly_installed(resolved) {
@@ -285,8 +344,70 @@ fn discover(
                         version: Some(version),
                         installed_at_ms,
                         attribution: None,
+                        repository: None,
+                        install_cmd: None,
                     });
                 }
+                continue;
+            }
+
+            // pnpm 全局 bin：软链指向 global/.pnpm/<pkg>@<ver>/…（垫片可落在
+            // PNPM_HOME 之外的 PATH 目录，按目标归因而非目录猜）
+            if let Some(resolved) = &link_target
+                && let Some((pkg, ver)) = parse_pnpm_link(resolved)
+            {
+                out.push(RawTool {
+                    name: name.clone(),
+                    path: path_str,
+                    source: CliSource::Pnpm,
+                    package: Some(pkg),
+                    bins: None,
+                    version: Some(ver),
+                    installed_at_ms,
+                    attribution: None,
+                    repository: None,
+                    install_cmd: None,
+                });
+                continue;
+            }
+
+            // bun 全局 bin：软链指向 install/global/node_modules/<pkg>/…
+            if let Some(resolved) = &link_target
+                && let Some(pkg) = parse_bun_link(resolved)
+            {
+                out.push(RawTool {
+                    name: name.clone(),
+                    path: path_str,
+                    source: CliSource::Bun,
+                    package: Some(pkg.clone()),
+                    bins: None,
+                    version: bun_package_version(resolved),
+                    installed_at_ms,
+                    attribution: None,
+                    repository: None,
+                    install_cmd: None,
+                });
+                continue;
+            }
+
+            // pipx：软链指向 pipx venv（默认 ~/.local/bin，但 PIPX_BIN_DIR 可
+            // 配到别处）；版本读 venv 里的 pipx_metadata.json
+            if let Some(resolved) = &link_target
+                && let Some(venv_dir) = pipx_venv_dir(resolved)
+            {
+                let (pkg, ver) = pipx_venv_meta(&venv_dir);
+                out.push(RawTool {
+                    name: name.clone(),
+                    path: path_str,
+                    source: CliSource::Pipx,
+                    package: pkg,
+                    bins: None,
+                    version: ver,
+                    installed_at_ms,
+                    attribution: None,
+                    repository: None,
+                    install_cmd: None,
+                });
                 continue;
             }
 
@@ -303,6 +424,8 @@ fn discover(
                         version: Some(ver.clone()),
                         installed_at_ms,
                         attribution: None,
+                        repository: None,
+                        install_cmd: None,
                     });
                 }
                 continue;
@@ -320,6 +443,8 @@ fn discover(
                         version: Some(ver.clone()),
                         installed_at_ms,
                         attribution: None,
+                        repository: None,
+                        install_cmd: None,
                     });
                 }
                 continue;
@@ -335,6 +460,8 @@ fn discover(
                 version: None,
                 installed_at_ms,
                 attribution: None,
+                repository: None,
+                install_cmd: None,
             });
         }
     }
@@ -374,6 +501,285 @@ fn parse_cellar_path(resolved: &str) -> Option<(String, String)> {
     Some((formula.to_string(), version.to_string()))
 }
 
+/// pnpm 全局 bin 软链目标：
+/// `~/Library/pnpm/global/5/.pnpm/<name>@<ver>/node_modules/<pkg>/…` → (包名, 版本)。
+/// scoped 包在 .pnpm 目录名里编码为 `_@scope+pkg@ver`（v11 换全局目录位置也不
+/// 影响——按 `.pnpm/<seg>@<ver>` 特征匹配，与具体层级无关）。
+fn parse_pnpm_link(resolved: &str) -> Option<(String, String)> {
+    let idx = resolved.find("/.pnpm/")? + "/.pnpm/".len();
+    let seg = resolved[idx..].split('/').next()?;
+    // 版本取最后一个 '@' 之后（包名可含 @，scoped 编码名也含 @）
+    let at = seg.rfind('@')?;
+    let (raw_name, ver) = seg.split_at(at);
+    let ver = &ver[1..];
+    if raw_name.is_empty() || ver.is_empty() || !ver.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let name = match raw_name.strip_prefix('_') {
+        // `_@scope+pkg` → `@scope/pkg`
+        Some(s) => s.replace('+', "/"),
+        None => raw_name.to_string(),
+    };
+    Some((name, ver.to_string()))
+}
+
+/// bun 全局 bin 软链目标：`~/.bun/install/global/node_modules/<pkg>/…` → 包名。
+/// scoped 包按 node_modules 惯例两段（@scope/pkg）。
+fn parse_bun_link(resolved: &str) -> Option<String> {
+    let marker = "/install/global/node_modules/";
+    let idx = resolved.find(marker)? + marker.len();
+    let segs: Vec<&str> = resolved[idx..].split('/').collect();
+    let first = segs.first()?;
+    if first.is_empty() {
+        return None;
+    }
+    if first.starts_with('@') && segs.len() >= 2 {
+        Some(format!("{}/{}", first, segs[1]))
+    } else {
+        Some((*first).to_string())
+    }
+}
+
+/// bun 包目录（软链目标剥到包名层）里的 package.json 版本
+fn bun_package_version(resolved: &str) -> Option<String> {
+    let pkg = parse_bun_link(resolved)?;
+    let marker = "/install/global/node_modules/";
+    let idx = resolved.find(marker)? + marker.len();
+    let dir = Path::new(&resolved[..idx]).join(&pkg);
+    read_package_json_version(&dir)
+}
+
+/// `<dir>/package.json` 的 version 字段
+fn read_package_json_version(dir: &Path) -> Option<String> {
+    let json = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+    v["version"].as_str().map(str::to_string)
+}
+
+/// pipx venv 软链目标 → venv 目录（`…/pipx/venvs/<name>` 整段）
+fn pipx_venv_dir(resolved: &str) -> Option<String> {
+    let marker = "/pipx/venvs/";
+    let idx = resolved.find(marker)? + marker.len();
+    let venv = resolved[idx..].split('/').next()?;
+    if venv.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{}", &resolved[..idx - 1], venv))
+}
+
+/// venv 的 pipx_metadata.json：(main_package 名, 版本)。
+/// 旧版 pipx 无此文件时返回 (None, None)——来源身份仍然成立（软链指向 venv），
+/// 只是包名/版本缺位。
+fn pipx_venv_meta(venv_dir: &str) -> (Option<String>, Option<String>) {
+    let Ok(json) = std::fs::read_to_string(format!("{venv_dir}/pipx_metadata.json")) else {
+        return (None, None);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return (None, None);
+    };
+    let main = &v["main_package"];
+    (
+        main["package"].as_str().map(str::to_string),
+        main["package_version"].as_str().map(str::to_string),
+    )
+}
+
+/// `go version -m <bin>` 输出的主模块行：
+/// `mod\tgithub.com/o/r\tv1.2.3\th1:…`（字段 tab 分隔，首列是键）→ (module, 版本)。
+/// Go 1.13+ 的二进制都内嵌 buildinfo——`go install` 装的工具版本与仓库
+/// 一次子进程全拿到（含 module path → GitHost 版本追踪）。
+fn parse_go_version_m(text: &str) -> Option<(String, String)> {
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 3 && parts[0] == "mod" {
+            let version = parts[2].trim_start_matches('v');
+            if !parts[1].is_empty() && !version.is_empty() {
+                return Some((parts[1].to_string(), version.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// go module path → 仓库 URL（剥 `/vN` 主版本后缀）。只认已知 git 托管域名：
+/// `golang.org/x/…` 这类 vanity 路径不是 git 服务器，ls-remote 查不到，
+/// 回推出去只会制造永远"未检查"的假希望——不硬猜。
+fn go_module_repo(module: &str) -> Option<String> {
+    let mut m = module;
+    if let Some((head, tail)) = m.rsplit_once('/')
+        && let Some(digits) = tail.strip_prefix('v')
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
+    {
+        m = head;
+    }
+    let host = m.split('/').next()?;
+    if !matches!(
+        host,
+        "github.com" | "cnb.cool" | "gitlab.com" | "gitee.com" | "bitbucket.org" | "codeberg.org"
+    ) {
+        return None;
+    }
+    let url = format!("https://{m}");
+    super::parse_repo_url(&url).map(|_| url)
+}
+
+/// Go 工具补齐：`go version -m` 读内嵌 module 与版本（有则免 `--version` 探测）
+async fn enrich_go_tools(raw: &mut [RawTool], shell_path: &str) {
+    let targets: Vec<usize> = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.source == CliSource::Go && !t.path.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    for i in targets {
+        let path = raw[i].path.clone();
+        let Some(out) = run_capture("go", &["version", "-m", &path], shell_path, 4).await else {
+            continue;
+        };
+        if let Some((module, version)) = parse_go_version_m(&out) {
+            // go install 的"包名"就是 module path（pkg.go.dev 的索引键）
+            raw[i].package = Some(module.clone());
+            if raw[i].version.is_none() {
+                raw[i].version = Some(version);
+            }
+            if raw[i].repository.is_none() {
+                raw[i].repository = go_module_repo(&module);
+            }
+        }
+    }
+}
+
+/// npx 缓存清单：`~/.npm/_npx/<hash>/package.json` 的 dependencies 声明该次
+/// 调用的目标包，实际版本在 node_modules 里。同包多个 hash 目录（历史多次
+/// npx 拉过不同版本）取最新目录。这些不在 PATH 上——npx 裸调用永远用缓存
+/// 那份（npm/cli#700），所以"当前版本"的事实就在缓存 package.json 里。
+fn npx_cache_tools(home: &str) -> Vec<RawTool> {
+    let root = PathBuf::from(format!("{home}/.npm/_npx"));
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    // hash 目录按修改时间倒序：同包取最新缓存
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_dir() {
+                return None;
+            }
+            Some((meta.modified().ok()?, e.path()))
+        })
+        .collect();
+    dirs.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
+
+    let mut seen_pkg = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (_, dir) in dirs {
+        let Ok(spec) = std::fs::read_to_string(dir.join("package.json")) else {
+            continue;
+        };
+        let Ok(spec_v) = serde_json::from_str::<serde_json::Value>(&spec) else {
+            continue;
+        };
+        let Some(deps) = spec_v["dependencies"].as_object() else {
+            continue;
+        };
+        let installed_at_ms = std::fs::metadata(&dir)
+            .ok()
+            .and_then(|m| m.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        let node_modules = dir.join("node_modules");
+        for pkg in deps.keys() {
+            if !seen_pkg.insert(pkg.clone()) {
+                continue;
+            }
+            // scoped 包两段目录：node_modules/@scope/pkg
+            let pkg_dir = if let Some(rest) = pkg.strip_prefix('@') {
+                rest.split_once('/').map_or_else(
+                    || node_modules.join(pkg),
+                    |(scope, name)| node_modules.join(scope).join(name),
+                )
+            } else {
+                node_modules.join(pkg)
+            };
+            npx_collect_package(
+                pkg,
+                &pkg_dir,
+                &node_modules.join(".bin"),
+                installed_at_ms,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+/// npx 缓存里的单个包 → RawTool（主命令选与包名同名的 bin，其余挂 bins）
+fn npx_collect_package(
+    pkg: &str,
+    pkg_dir: &Path,
+    bin_dir: &Path,
+    installed_at_ms: Option<u64>,
+    out: &mut Vec<RawTool>,
+) {
+    let Ok(json) = std::fs::read_to_string(pkg_dir.join("package.json")) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return;
+    };
+    let (Some(name), Some(version)) = (
+        v["name"].as_str().map(str::to_string),
+        v["version"].as_str().map(str::to_string),
+    ) else {
+        return;
+    };
+    let base = pkg.rsplit('/').next().unwrap_or(pkg).to_string();
+    let mut bins: Vec<String> = Vec::new();
+    match &v["bin"] {
+        serde_json::Value::String(_) => bins.push(base.clone()),
+        serde_json::Value::Object(map) => {
+            bins.extend(map.keys().cloned());
+        }
+        _ => {}
+    }
+    if bins.is_empty() {
+        bins.push(base.clone());
+    }
+    bins.sort();
+    let primary = bins
+        .iter()
+        .find(|b| **b == base)
+        .cloned()
+        .unwrap_or_else(|| bins.remove(0));
+    let path = {
+        let shim = bin_dir.join(&primary);
+        if shim.exists() {
+            shim.to_string_lossy().to_string()
+        } else {
+            pkg_dir.to_string_lossy().to_string()
+        }
+    };
+    let others: Vec<String> = bins.into_iter().filter(|b| *b != primary).collect();
+    out.push(RawTool {
+        name: primary,
+        path,
+        source: CliSource::Npx,
+        package: Some(name),
+        bins: if others.is_empty() {
+            None
+        } else {
+            Some(others)
+        },
+        version: Some(version),
+        installed_at_ms,
+        attribution: None,
+        repository: None,
+        install_cmd: None,
+    });
+}
+
 fn classify_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path, home: &str) -> CliSource {
     if Some(Path::new(dir)) == npm_bin_dir {
         return CliSource::Npm;
@@ -381,25 +787,23 @@ fn classify_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path, home: &
     if Path::new(dir) == cargo_bin {
         return CliSource::Cargo;
     }
-    if dir == format!("{home}/.local/bin") || dir == format!("{home}/.local/pipx/bin") {
-        return CliSource::Pipx;
-    }
     if dir == format!("{home}/go/bin") {
         return CliSource::Go;
     }
+    // 注意：`~/.local/bin` 刻意**不**映射 Pipx——它是公共下水道（Go 装的、
+    // 手动下载的、pipx 装的都在里面），pipx 身份由软链目标判定
+    //（discover 里的 pipx_venv_dir 分支），看不出的落 Standalone。
+    // `/usr/local/bin` 同理不映射 Homebrew——真 brew 条目是 Cellar 软链
+    //（已被更前面的链接解析捕获），剩下的恰恰是 curl 直装的独立工具
     // npm 全局 bin 的路径特征（npm root -g 失败时的兜底）
     if dir.contains("/.nvm/versions/node/") || dir.contains("/lib/node_modules/.bin/") {
         return CliSource::Npm;
     }
-    if dir == "/usr/local/bin"
-        || dir.contains("/Cellar/")
+    if dir.contains("/Cellar/")
         || dir.starts_with("/opt/homebrew/")
         || dir.starts_with("/usr/local/Cellar")
     {
         return CliSource::Homebrew;
-    }
-    if dir == format!("{home}/bin") || dir.contains("/.local/bin") || dir.contains("/bin") {
-        return CliSource::Standalone;
     }
     CliSource::Standalone
 }
@@ -803,6 +1207,8 @@ fn aggregate_packages_merges_multibin() {
         version: Some("8.1.1".into()),
         installed_at_ms: installed,
         attribution: None,
+        repository: None,
+        install_cmd: None,
     };
     // PATH 顺序：ffprobe 先出现，但主命令应是同名包名的 ffmpeg
     let raw = vec![
@@ -833,6 +1239,8 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         version: None,
         installed_at_ms: None,
         attribution: None,
+        repository: None,
+        install_cmd: None,
     };
     // 包名与 bin 名不同（ripgrep→rg）：无同名 bin，PATH 首个当主命令
     let rg = mk("rg", Some("ripgrep"));
@@ -941,8 +1349,9 @@ pub(crate) fn parse_latest_version(text: &str) -> Option<String> {
 
 /// 从 `--version` 输出取版本 token：优先含点分数字的段
 /// （"dsh version 1.2.3" → "1.2.3"；"tapd-cli v2.0.1" → "2.0.1"），
-/// 找不到视为非版本输出（不硬猜）
-pub(crate) fn parse_version_line(text: &str) -> Option<String> {
+/// 找不到视为非版本输出（不硬猜）。server 的 githost 适配也用它从 git tag
+/// 里提版本（"tapd-cli-v1.4.0" → "1.4.0"）。
+pub fn parse_version_line(text: &str) -> Option<String> {
     let first = text.lines().next()?.trim();
     if first.is_empty() {
         return None;
@@ -1233,6 +1642,279 @@ mod tests {
     }
 
     #[test]
+    fn pnpm_link_parses_plain_and_scoped() {
+        // 常规包：.pnpm/<name>@<ver>
+        assert_eq!(
+            parse_pnpm_link(
+                "/Users/u/Library/pnpm/global/5/.pnpm/prettier@3.6.2/node_modules/prettier/bin/prettier.cjs"
+            ),
+            Some(("prettier".into(), "3.6.2".into()))
+        );
+        // scoped 包编码：_@scope+pkg@ver
+        assert_eq!(
+            parse_pnpm_link(
+                "/Users/u/Library/pnpm/global/5/.pnpm/_@scope+claude-code@2.1.0/node_modules/@scope/claude-code/cli.js"
+            ),
+            Some(("@scope/claude-code".into(), "2.1.0".into()))
+        );
+        // 非 .pnpm 目标（比如指向别处的软链）不认
+        assert_eq!(parse_pnpm_link("/usr/local/bin/foo"), None);
+    }
+
+    #[test]
+    fn bun_link_parses_and_reads_version() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-bun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("install/global/node_modules/prettier");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"prettier","version":"3.6.2","bin":{"prettier":"bin/x.cjs"}}"#,
+        )
+        .unwrap();
+        let target = pkg.join("bin/prettier.cjs").to_string_lossy().to_string();
+        assert_eq!(parse_bun_link(&target), Some("prettier".into()));
+        assert_eq!(bun_package_version(&target), Some("3.6.2".into()));
+        // scoped 包两段
+        let scoped = dir
+            .join("install/global/node_modules/@scope/cli/bin/x.js")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(parse_bun_link(&scoped), Some("@scope/cli".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pipx：软链指向 venv，包名/版本读 pipx_metadata.json；
+    /// `~/.local/bin` 里非 pipx 的条目必须落 Standalone（不再一刀切 Pipx）
+    #[test]
+    fn pipx_symlinks_attributed_others_standalone() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-pipx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let venv = dir.join(".local/pipx/venvs/poethepoet/bin");
+        let bin = dir.join(".local/bin");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            dir.join(".local/pipx/venvs/poethepoet/pipx_metadata.json"),
+            r#"{"main_package":{"package":"poethepoet","package_version":"0.30.0"}}"#,
+        )
+        .unwrap();
+        write_exec(&venv, "poe");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../pipx/venvs/poethepoet/bin/poe", bin.join("poe")).unwrap();
+        // 同目录里的非 pipx 二进制（手动下载的）
+        write_exec(&bin, "mytool");
+
+        let path_env = format!("{}", bin.display());
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        let poe = raw.iter().find(|t| t.name == "poe").unwrap();
+        assert_eq!(poe.source, CliSource::Pipx);
+        assert_eq!(poe.package.as_deref(), Some("poethepoet"));
+        assert_eq!(poe.version.as_deref(), Some("0.30.0"));
+        let mt = raw.iter().find(|t| t.name == "mytool").unwrap();
+        assert_eq!(mt.source, CliSource::Standalone, "非 pipx 条目不再误标");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pnpm/bun 全局 bin：软链目标归因（与所在目录解耦）
+    #[test]
+    fn pnpm_and_bun_symlinks_attributed() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-pb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pnpm_store =
+            dir.join("Library/pnpm/global/5/.pnpm/prettier@3.6.2/node_modules/prettier");
+        let pnpm_bin = dir.join("Library/pnpm");
+        let bun_pkg = dir.join(".bun/install/global/node_modules/biome");
+        let bun_bin = dir.join(".bun/bin");
+        for d in [
+            pnpm_store.join("bin"),
+            pnpm_bin.clone(),
+            bun_pkg.clone(),
+            bun_bin.clone(),
+        ] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        std::fs::write(
+            pnpm_store.join("package.json"),
+            r#"{"name":"prettier","version":"3.6.2"}"#,
+        )
+        .unwrap();
+        write_exec(&pnpm_store.join("bin"), "prettier");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "global/5/.pnpm/prettier@3.6.2/node_modules/prettier/bin/prettier",
+            pnpm_bin.join("prettier"),
+        )
+        .unwrap();
+        // pnpm 本体是真二进制不是软链 → Standalone
+        write_exec(&pnpm_bin, "pnpm");
+        std::fs::write(
+            bun_pkg.join("package.json"),
+            r#"{"name":"biome","version":"2.2.0"}"#,
+        )
+        .unwrap();
+        write_exec(&bun_pkg, "biome");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "../install/global/node_modules/biome/biome",
+            bun_bin.join("biome"),
+        )
+        .unwrap();
+
+        let path_env = format!("{}:{}", pnpm_bin.display(), bun_bin.display());
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        let pret = raw.iter().find(|t| t.name == "prettier").unwrap();
+        assert_eq!(pret.source, CliSource::Pnpm);
+        assert_eq!(pret.package.as_deref(), Some("prettier"));
+        assert_eq!(pret.version.as_deref(), Some("3.6.2"));
+        let biome = raw.iter().find(|t| t.name == "biome").unwrap();
+        assert_eq!(biome.source, CliSource::Bun);
+        assert_eq!(biome.version.as_deref(), Some("2.2.0"));
+        let pnpm_self = raw.iter().find(|t| t.name == "pnpm").unwrap();
+        assert_eq!(pnpm_self.source, CliSource::Standalone, "pnpm 本体不误标");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn go_version_m_parses_and_maps_repo() {
+        let text = "/Users/u/go/bin/gopls: go1.24.0\n\
+                    path\tgolang.org/x/tools/gopls\n\
+                    mod\tgolang.org/x/tools\tv0.17.0\th1:abc=\n\
+                    dep\tgithub.com/x/y\tv1.0.0\th1:def=";
+        assert_eq!(
+            parse_go_version_m(text),
+            Some(("golang.org/x/tools".into(), "0.17.0".into()))
+        );
+        // module path → 仓库 URL（github 直映、golang.org 解析不出不硬猜）
+        assert_eq!(
+            go_module_repo("github.com/jqlang/jq/v2").as_deref(),
+            Some("https://github.com/jqlang/jq")
+        );
+        assert_eq!(go_module_repo("golang.org/x/tools"), None);
+        assert_eq!(parse_go_version_m("no build info"), None);
+    }
+
+    /// npx 缓存：package.json 声明的目标包才收（传递依赖滤掉）、
+    /// 同包多 hash 目录取最新、版本与 bin 从缓存 package.json 读出
+    #[test]
+    fn npx_cache_collects_requested_packages_only() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-npx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let npx_root = dir.join(".npm/_npx");
+        // 先建旧缓存（mtime 早），再建新缓存——目录 mtime 即排序依据
+        let old = npx_root.join("hash-old/node_modules/pas");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            npx_root.join("hash-old/package.json"),
+            r#"{"dependencies":{"pas":"^0.3.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            old.join("package.json"),
+            r#"{"name":"pas","version":"0.3.0","bin":{"pas":"x.js"}}"#,
+        )
+        .unwrap();
+
+        let fresh = npx_root.join("hash-new/node_modules/pas");
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::create_dir_all(npx_root.join("hash-new/node_modules/.bin")).unwrap();
+        std::fs::create_dir_all(npx_root.join("hash-new/node_modules/chalk")).unwrap();
+        std::fs::write(
+            npx_root.join("hash-new/package.json"),
+            r#"{"dependencies":{"pas":"^0.4.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            fresh.join("package.json"),
+            r#"{"name":"pas","version":"0.4.0","bin":{"pas":"bin/pas.js"}}"#,
+        )
+        .unwrap();
+        // 传递依赖（chalk 不在 dependencies 声明里）必须滤掉
+        std::fs::write(
+            npx_root.join("hash-new/node_modules/chalk/package.json"),
+            r#"{"name":"chalk","version":"5.0.0"}}"#,
+        )
+        .unwrap();
+
+        let home = dir.to_string_lossy().to_string();
+        let tools = npx_cache_tools(&home);
+        assert_eq!(tools.len(), 1, "传递依赖与旧缓存都不收");
+        let t = &tools[0];
+        assert_eq!(t.name, "pas");
+        assert_eq!(t.source, CliSource::Npx);
+        assert_eq!(t.package.as_deref(), Some("pas"));
+        assert_eq!(t.version.as_deref(), Some("0.4.0"), "同包取最新 hash 目录");
+        assert!(t.path.contains("_npx"), "路径指向缓存里的 shim");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// curl|sh 配对：仓库尾段含 bin 名 + 时间窗吻合才归因
+    #[test]
+    fn script_matches_tool_by_repo_tail_and_time() {
+        let mk = |name: &str, installed: Option<u64>| RawTool {
+            name: name.into(),
+            path: format!("/usr/local/bin/{name}"),
+            source: CliSource::Standalone,
+            package: None,
+            bins: None,
+            version: None,
+            installed_at_ms: installed,
+            attribution: None,
+            repository: None,
+            install_cmd: None,
+        };
+        let hit = |url: &str, at: Option<u64>| HistoryHit {
+            target: String::new(),
+            command: format!("curl -fsSL {url} | sh"),
+            at_ms: at,
+            script_repo: Some(url.to_string()),
+        };
+        // 名字匹配 + 时间吻合
+        let birth = 1_758_000_000_000u64;
+        assert!(script_matches_tool(
+            &hit(
+                "https://cnb.cool/tapd.cn/skills/tapd-cli/-/git/raw/main/install.sh",
+                Some(birth - 60_000),
+            ),
+            &mk("tapd", Some(birth)),
+        ));
+        // 时间不吻合（安装远晚于命令）
+        assert!(!script_matches_tool(
+            &hit(
+                "https://cnb.cool/x/tapd-cli/-/raw/main/install.sh",
+                Some(birth - 9 * 3_600_000),
+            ),
+            &mk("tapd", Some(birth)),
+        ));
+        // 仓库尾段不含 bin 名
+        assert!(!script_matches_tool(
+            &hit("https://github.com/o/something-else", None),
+            &mk("tapd", Some(birth)),
+        ));
+        // 名字过短（<2）拒绝
+        assert!(!script_matches_tool(
+            &hit("https://github.com/o/ax", None),
+            &mk("a", Some(birth)),
+        ));
+    }
+
+    #[test]
     fn npm_package_json_bins_collected() {
         let dir = std::env::temp_dir().join(format!("nt-cli-npm-{}", std::process::id()));
         let pkg_dir = dir.join("@scope/claude-code");
@@ -1292,11 +1974,14 @@ mod tests {
             version: None,
             installed_at_ms: None,
             attribution: None,
+            repository: None,
+            install_cmd: None,
         };
         let history = vec![HistoryHit {
             target: "agentsmesh".into(),
             command: "npm install -g agentsmesh".into(),
             at_ms: None,
+            script_repo: None,
         }];
         let a = forensics(&tool, &history, &[]).unwrap();
         assert_eq!(a.kind, crate::cli::AttributionKind::Inferred);
