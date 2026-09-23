@@ -491,7 +491,7 @@ impl Engine {
         match result {
             Ok(output) => {
                 if check {
-                    if let Some(v) = crate::cli::scan::parse_version_line(&output) {
+                    if let Some(v) = crate::cli::scan::parse_latest_version(&output) {
                         self.set_cli_latest(HashMap::from([(key.to_string(), Some(v.clone()))]));
                         self.cli.bump_event();
                         return Ok(v);
