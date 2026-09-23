@@ -130,7 +130,9 @@ function registryUrl(tool: CliTool, repoUrl?: string): string | null {
   if (pkg) {
     switch (tool.source) {
       case "homebrew":
-        return `https://formulae.brew.sh/formula/${pkg}`
+        return tool.cask
+          ? `https://formulae.brew.sh/cask/${pkg}`
+          : `https://formulae.brew.sh/formula/${pkg}`
       case "npm":
       case "pnpm":
       case "bun":
@@ -369,9 +371,18 @@ function doUninstall() {
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
 // 独立工具显示人工层配置的自定义命令；仓库类工具给"重装即升级"的复制行
 //（curl|sh 不由 GUI 代跑——远程脚本管道执行是安全红线，复制给用户去终端）
-function actionCommands(source: CliSource, pkg: string) {
-  switch (source) {
+function actionCommands(tool: CliTool, pkg: string) {
+  switch (tool.source) {
     case "homebrew":
+      // cask 与 formula 同为 Homebrew，命令必须分流（--cask 缺失会按
+      // formula 名误查/误卸）；镜像 engine action.rs 的 cask 分支
+      if (tool.cask) {
+        return {
+          install: `brew install --cask ${pkg}`,
+          upgrade: `brew upgrade --cask ${pkg}`,
+          uninstall: `brew uninstall --cask ${pkg}`,
+        }
+      }
       return {
         install: `brew install ${pkg}`,
         upgrade: `brew upgrade ${pkg}`,
@@ -412,7 +423,7 @@ const railCommands = computed(() => {
   const rows: { label: string; cmd: string }[] = []
   const pkg = sel.tool.package
   if (pkg && actionSupported(sel.tool)) {
-    const c = actionCommands(sel.tool.source, pkg)
+    const c = actionCommands(sel.tool, pkg)
     if (c) {
       rows.push(
         { label: t("cli.cmdInstall"), cmd: c.install },

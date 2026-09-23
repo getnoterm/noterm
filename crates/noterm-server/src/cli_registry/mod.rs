@@ -29,6 +29,7 @@ pub struct Registry {
     npm_base: String,
     crates_base: String,
     brew_base: String,
+    brew_cask_base: String,
     github_api: String,
     github_token: Option<String>,
 }
@@ -53,17 +54,19 @@ impl Registry {
             npm_base: env_or("NOTERM_NPM_REGISTRY", "https://registry.npmjs.org"),
             crates_base: env_or("NOTERM_CRATES_API", "https://crates.io/api/v1/crates"),
             brew_base: env_or("NOTERM_BREW_API", "https://formulae.brew.sh/api/formula"),
+            brew_cask_base: env_or("NOTERM_BREW_CASK_API", "https://formulae.brew.sh/api/cask"),
             github_api: env_or("NOTERM_GITHUB_API", "https://api.github.com"),
             github_token: std::env::var("NOTERM_GITHUB_TOKEN").ok(),
         }
     }
 
-    /// 测试构造：base 指向本地桩
+    /// 测试构造：base 指向本地桩（cask base 默认跟 brew base 同源）
     pub fn with_bases(
         npm_base: impl Into<String>,
         crates_base: impl Into<String>,
         brew_base: impl Into<String>,
     ) -> Self {
+        let brew_base = brew_base.into();
         Self {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -72,7 +75,8 @@ impl Registry {
                 .expect("reqwest client"),
             npm_base: npm_base.into(),
             crates_base: crates_base.into(),
-            brew_base: brew_base.into(),
+            brew_cask_base: format!("{}/cask", brew_base.trim_end_matches("/formula")),
+            brew_base,
             github_api: "https://api.github.com".into(),
             github_token: None,
         }
@@ -90,6 +94,9 @@ impl Registry {
             VersionSource::NpmRegistry => npm::fetch(&self.http, &self.npm_base, idents).await,
             VersionSource::CratesIo => cratesio::fetch(&self.http, &self.crates_base, idents).await,
             VersionSource::BrewApi => brew::fetch(&self.http, &self.brew_base, idents).await,
+            VersionSource::BrewCaskApi => {
+                brew::fetch_cask(&self.http, &self.brew_cask_base, idents).await
+            }
             VersionSource::GitRepo { host, repo } => {
                 let found = githost::fetch_latest(
                     &self.http,

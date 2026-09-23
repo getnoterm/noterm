@@ -40,15 +40,30 @@ pub struct ActionCommand {
     pub args: Vec<String>,
 }
 
-/// 按来源构造动作命令；None = 该来源不支持此动作
+/// 按来源构造动作命令；None = 该来源不支持此动作。
+/// `cask`：brew cask（Caskroom 认定）——升级/卸载须带 `--cask`，否则 brew
+/// 会按 formula 名去查（查不到或误伤同名公式）。
 pub fn action_command(
     source: CliSource,
     package: &str,
     action: CliAction,
+    cask: bool,
 ) -> Option<ActionCommand> {
     let pkg = package.trim();
     if pkg.is_empty() {
         return None;
+    }
+    if source == CliSource::Homebrew && cask {
+        return match action {
+            CliAction::Update => Some(ActionCommand {
+                program: "brew".into(),
+                args: vec!["upgrade".into(), "--cask".into(), pkg.into()],
+            }),
+            CliAction::Uninstall => Some(ActionCommand {
+                program: "brew".into(),
+                args: vec!["uninstall".into(), "--cask".into(), pkg.into()],
+            }),
+        };
     }
     match (source, action) {
         (CliSource::Homebrew, CliAction::Update) => Some(ActionCommand {
@@ -134,18 +149,25 @@ mod tests {
 
     #[test]
     fn command_matrix_per_source() {
-        let brew_up = action_command(CliSource::Homebrew, "gh", CliAction::Update).unwrap();
+        let brew_up = action_command(CliSource::Homebrew, "gh", CliAction::Update, false).unwrap();
         assert_eq!(brew_up.program, "brew");
         assert_eq!(brew_up.args, vec!["upgrade", "gh"]);
-        let npm_up =
-            action_command(CliSource::Npm, "@scope/claude-code", CliAction::Update).unwrap();
+        let npm_up = action_command(
+            CliSource::Npm,
+            "@scope/claude-code",
+            CliAction::Update,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             npm_up.args,
             vec!["install", "-g", "@scope/claude-code@latest"]
         );
-        let cargo_rm = action_command(CliSource::Cargo, "ripgrep", CliAction::Uninstall).unwrap();
+        let cargo_rm =
+            action_command(CliSource::Cargo, "ripgrep", CliAction::Uninstall, false).unwrap();
         assert_eq!(cargo_rm.args, vec!["uninstall", "ripgrep"]);
-        let brew_rm = action_command(CliSource::Homebrew, "ffmpeg", CliAction::Uninstall).unwrap();
+        let brew_rm =
+            action_command(CliSource::Homebrew, "ffmpeg", CliAction::Uninstall, false).unwrap();
         assert_eq!(brew_rm.args, vec!["uninstall", "ffmpeg"]);
     }
 
@@ -160,28 +182,42 @@ mod tests {
         ] {
             for action in [CliAction::Update, CliAction::Uninstall] {
                 assert!(
-                    action_command(source, "whatever", action).is_none(),
+                    action_command(source, "whatever", action, false).is_none(),
                     "{source:?} 不该有命令"
                 );
             }
         }
         // 空包名同样拒绝
-        assert!(action_command(CliSource::Homebrew, "  ", CliAction::Update).is_none());
+        assert!(action_command(CliSource::Homebrew, "  ", CliAction::Update, false).is_none());
+    }
+
+    /// cask 与 formula 同为 Homebrew 来源，命令矩阵必须分流
+    ///（--cask 缺失会按 formula 名误查/误卸）
+    #[test]
+    fn cask_commands_carry_the_flag() {
+        let up = action_command(CliSource::Homebrew, "flutter", CliAction::Update, true).unwrap();
+        assert_eq!(up.args, vec!["upgrade", "--cask", "flutter"]);
+        let rm =
+            action_command(CliSource::Homebrew, "flutter", CliAction::Uninstall, true).unwrap();
+        assert_eq!(rm.args, vec!["uninstall", "--cask", "flutter"]);
     }
 
     /// npm 系三通道（npm/pnpm/bun）命令各自正确——归因准头直接决定升级
     /// 落到哪个包管理器（npm -g 装不进 pnpm 的目录，会留下双份旧版）
     #[test]
     fn npm_family_commands_route_to_their_manager() {
-        let pnpm_up = action_command(CliSource::Pnpm, "prettier", CliAction::Update).unwrap();
+        let pnpm_up =
+            action_command(CliSource::Pnpm, "prettier", CliAction::Update, false).unwrap();
         assert_eq!(pnpm_up.program, "pnpm");
         assert_eq!(pnpm_up.args, vec!["add", "-g", "prettier@latest"]);
-        let bun_up = action_command(CliSource::Bun, "prettier", CliAction::Update).unwrap();
+        let bun_up = action_command(CliSource::Bun, "prettier", CliAction::Update, false).unwrap();
         assert_eq!(bun_up.program, "bun");
         assert_eq!(bun_up.args, vec!["add", "-g", "prettier@latest"]);
-        let pnpm_rm = action_command(CliSource::Pnpm, "prettier", CliAction::Uninstall).unwrap();
+        let pnpm_rm =
+            action_command(CliSource::Pnpm, "prettier", CliAction::Uninstall, false).unwrap();
         assert_eq!(pnpm_rm.args, vec!["remove", "-g", "prettier"]);
-        let bun_rm = action_command(CliSource::Bun, "prettier", CliAction::Uninstall).unwrap();
+        let bun_rm =
+            action_command(CliSource::Bun, "prettier", CliAction::Uninstall, false).unwrap();
         assert_eq!(bun_rm.args, vec!["remove", "-g", "prettier"]);
     }
 
