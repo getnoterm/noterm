@@ -1298,14 +1298,18 @@ async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
     }
 }
 
-/// 单条超时；测试用更短值
-const PROBE_TIMEOUT: u64 = 2;
+/// 单条超时；测试用更短值。引擎侧升级后即时回填也复用
+pub(crate) const PROBE_TIMEOUT: u64 = 2;
 const PROBE_CONCURRENCY: usize = 8;
 
 /// 探测单个二进制的版本：`--version` 失败再试 `-V`（clap 惯例）。
 /// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 +
 /// kill_on_drop（不留孤儿）、stdin 关闭。
-async fn probe_version(path: &str, shell_path: &str, timeout_secs: u64) -> Option<String> {
+pub(crate) async fn probe_version(
+    path: &str,
+    shell_path: &str,
+    timeout_secs: u64,
+) -> Option<String> {
     for flag in ["--version", "-V"] {
         let mut cmd = tokio::process::Command::new(path);
         cmd.arg(flag)
