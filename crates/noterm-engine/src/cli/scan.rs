@@ -91,6 +91,10 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/.local/share/mise/",
     "/.ghcup/",
     "/.opam/",
+    // 整个 ~/.cache（XDG_CACHE_HOME 语义）：缓存里不会有用户装的 CLI——
+    // corepack 的 node-gyp-bin、各家包管理器的内部缓存都住这里，还会与
+    // 真实来源（npx 缓存等）产生重复条目（2026-09-23 owner 裁定整目录排除）
+    "/.cache/",
     "/flutter/bin",
     "/platform-tools",
     "/Android/sdk",
@@ -98,6 +102,9 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/Library/Developer/",
     "/Library/Java/",
     "/Applications/",
+    // Laravel Herd 托管的 PHP 工具链（~/Library/Application Support/Herd/bin）：
+    // app 自管的运行时组成部分（2026-09-23 owner 裁定整目录排除）
+    "/Application Support/Herd/",
 ];
 
 /// 项目本地依赖目录特征：`npm install`/虚拟环境落在**具体项目里**的 bin
@@ -1549,7 +1556,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SDK/运行时目录整目录不收（SDKMAN 一个 java 目录就是上百个二进制）
+    /// SDK/运行时目录整目录不收（SDKMAN 一个 java 目录就是上百个二进制）；
+    /// ~/.cache 整目录与 app 托管工具链（Herd）同理（真机噪音反馈裁定）
     #[test]
     fn runtime_dirs_skipped() {
         let dir = std::env::temp_dir().join(format!("nt-cli-runtime-{}", std::process::id()));
@@ -1557,20 +1565,27 @@ mod tests {
         let sdkman = dir.join(".sdkman/candidates/java/current/bin");
         let rustup = dir.join(".rustup/toolchains/stable/bin");
         let flutter = dir.join("flutter/bin");
+        let cache = dir.join(".cache/node/corepack/v1/pnpm/11.18.0/dist/node-gyp-bin");
+        let herd = dir.join("Library/Application Support/Herd/bin");
         let mine = dir.join("mybin");
-        for d in [&sdkman, &rustup, &flutter, &mine] {
+        for d in [&sdkman, &rustup, &flutter, &cache, &herd, &mine] {
             std::fs::create_dir_all(d).unwrap();
         }
         write_exec(&sdkman, "jconsole");
         write_exec(&rustup, "rustc");
         write_exec(&flutter, "dart");
+        write_exec(&cache, "node-gyp");
+        write_exec(&cache, "node-gyp.cmd");
+        write_exec(&herd, "herd");
         write_exec(&mine, "mytool");
 
         let path_env = format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}",
             sdkman.display(),
             rustup.display(),
             flutter.display(),
+            cache.display(),
+            herd.display(),
             mine.display()
         );
         let empty = HashMap::new();
