@@ -109,6 +109,25 @@ test.describe("CLI 工具域", () => {
     await expect(spin).toHaveCount(0, { timeout: 3000 })
   })
 
+  test("自定义命令（独立工具）：配置后出检查/更新按钮，执行携带 kind", async ({ app }) => {
+    const { page } = app
+    // dws：standalone + check_cmd/update_cmd
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("dws", { exact: true }) })
+      .click()
+    // 无更新源 → 无状态徽章；有自定义命令 → ⟳ 与 ⬇ 都在
+    await expect(page.getByText("未检查", { exact: true })).toHaveCount(0)
+    await expect(page.getByTitle("检查更新")).toBeVisible()
+    await expect(page.getByTitle("更新", { exact: true })).toBeVisible()
+    await page.getByTitle("检查更新").click()
+    const calls = await app.invoked()
+    const call = calls.find((c) => c.cmd === "cli_run_user_command")
+    expect(call?.args).toEqual({ key: "bin:dws:/Users/demo/.local/bin", kind: "check" })
+    // 右栏指令卡显示自定义命令
+    await expect(page.locator("aside").getByText("dws self update")).toBeVisible()
+  })
+
   test("更新动作（二期）：有新版本时 TitleBar 出更新按钮，点击只作用于该工具", async ({ app }) => {
     const { page } = app
     // gh：brew + update_available → canUpdate
@@ -142,12 +161,15 @@ test.describe("CLI 工具域", () => {
       .filter({ has: page.getByText("claude", { exact: true }) })
       .click()
     // 复制走详情路径行点击（CopyValue，与项目域同组件同 hover 语言）
-    await page.locator(".vt-cli-card .copy-item").click()
+    await page
+      .locator(".vt-cli-card .copy-item")
+      .filter({ hasText: "/opt/homebrew/bin/claude" })
+      .click()
     await expect.poll(() => app.clipboard()).toContainEqual("/opt/homebrew/bin/claude")
     // 绿勾就地出现在详情路径行，不是 toast
     await expect(page.locator(".vt-cli-card svg.text-status-running")).toBeVisible()
-    // 右栏：包卡 + 命令卡（多 bin 聚合展示）
-    await expect(page.locator("aside").getByText("@scope/claude-code")).toBeVisible()
+    // 右栏：包卡（包名）+ 指令卡（npm install/uninstall 两行都带包名）
+    await expect(page.locator("aside p", { hasText: "@scope/claude-code" })).toBeVisible()
     await expect(page.locator("aside").getByText("包含命令")).toBeVisible()
     await expect(page.locator("aside").getByText("claude-agent")).toBeVisible()
   })

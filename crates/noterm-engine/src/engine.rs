@@ -458,6 +458,103 @@ impl Engine {
         }
     }
 
+    /// 执行人工层自定义命令（二期）——**仅 GUI 入口**。check：跑用户配置的
+    /// 检查命令，从输出解析版本号写入 latest（驱动状态机比对）；解析失败
+    /// 返回原始首行供展示，状态不动。update：跑升级命令，成功后重扫取新版本。
+    pub async fn run_cli_user_command(
+        self: Arc<Self>,
+        key: &str,
+        check: bool,
+    ) -> Result<String, String> {
+        let cmd = self
+            .cli
+            .user_command_for(key, check)
+            .ok_or_else(|| "未配置该命令".to_string())?;
+        let is_update = !check;
+        if is_update
+            && !self
+                .cli
+                .active_actions
+                .insert_if_absent(key, crate::cli::action::CliAction::Update)
+        {
+            return Err("该工具已有动作在执行".into());
+        }
+        if is_update {
+            self.cli.bump_event();
+        }
+        let path = crate::shellenv::shell_path().await;
+        let timeout = if is_update { 300 } else { 30 };
+        let result = Self::spawn_shell_command(&cmd, &path, timeout).await;
+        if is_update {
+            self.cli.active_actions.remove(key);
+        }
+        match result {
+            Ok(output) => {
+                if check {
+                    if let Some(v) = crate::cli::scan::parse_version_line(&output) {
+                        self.set_cli_latest(HashMap::from([(key.to_string(), Some(v.clone()))]));
+                        self.cli.bump_event();
+                        return Ok(v);
+                    }
+                } else {
+                    // 自升级可能改写了二进制：重扫取新版本
+                    self.run_cli_scan().await;
+                }
+                let first = output.lines().next().unwrap_or("").trim();
+                Ok(if first.is_empty() {
+                    "（无输出）".to_string()
+                } else {
+                    first.chars().take(120).collect()
+                })
+            }
+            Err(e) => {
+                if is_update {
+                    self.cli.bump_event();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// 跑一行用户命令（/bin/sh -c；stdout+stderr 合并返回；kill_on_drop 防孤儿）
+    async fn spawn_shell_command(
+        cmd: &str,
+        path_env: &str,
+        timeout_secs: u64,
+    ) -> Result<String, String> {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            tokio::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd)
+                .env("PATH", path_env)
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| format!("命令执行超时（{timeout_secs} 秒）：{cmd}"))?
+        .map_err(|e| format!("无法执行命令：{e}"))?;
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !err.trim().is_empty() {
+            text.push_str(&err);
+        }
+        if !out.status.success() {
+            let tail: String = text.lines().rev().take(5).collect::<Vec<_>>().join("\n");
+            return Err(format!(
+                "命令退出码 {}{}",
+                out.status.code().unwrap_or(-1),
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!("：\n{tail}")
+                }
+            ));
+        }
+        Ok(text)
+    }
+
     /// 跑一个动作命令到结束（输出截尾带回；kill_on_drop 防超时留孤儿子进程）
     async fn spawn_cli_action(
         cmd: &crate::cli::action::ActionCommand,
@@ -1477,6 +1574,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cli_user_command_check_drives_status_update_runs_and_rescans() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let mut t = crate::cli::CliTool {
+            key: "demo:t:tapd".into(),
+            name: "tapd".into(),
+            path: "/bin/tapd".into(),
+            source: crate::cli::CliSource::Standalone,
+            package: None,
+            bins: None,
+            version: Some("1.0.0".into()),
+            latest: None,
+            installed_at_ms: None,
+            attribution: crate::cli::Attribution::unknown(),
+        };
+        t.key = "demo:bin:t:/bin".into();
+        engine.cli.apply_scan(HashMap::from([(t.key.clone(), t)]));
+        let key = "demo:bin:t:/bin";
+
+        // 未配置 → 人话报错
+        let err = engine
+            .clone()
+            .run_cli_user_command(key, true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("未配置"));
+
+        // 配置检查命令（输出最新版）→ latest 写入、状态翻为有新版本
+        let dir = std::env::temp_dir().join(format!("nt-usercmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        engine.cli_set_user(
+            key,
+            crate::cli::CliUserPatch {
+                check_cmd: Some("echo 2.5.0".into()),
+                ..Default::default()
+            },
+        );
+        let res = engine
+            .clone()
+            .run_cli_user_command(key, true)
+            .await
+            .unwrap();
+        assert_eq!(res, "2.5.0");
+        let snap = engine.cli_snapshot();
+        let e = snap.tools.iter().find(|e| e.tool.key == key).unwrap();
+        assert_eq!(e.tool.latest.as_deref(), Some("2.5.0"));
+        assert_eq!(e.status, Some(crate::cli::CliStatus::UpdateAvailable));
+
+        // 升级命令：执行成功（sidecar 取证）+ 触发重扫（重扫会清掉 demo 之外的
+        // 真机扫描结果，但 demo/本工具是 demo 键？不是——本工具非 demo 键，
+        // 会被真机扫描合并；这里只断言命令执行与不报错）
+        let marker = dir.join("updated.marker");
+        engine.cli_set_user(
+            key,
+            crate::cli::CliUserPatch {
+                update_cmd: Some(format!("touch {}", marker.display())),
+                ..Default::default()
+            },
+        );
+        engine
+            .clone()
+            .run_cli_user_command(key, false)
+            .await
+            .unwrap();
+        assert!(marker.exists(), "升级命令确实执行了");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn cli_action_rejects_unknown_key_and_packageless_tool() {
         let engine = std::sync::Arc::new(Engine::new(None));
         // 未知身份键：不执行任何命令，人话报错
@@ -1504,9 +1669,9 @@ mod tests {
         let snap = engine.cli_snapshot();
         assert_eq!(snap.tools.len(), 5, "五件套：gh/claude/ffmpeg/rg/dws");
         let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
-        assert!(statuses.contains(&crate::cli::CliStatus::UpdateAvailable));
-        assert!(statuses.contains(&crate::cli::CliStatus::UpToDate));
-        assert!(statuses.contains(&crate::cli::CliStatus::NotChecked));
+        assert!(statuses.contains(&Some(crate::cli::CliStatus::UpdateAvailable)));
+        assert!(statuses.contains(&Some(crate::cli::CliStatus::UpToDate)));
+        assert!(statuses.contains(&Some(crate::cli::CliStatus::NotChecked)));
         // 多 bin 包聚合形态（命令卡数据源）
         let ffmpeg = snap.tools.iter().find(|e| e.tool.name == "ffmpeg").unwrap();
         assert!(ffmpeg.tool.bins.as_deref().is_some_and(|b| b.len() == 3));

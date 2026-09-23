@@ -87,6 +87,7 @@ const cliDetail = ref<{
   checking: boolean
   ignored: boolean
   pinned: boolean
+  canCheck: boolean
   canUpdate: boolean
   updating: boolean
   canUninstall: boolean

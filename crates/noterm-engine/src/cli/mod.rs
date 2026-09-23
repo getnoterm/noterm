@@ -163,6 +163,13 @@ pub struct CliUserEntry {
     pub ignored: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// 自定义检查命令（如 `tapd-cli self check`）：无更新源工具的版本比对通道，
+    /// 输出里的版本号经解析写入 latest 驱动状态机
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_cmd: Option<String>,
+    /// 自定义升级命令（如 `tapd-cli self update`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_cmd: Option<String>,
 }
 
 /// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）。
@@ -177,6 +184,9 @@ pub struct CliUserPatch {
     pub attribution: Option<ManualAttribution>,
     /// Some(true) = 清除人工归因（回退自动层）
     pub clear_attribution: Option<bool>,
+    /// 自定义检查/升级命令；空串 = 清除
+    pub check_cmd: Option<String>,
+    pub update_cmd: Option<String>,
     pub ignored: Option<bool>,
     pub pinned: Option<bool>,
 }
@@ -186,12 +196,21 @@ pub struct CliUserPatch {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CliEntry {
     pub tool: CliTool,
-    pub status: CliStatus,
+    /// 状态只对"有更新源"的工具存在：独立/pipx/go/未知来源没有可查询的
+    /// 登记处，任何状态都是谎话——None = 不显示徽章（详情页也不出检查钮）
+    pub status: Option<CliStatus>,
+    /// 是否有更新源可查（引擎单点判定；前端只据此显隐检查类控件）
+    pub checkable: bool,
     /// 人工层备注（None = 未写）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// 人工层置顶
     pub pinned: bool,
+    /// 人工层自定义命令（None = 未配置）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_cmd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_cmd: Option<String>,
 }
 
 /// 全量快照（清单域小，事件后整拉即可，不做增量协议）
@@ -280,6 +299,17 @@ impl CliState {
         self.tx.subscribe()
     }
 
+    /// 读取人工层配置的自定义命令（None = 未配置）
+    pub fn user_command_for(&self, key: &str, check: bool) -> Option<String> {
+        let user = self.user.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = user.get(key)?;
+        if check {
+            entry.check_cmd.clone()
+        } else {
+            entry.update_cmd.clone()
+        }
+    }
+
     /// 工具表只读快照（动作执行器查工具用）
     pub(crate) fn tools_snapshot(&self) -> HashMap<String, CliTool> {
         self.tools.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -312,11 +342,15 @@ impl CliState {
                     merged.attribution = manual_to_attribution(m);
                 }
                 let status = status::compute(&merged, user);
+                let checkable = status::checkable(&merged);
                 CliEntry {
                     tool: merged,
                     status,
+                    checkable,
                     note: user.and_then(|u| u.note.clone()),
                     pinned: user.is_some_and(|u| u.pinned),
+                    check_cmd: user.and_then(|u| u.check_cmd.clone()),
+                    update_cmd: user.and_then(|u| u.update_cmd.clone()),
                 }
             })
             .collect();
@@ -353,6 +387,14 @@ impl CliState {
         }
         if patch.clear_attribution == Some(true) {
             entry.attribution = None;
+        }
+        for (field, value) in [
+            (&mut entry.check_cmd, patch.check_cmd),
+            (&mut entry.update_cmd, patch.update_cmd),
+        ] {
+            if let Some(v) = value {
+                *field = if v.trim().is_empty() { None } else { Some(v) };
+            }
         }
         if let Some(ignored) = patch.ignored {
             entry.ignored = ignored;
@@ -608,6 +650,8 @@ mod tests {
                 clear_attribution: None,
                 ignored: Some(true),
                 pinned: None,
+                check_cmd: None,
+                update_cmd: None,
             },
         );
         assert!(ok);
@@ -617,7 +661,7 @@ mod tests {
         let e = &snap.tools[0];
         assert_eq!(e.tool.attribution.kind, AttributionKind::Manual);
         assert_eq!(e.note.as_deref(), Some("内部工具"));
-        assert_eq!(e.status, CliStatus::Ignored);
+        assert_eq!(e.status, Some(CliStatus::Ignored));
 
         // 重建实例（模拟清缓存重扫）：人工层从 user.json 恢复，不丢
         let state2 = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
@@ -643,7 +687,7 @@ mod tests {
         let snap = state.snapshot();
         assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.0.0"));
         assert_eq!(snap.tools[0].tool.version.as_deref(), Some("1.0.0"));
-        assert_eq!(snap.tools[0].status, CliStatus::UpdateAvailable);
+        assert_eq!(snap.tools[0].status, Some(CliStatus::UpdateAvailable));
     }
 
     #[test]

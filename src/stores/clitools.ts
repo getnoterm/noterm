@@ -108,6 +108,11 @@ export const useCliToolsStore = defineStore("clitools", () => {
     await api.cliRunAction(key, action)
   }
 
+  /** 执行人工层自定义命令（检查/升级）；check 返回结果文本供展示 */
+  async function runUserCommand(key: string, kind: "check" | "update") {
+    return api.cliRunUserCommand(key, kind)
+  }
+
   return {
     tools,
     loaded,
@@ -124,5 +129,6 @@ export const useCliToolsStore = defineStore("clitools", () => {
     checkUpdates,
     setUser,
     runAction,
+    runUserCommand,
   }
 })
