@@ -12,11 +12,16 @@
 //!    命中的 bin（node/npm/corepack 及其借名 shim 滤掉），cargo 只收
 //!    `cargo install --list` 命中的（rustup shim 滤掉）。
 //!
-//! 版本只从包管理器元数据（零子进程）获取。**刻意不做 `--version` 子进程
-//! 探测**——2026-09-22 真实事故：对陌生二进制跑 `--version` 会误伤 GUI
-//! 启动器（PATH 里 SDKMAN 的 jconsole 被探测后直接把 JConsole 窗口拉起；
-//! 且 tokio Command 默认不 kill_on_drop，超时杀不掉已起的子进程）。
-//! 元数据覆盖不到的工具诚实显示「版本未知」（为未知留尊严）。
+//! 版本两层获取：
+//! 1. **包管理器元数据优先**（brew 链接 / npm 清单 / cargo list，零额外子进程）；
+//! 2. 元数据缺位的工具（独立安装、brew 本体等）**用 `--version`/`-V` 探测**。
+//!    探测曾在 2026-09-22 被整体禁用（jconsole 事故：GUI 启动器被拉起 +
+//!    超时留孤儿），2026-09-23 owner 裁决恢复——"版本未知"让常用工具失去
+//!    升级判断，后果比受控探测的风险大。事故的三个成因逐一加固为防护：
+//!    GUI 误启动 → 探测子进程注入 headless（Java 系启动器直接抛异常不弹窗）；
+//!    孤儿进程 → 2s 超时 + kill_on_drop；危险面 → 只探无元数据条目
+//!    （SDKMAN 等运行时目录本就整目录排除）。残余风险（对用户自放二进制
+//!    执行 `--version`）经 owner 接受。
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
@@ -178,7 +183,12 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
 
     // 按包聚合：多 bin 的 formula/包（ffmpeg → ffmpeg/ffprobe/…）合并为一条，
     // 其余命令名挂 bins——逐 bin 枚举会把清单撑爆（真机 136 条的根因之一）
-    let raw = aggregate_packages(raw);
+    let mut raw = aggregate_packages(raw);
+
+    // 版本探测：元数据缺位的工具（独立安装、brew 本体等）跑 `--version`/`-V`
+    //（三重防护见 probe_version）；有元数据的（brew/npm/cargo）不探测。
+    // 每轮扫描都重探——这类工具的版本只能来自探测，重扫即保鲜
+    probe_missing_versions(&mut raw, shell_path).await;
 
     raw.into_iter()
         .map(|t| {
@@ -672,6 +682,92 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+/// 版本探测：--version 输出解析（点分数字优先，无点不硬猜）
+#[test]
+fn parse_version_line_prefers_dotted_token() {
+    assert_eq!(
+        parse_version_line("dsh version 1.2.3 (build 88)\n").as_deref(),
+        Some("1.2.3")
+    );
+    assert_eq!(
+        parse_version_line("tapd-cli v2.0.1\n").as_deref(),
+        Some("2.0.1")
+    );
+    assert_eq!(
+        parse_version_line("Homebrew 4.5.6\n").as_deref(),
+        Some("4.5.6")
+    );
+    assert_eq!(parse_version_line("level 2\n"), None);
+    assert_eq!(parse_version_line(""), None);
+}
+
+#[tokio::test]
+async fn probe_version_falls_back_times_out_and_guards_headless() {
+    let dir = std::env::temp_dir().join(format!("nt-cli-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, body: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).unwrap();
+        p.to_string_lossy().to_string()
+    };
+    // --version 正常路径
+    let ok = mk(
+        "ok-tool",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"dsh version 1.2.3\"; exit 0; fi\nexit 1\n",
+    );
+    assert_eq!(
+        probe_version(&ok, "/usr/bin:/bin", PROBE_TIMEOUT)
+            .await
+            .as_deref(),
+        Some("1.2.3")
+    );
+    // --version 失败回退 -V
+    let dash_v = mk(
+        "v-tool",
+        "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo \"tool v2.0.1\"; exit 0; fi\nexit 1\n",
+    );
+    assert_eq!(
+        probe_version(&dash_v, "/usr/bin:/bin", PROBE_TIMEOUT)
+            .await
+            .as_deref(),
+        Some("2.0.1")
+    );
+    // 两个 flag 都失败 → None（不硬猜）
+    let silent = mk("silent-tool", "#!/bin/sh\nexit 0\n");
+    assert_eq!(
+        probe_version(&silent, "/usr/bin:/bin", PROBE_TIMEOUT).await,
+        None
+    );
+    // 挂起脚本 → 短超时杀掉返回 None
+    let hangs = mk("hang-tool", "#!/bin/sh\nsleep 30\n");
+    assert_eq!(probe_version(&hangs, "/usr/bin:/bin", 1).await, None);
+    // headless 防护注入（Java 系 GUI 启动器的对症保险）：旁路文件取证
+    let envlog = dir.join("envlog.txt");
+    let envp = mk(
+        "env-tool",
+        &format!(
+            "#!/bin/sh\nprintf \"%s\" \"$JAVA_TOOL_OPTIONS\" > {}\necho \"1.0.0\"\n",
+            envlog.display()
+        ),
+    );
+    assert_eq!(
+        probe_version(&envp, "/usr/bin:/bin", PROBE_TIMEOUT)
+            .await
+            .as_deref(),
+        Some("1.0.0")
+    );
+    let injected = std::fs::read_to_string(&envlog).unwrap_or_default();
+    assert!(
+        injected.contains("headless"),
+        "JAVA_TOOL_OPTIONS 未注入：{injected:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 按包聚合：多 bin 合并为一条、主命令选包名同名者、事实按最早/最新合并
 #[test]
 fn aggregate_packages_merges_multibin() {
@@ -729,6 +825,87 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
     let dws = out.iter().find(|t| t.package.is_none()).unwrap();
     assert_eq!(dws.name, "dws");
     assert_eq!(dws.bins, None, "独立二进制不聚合");
+}
+
+/// 对无版本元数据的工具批量探测 `--version`（有界并发；单条 2s 超时）
+async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
+    let targets: Vec<(usize, String)> = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.version.is_none() && !t.path.is_empty())
+        .map(|(i, t)| (i, t.path.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (i, path) in targets {
+        let sp = shell_path.to_string();
+        set.spawn(async move { (i, probe_version(&path, &sp, PROBE_TIMEOUT).await) });
+        // 有界并发：探测的是任意二进制，不能无上限同时起
+        while set.len() >= PROBE_CONCURRENCY {
+            if let Some(Ok((i, v))) = set.join_next().await
+                && let Some(v) = v
+            {
+                raw[i].version = Some(v);
+            }
+        }
+    }
+    while let Some(Ok((i, v))) = set.join_next().await
+        && let Some(v) = v
+    {
+        raw[i].version = Some(v);
+    }
+}
+
+/// 单条超时；测试用更短值
+const PROBE_TIMEOUT: u64 = 2;
+const PROBE_CONCURRENCY: usize = 8;
+
+/// 探测单个二进制的版本：`--version` 失败再试 `-V`（clap 惯例）。
+/// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 +
+/// kill_on_drop（不留孤儿）、stdin 关闭。
+async fn probe_version(path: &str, shell_path: &str, timeout_secs: u64) -> Option<String> {
+    for flag in ["--version", "-V"] {
+        let mut cmd = tokio::process::Command::new(path);
+        cmd.arg(flag)
+            .env("PATH", shell_path)
+            // jconsole 防护：Java 系 GUI 启动器在 headless 下抛异常退出，
+            // 而不是拉起窗口
+            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(v) = parse_version_line(&text) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// 从 `--version` 输出取版本 token：优先含点分数字的段
+/// （"dsh version 1.2.3" → "1.2.3"；"tapd-cli v2.0.1" → "2.0.1"），
+/// 找不到视为非版本输出（不硬猜）
+fn parse_version_line(text: &str) -> Option<String> {
+    let first = text.lines().next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    for tok in first.split_whitespace() {
+        let t = tok.trim_start_matches('v');
+        let dotted =
+            t.split('.').count() > 1 && t.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if dotted && t.len() <= 24 {
+            return Some(t.to_string());
+        }
+    }
+    None
 }
 
 /// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不报错打断扫描）
