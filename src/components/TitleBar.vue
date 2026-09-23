@@ -297,19 +297,19 @@ onBeforeUnmount(() => {
            图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
            切换时滑块平移（全局缓动 --ease-smooth）。提示随工具栏约定走 :title -->
       <div
-        class="relative flex h-[26px] shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
+        class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
         :aria-label="t('sidebar.domainSwitch')"
       >
         <span
-          class="absolute left-[2px] top-[2px] h-[22px] w-8 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[var(--nt-shadow-thumb)] transition-transform duration-200 ease-smooth"
-          :style="{ transform: `translateX(${contextDomain === 'projects' ? 0 : 34}px)` }"
+          class="absolute left-[2px] top-[2px] h-7 w-7 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[var(--nt-shadow-thumb)] transition-transform duration-200 ease-smooth"
+          :style="{ transform: `translateX(${contextDomain === 'projects' ? 0 : 30}px)` }"
           aria-hidden="true"
         />
         <button
           type="button"
           tabindex="-1"
-          class="relative z-10 flex h-[22px] w-8 items-center justify-center rounded-[6px] transition-colors"
+          class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'projects' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
           :title="t('sidebar.projects')"
           :aria-label="t('sidebar.projects')"
@@ -321,7 +321,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           tabindex="-1"
-          class="relative z-10 flex h-[22px] w-8 items-center justify-center rounded-[6px] transition-colors"
+          class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'tools' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
           :title="t('cli.sectionTools')"
           :aria-label="t('cli.sectionTools')"

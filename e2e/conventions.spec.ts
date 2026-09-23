@@ -53,7 +53,7 @@ test.describe("tooltip 约定", () => {
 })
 
 test.describe("动效一致性", () => {
-  test("分段滑块：全局缓动 0.2s + 位移 34px", async ({ appRaw }) => {
+  test("分段滑块：正方形段、全局缓动 0.2s、位移 30px", async ({ appRaw }) => {
     const { page } = appRaw
     const thumb = page.locator('header [role="group"] > span')
     await expect(thumb).toBeVisible()
@@ -70,9 +70,15 @@ test.describe("动效一致性", () => {
     expect(cs.dur).toBe("0.2s")
     expect(cs.tf).toBe(SMOOTH)
 
-    // 行为：项目 → 工具 滑块平移 34px（段宽 32 + 间距 2），切回归零
+    // 行为：项目 → 工具 滑块平移 30px（段宽 28 + 间距 2），切回归零；
+    // 段必须是正方形（用户验收：长方形段与工具栏其它按钮不一致）
+    const dims = await thumb.evaluate((el) => ({
+      w: el.getBoundingClientRect().width,
+      h: el.getBoundingClientRect().height,
+    }))
+    expect(dims.w).toBe(dims.h)
     await page.getByRole("button", { name: "工具", exact: true }).click()
-    await expect(thumb).toHaveCSS("transform", "matrix(1, 0, 0, 1, 34, 0)")
+    await expect(thumb).toHaveCSS("transform", "matrix(1, 0, 0, 1, 30, 0)")
     await page.getByRole("button", { name: "项目", exact: true }).click()
     await expect(thumb).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)")
   })
