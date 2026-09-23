@@ -701,6 +701,29 @@ fn parse_version_line_prefers_dotted_token() {
     assert_eq!(parse_version_line(""), None);
 }
 
+/// 自检命令输出的最新版提取：tapd-cli 多行真例（首行是 Current）必须取
+/// Latest 行，而不是把当前版本当最新版（真机踩过）
+#[test]
+fn parse_latest_version_prefers_keyword_then_max() {
+    let tapd =
+        "Current: 1.9.6\nLatest : 1.14.0\n\n⚠️  有新版本可用，运行 `tapd-cli self update` 升级\n";
+    assert_eq!(parse_latest_version(tapd).as_deref(), Some("1.14.0"));
+    // 关键词行（英文大小写不敏感）
+    assert_eq!(
+        parse_latest_version("tool 1.0.0\nLATEST: 3.2.1\n").as_deref(),
+        Some("3.2.1")
+    );
+    // 无关键词：全输出最大者即最新版
+    assert_eq!(
+        parse_latest_version("Current: 1.9.6\nNew: 1.14.0\n").as_deref(),
+        Some("1.14.0")
+    );
+    // 单行输出照常
+    assert_eq!(parse_latest_version("2.5.0\n").as_deref(), Some("2.5.0"));
+    // 解析不出 → None
+    assert_eq!(parse_latest_version("all good\n"), None);
+}
+
 #[tokio::test]
 async fn probe_version_falls_back_times_out_and_guards_headless() {
     let dir = std::env::temp_dir().join(format!("nt-cli-probe-{}", std::process::id()));
@@ -887,6 +910,33 @@ async fn probe_version(path: &str, shell_path: &str, timeout_secs: u64) -> Optio
         }
     }
     None
+}
+
+/// 从**自检命令**输出取最新版本号。这类输出常是多行且第一行是当前版本
+/// （tapd-cli：`Current: 1.9.6` / `Latest : 1.14.0`）——只看首行会把当前
+/// 版本当成最新版（真机踩过）。两层策略：
+/// 1. 含 latest/最新 关键词的行优先（该行的点分版本号即答案）；
+/// 2. 无关键词行 → 取全输出所有点分版本号的**最大值**（Current 与 Latest
+///    并存时最大者即最新版）。解析不出 → None（不硬猜）。
+pub(crate) fn parse_latest_version(text: &str) -> Option<String> {
+    let mut all: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        let keyword = lower.contains("latest") || line.contains("最新");
+        if let Some(v) = parse_version_line(line) {
+            if keyword {
+                return Some(v);
+            }
+            all.push(v);
+        }
+    }
+    all.into_iter().reduce(|a, b| {
+        if super::status::compare_version(&b, &a) == std::cmp::Ordering::Greater {
+            b
+        } else {
+            a
+        }
+    })
 }
 
 /// 从 `--version` 输出取版本 token：优先含点分数字的段
