@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CliSource, CliTool, CliUserEntry};
+use super::{CliSource, CliTool, CliUserEntry, VersionSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,16 +34,43 @@ impl CliStatus {
     }
 }
 
-/// 是否有更新源可查：有包语义且来源存在注册表适配（brew/npm/cargo）。
-/// 独立/pipx/go/未知来源没有登记处，任何"检查态"都是谎话——状态为 None。
-pub fn checkable(tool: &CliTool) -> bool {
-    tool.package
+/// 生效的版本来源仓库（人工层 repo_url 优先于自动层推断；空串视为未设置）
+pub fn effective_repo<'a>(tool: &'a CliTool, user: Option<&'a CliUserEntry>) -> Option<&'a str> {
+    user.and_then(|u| u.repo_url.as_deref())
+        .or(tool.repository.as_deref())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// 最新版本的查询源——**安装来源与版本来源解耦的单点**：
+/// - 配置了仓库地址（人工确认或 curl|sh 归因推断）→ GitHost，与安装方式无关；
+/// - 否则按包语义分派注册表（npm 系四来源共用 npm registry）；
+/// - 都没有 → None（"未检查"都是谎话，不出状态）。
+pub fn version_source(tool: &CliTool, repo_url: Option<&str>) -> Option<VersionSource> {
+    if let Some((host, repo)) = repo_url.and_then(super::parse_repo_url) {
+        return Some(VersionSource::GitRepo { host, repo });
+    }
+    // 注册表通道需要包语义（无包名的独立工具没有可查的登记处）
+    if !tool
+        .package
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
-        && matches!(
-            tool.source,
-            CliSource::Homebrew | CliSource::Npm | CliSource::Cargo
-        )
+    {
+        return None;
+    }
+    match tool.source {
+        CliSource::Homebrew => Some(VersionSource::BrewApi),
+        CliSource::Npm | CliSource::Pnpm | CliSource::Bun | CliSource::Npx => {
+            Some(VersionSource::NpmRegistry)
+        }
+        CliSource::Cargo => Some(VersionSource::CratesIo),
+        _ => None,
+    }
+}
+
+/// 是否有更新源可查（注册表或 git 仓库）。独立/pipx/go/未知来源默认没有，
+/// 但配置仓库地址后即有——版本追踪与安装来源解耦。
+pub fn checkable(tool: &CliTool, repo_url: Option<&str>) -> bool {
+    version_source(tool, repo_url).is_some()
 }
 
 /// 合并人工层后的状态判定；None = 该工具没有可陈述的状态（无更新源且
@@ -63,7 +90,7 @@ pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> Option<CliStatus>
         // 只有最新版（自定义检查查到、本地版本未知）→ 无法比对，不出状态
         (None, Some(_)) => None,
         // 有更新源但没查过 → 未检查；无更新源 → 无状态
-        (_, None) if checkable(tool) => Some(CliStatus::NotChecked),
+        (_, None) if checkable(tool, effective_repo(tool, user)) => Some(CliStatus::NotChecked),
         (_, None) => None,
     }
 }
@@ -152,7 +179,7 @@ pub fn sort_entries(entries: &mut [super::CliEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{Attribution, CliSource};
+    use crate::cli::{Attribution, CliSource, GitHostKind};
 
     fn tool(now: u64) -> CliTool {
         CliTool {
@@ -164,6 +191,9 @@ mod tests {
             bins: None,
             version: Some("1.0.0".into()),
             latest: Some("1.0.0".into()),
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
             installed_at_ms: Some(now - 90 * 24 * 3600 * 1000),
             attribution: Attribution::unknown(),
         }
@@ -208,6 +238,38 @@ mod tests {
         t5.source = CliSource::Standalone;
         t5.package = None;
         assert_eq!(compute(&t5, None), None);
+        // 同样的独立工具配上仓库地址（curl 装的 tapd-cli 场景）→ 版本可查
+        let mut t7 = t5.clone();
+        t7.repository = Some("https://cnb.cool/tapd.cn/skills/tapd-cli".into());
+        assert_eq!(compute(&t7, None), Some(CliStatus::NotChecked));
+        assert!(checkable(&t7, effective_repo(&t7, None)));
+        // 人工层仓库覆盖自动层
+        let user_repo = CliUserEntry {
+            repo_url: Some("github.com/o/r".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            version_source(&t7, effective_repo(&t7, Some(&user_repo))),
+            Some(VersionSource::GitRepo {
+                host: GitHostKind::GitHub,
+                repo: "o/r".into()
+            })
+        );
+        // npm 系四来源共用 npm registry
+        for src in [
+            CliSource::Npm,
+            CliSource::Pnpm,
+            CliSource::Bun,
+            CliSource::Npx,
+        ] {
+            let mut t8 = tool(now);
+            t8.source = src;
+            assert_eq!(
+                version_source(&t8, None),
+                Some(VersionSource::NpmRegistry),
+                "{src:?} 应查 npm registry"
+            );
+        }
         // 自定义检查查到最新但本地版本未知 → 无法比对，不出状态
         let mut t6 = t5.clone();
         t6.version = None;
@@ -235,11 +297,15 @@ mod tests {
                     bins: None,
                     version: None,
                     latest: None,
+                    checked_at_ms: None,
+                    repository: None,
+                    install_cmd: None,
                     installed_at_ms: installed,
                     attribution: Attribution::unknown(),
                 },
                 status,
                 checkable: status.is_some(),
+                repo_url: None,
                 note: None,
                 pinned,
                 check_cmd: None,

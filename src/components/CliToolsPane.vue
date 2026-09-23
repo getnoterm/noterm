@@ -51,7 +51,7 @@ const emit = defineEmits<{
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
-const ACTION_SOURCES = new Set(["homebrew", "npm", "cargo"])
+const ACTION_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo"])
 const actionSupported = (tool: CliTool) => ACTION_SOURCES.has(tool.source) && !!tool.package
 
 const store = useCliToolsStore()
@@ -67,9 +67,12 @@ const selected = computed<CliEntry | null>(
 const SOURCE_META: Record<CliSource, { label: string; color: string }> = {
   homebrew: { label: "Homebrew", color: "text-src-brew" },
   npm: { label: "npm", color: "text-src-npm" },
+  pnpm: { label: "pnpm", color: "text-src-npm" },
+  bun: { label: "Bun", color: "text-src-npm" },
   cargo: { label: "Cargo", color: "text-src-cargo" },
   pipx: { label: "pipx", color: "text-src-plain" },
   go: { label: "Go", color: "text-src-plain" },
+  npx: { label: "npx", color: "text-src-plain" },
   standalone: { label: "独立安装", color: "text-src-plain" },
   unknown: { label: "未知来源", color: "text-src-plain" },
 }
@@ -120,33 +123,52 @@ function listSubline(entry: CliEntry): string {
   return [entry.note ?? null, pkg].filter(Boolean).join(" · ")
 }
 
-/** 包的注册表主页（none = 无统一注册表，不显示链接） */
-function registryUrl(tool: CliTool): string | null {
+/** 包的注册表主页（none = 无统一注册表，不显示链接）。npm 系四来源
+ *  （npm/pnpm/bun/npx）共用 npmjs；仓库类工具给 releases 页 */
+function registryUrl(tool: CliTool, repoUrl?: string): string | null {
   const pkg = tool.package
-  if (!pkg) return null
-  switch (tool.source) {
-    case "homebrew":
-      return `https://formulae.brew.sh/formula/${pkg}`
-    case "npm":
-      return `https://www.npmjs.com/package/${pkg}`
-    case "cargo":
-      return `https://crates.io/crates/${pkg}`
-    case "pipx":
-      return `https://pypi.org/project/${pkg}/`
-    case "go":
-      return `https://pkg.go.dev/${pkg}`
-    default:
-      return null
+  if (pkg) {
+    switch (tool.source) {
+      case "homebrew":
+        return `https://formulae.brew.sh/formula/${pkg}`
+      case "npm":
+      case "pnpm":
+      case "bun":
+      case "npx":
+        return `https://www.npmjs.com/package/${pkg}`
+      case "cargo":
+        return `https://crates.io/crates/${pkg}`
+      case "pipx":
+        return `https://pypi.org/project/${pkg}/`
+      case "go":
+        return `https://pkg.go.dev/${pkg}`
+      default:
+        break
+    }
   }
+  // 包语义缺席（独立/未知来源）或无注册表：配了仓库地址 → releases 页
+  //（github/cnb 拼得到路径，其余 host 回仓库主页）
+  if (repoUrl) {
+    const r = repoUrl.replace(/\/+$/, "")
+    if (/^(https?:\/\/)?(www\.)?github\.com\//i.test(r)) return `${normalizeUrl(r)}/releases`
+    if (/^(https?:\/\/)?(www\.)?cnb\.cool\//i.test(r)) return `${normalizeUrl(r)}/-/releases`
+    return normalizeUrl(r)
+  }
+  return null
+}
+
+function normalizeUrl(input: string): string {
+  return /^[a-z]+:\/\//i.test(input) ? input : `https://${input}`
 }
 
 const registryLink = computed(() => {
   const s = selected.value
-  return s ? (registryUrl(s.tool) ?? undefined) : undefined
+  return s ? (registryUrl(s.tool, s.repo_url) ?? undefined) : undefined
 })
 
 function openRegistry() {
-  const url = selected.value ? registryUrl(selected.value.tool) : null
+  const s = selected.value
+  const url = s ? registryUrl(s.tool, s.repo_url) : null
   if (url) void openExternal(url)
 }
 
@@ -155,9 +177,12 @@ function sourceTag(source: CliSource): string {
   const known: Partial<Record<CliSource, string>> = {
     homebrew: "homebrew",
     npm: "npm",
+    pnpm: "pnpm",
+    bun: "bun",
     cargo: "cargo",
     pipx: "pipx",
     go: "go",
+    npx: "npx",
   }
   return known[source] ?? "standalone"
 }
@@ -330,7 +355,8 @@ function doUninstall() {
 
 // ---------- 右栏「常用指令」行 ----------
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
-// 独立工具显示人工层配置的自定义命令
+// 独立工具显示人工层配置的自定义命令；仓库类工具给"重装即升级"的复制行
+//（curl|sh 不由 GUI 代跑——远程脚本管道执行是安全红线，复制给用户去终端）
 function actionCommands(source: CliSource, pkg: string) {
   switch (source) {
     case "homebrew":
@@ -344,6 +370,18 @@ function actionCommands(source: CliSource, pkg: string) {
         install: `npm install -g ${pkg}@latest`,
         upgrade: `npm install -g ${pkg}@latest`,
         uninstall: `npm uninstall -g ${pkg}`,
+      }
+    case "pnpm":
+      return {
+        install: `pnpm add -g ${pkg}`,
+        upgrade: `pnpm add -g ${pkg}@latest`,
+        uninstall: `pnpm remove -g ${pkg}`,
+      }
+    case "bun":
+      return {
+        install: `bun add -g ${pkg}`,
+        upgrade: `bun add -g ${pkg}@latest`,
+        uninstall: `bun remove -g ${pkg}`,
       }
     case "cargo":
       return {
@@ -371,20 +409,29 @@ const railCommands = computed(() => {
       )
     }
   }
+  // 仓库类工具：安装命令原文（curl … | sh）即升级通道——只复制不执行
+  if (sel.repo_url && sel.tool.install_cmd) {
+    rows.push({ label: t("cli.cmdReinstall"), cmd: sel.tool.install_cmd })
+  }
   if (sel.check_cmd) rows.push({ label: t("cli.cmdCheck"), cmd: sel.check_cmd })
   if (sel.update_cmd) rows.push({ label: t("cli.cmdSelfUpdate"), cmd: sel.update_cmd })
   return rows
 })
 
 // ---------- 自定义命令配置（无更新源工具；即点即编同备注） ----------
-const cmdEditing = ref<null | "check" | "update">(null)
+const cmdEditing = ref<null | "check" | "update" | "repo">(null)
 const cmdDraft = ref("")
 const cmdInputRef = ref<HTMLInputElement | null>(null)
 
-function startCmdEdit(field: "check" | "update") {
+function startCmdEdit(field: "check" | "update" | "repo") {
   const sel = selected.value
   if (!sel) return
-  cmdDraft.value = (field === "check" ? sel.check_cmd : sel.update_cmd) ?? ""
+  cmdDraft.value =
+    field === "check"
+      ? (sel.check_cmd ?? "")
+      : field === "update"
+        ? (sel.update_cmd ?? "")
+        : (sel.repo_url ?? "")
   cmdEditing.value = field
   // 渲染后立即聚焦：按钮卸载会把焦点跌回 body，不聚焦的话开头几个
   // 字符会被吞（真机踩过：tapd-cli 存成了 apd-cli）
@@ -396,9 +443,24 @@ async function saveCmdEdit() {
   const sel = selected.value
   cmdEditing.value = null
   if (!field || !sel) return
+  const value = cmdDraft.value.trim()
+  if (field === "repo" && value && !looksLikeRepoUrl(value)) {
+    toasts.push(t("cli.repoInvalid"), "error")
+    return
+  }
   const patch =
-    field === "check" ? { check_cmd: cmdDraft.value.trim() } : { update_cmd: cmdDraft.value.trim() }
+    field === "check"
+      ? { check_cmd: value }
+      : field === "update"
+        ? { update_cmd: value }
+        : { repo_url: value }
   await setUser(patch)
+}
+
+/** 仓库地址形状（引擎 parse_repo_url 的前端镜像校验，拦住明显误输；
+ *  最终权威在引擎——解析不出只是不生效，不会存坏数据） */
+function looksLikeRepoUrl(value: string): boolean {
+  return /^(https?:\/\/|git@)?[\w.-]+\.[a-z]{2,}(:|\/)[\w./-]+$/i.test(value)
 }
 
 // ---------- 详情语境上报（TitleBar 详情态 + App 侧栏全屏覆盖依据） ----------
@@ -603,6 +665,32 @@ defineExpose({
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
               <span v-if="selected.tool.package" class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
               <span v-else class="text-[12.5px] text-ink-muted">—（独立二进制）</span>
+            </div>
+            <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
+                 仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
+            <div v-if="selected.repo_url || !selected.checkable" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoRepo") }}</span>
+              <button
+                v-if="cmdEditing !== 'repo'"
+                type="button"
+                class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
+                :class="selected.repo_url ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                :title="selected.repo_url || t('cli.repoHint')"
+                @click="startCmdEdit('repo')"
+              >
+                {{ selected.repo_url || t("cli.repoHint") }}
+              </button>
+              <input
+                v-else
+                ref="cmdInputRef"
+                v-model="cmdDraft"
+                type="text"
+                class="field-input h-7 w-full font-mono text-[12px]"
+                :placeholder="t('cli.repoHint')"
+                @blur="saveCmdEdit"
+                @keydown.enter.prevent="saveCmdEdit"
+                @keydown.esc.stop.prevent="cmdEditing = null"
+              />
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPath") }}</span>

@@ -41,7 +41,8 @@ pub async fn cli_check_updates(
     let registry = Arc::new(noterm_server::cli_registry::Registry::from_env());
     let keys = key.map(|k| vec![k]);
     tauri::async_runtime::spawn(async move {
-        noterm_server::check_latest_once(&engine, &registry, keys.as_deref()).await;
+        // GUI 手动检查不节流（用户意图明确）；HTTP/agent 入口才走 TTL 节流
+        noterm_server::check_latest_once(&engine, &registry, keys.as_deref(), true).await;
     });
     Ok(())
 }
