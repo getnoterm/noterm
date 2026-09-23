@@ -455,17 +455,38 @@ impl Engine {
         let path = crate::shellenv::shell_path().await;
         let result = Self::spawn_cli_action(&cmd, &path).await;
         self.cli.active_actions.remove(key);
+        // 动作登记清了必须有事件兜底：重扫无变化时 apply_scan 不 bump，
+        // 没有这一下 spinner 会永远挂着
+        self.cli.bump_event();
 
         match result {
             Ok(()) => {
-                // 成功 → 重扫（新版本/消失的条目立即可见）；扫描本身会 bump 事件
+                // 先即时回填这一个工具的新版本（秒级可见），再走全量重扫
+                //（要数秒：shellenv + 取证大读 + 全 PATH 遍历）
+                self.refresh_cli_version_now(key, &path).await;
                 self.run_cli_scan().await;
                 Ok(())
             }
-            Err(e) => {
-                self.cli.bump_event();
-                Err(e)
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 升级成功后的即时版本回填：只探这一个二进制的 `--version` 并就地写入
+    /// version、立刻广播。全量重扫要数秒，空窗期详情页还挂着旧的
+    /// "本地 → 最新"对比态，用户会以为升级没生效（真机 dws 反馈）。
+    /// shell_path 复用动作执行时已抓的，不再额外起 shell。
+    async fn refresh_cli_version_now(&self, key: &str, path_env: &str) {
+        let path = {
+            let tools = self.cli.tools_snapshot();
+            match tools.get(key) {
+                Some(t) if !t.path.is_empty() => t.path.clone(),
+                _ => return,
             }
+        };
+        if let Some(v) =
+            crate::cli::scan::probe_version(&path, path_env, crate::cli::scan::PROBE_TIMEOUT).await
+        {
+            self.cli.set_version(key, v);
         }
     }
 
@@ -498,6 +519,8 @@ impl Engine {
         let result = Self::spawn_shell_command(&cmd, &path, timeout).await;
         if is_update {
             self.cli.active_actions.remove(key);
+            // 动作登记清了必须有事件兜底（重扫无变化时不 bump，spinner 会挂）
+            self.cli.bump_event();
         }
         match result {
             Ok(output) => {
@@ -508,7 +531,8 @@ impl Engine {
                         return Ok(v);
                     }
                 } else {
-                    // 自升级可能改写了二进制：重扫取新版本
+                    // 自升级改写了二进制：先即时回填（秒级可见），再全量重扫
+                    self.refresh_cli_version_now(key, &path).await;
                     self.run_cli_scan().await;
                 }
                 let first = output.lines().next().unwrap_or("").trim();
@@ -518,12 +542,7 @@ impl Engine {
                     first.chars().take(120).collect()
                 })
             }
-            Err(e) => {
-                if is_update {
-                    self.cli.bump_event();
-                }
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 
@@ -1674,6 +1693,59 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("包语义"), "实际：{err}");
+    }
+
+    /// 升级后的即时版本回填（真机 dws 反馈）：二进制已被升级命令改写时，
+    /// refresh_cli_version_now 单探这一个 bin 就地把状态从"有新版本"翻成
+    /// "已是最新"——不等数秒的全量重扫
+    #[tokio::test]
+    async fn refresh_cli_version_now_flips_status_without_full_scan() {
+        let dir = std::env::temp_dir().join(format!("nt-refresh-ver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fakew");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-V\" ]; then echo \"fakew version 2.0.0\"; exit 0; fi\nexit 0\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut p = std::fs::metadata(&bin).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&bin, p).unwrap();
+        }
+
+        let engine = Engine::new(None);
+        let mut t = crate::cli::CliTool {
+            key: "bin:fakew:fakew".into(),
+            name: "fakew".into(),
+            path: bin.to_string_lossy().to_string(),
+            source: crate::cli::CliSource::Standalone,
+            package: None,
+            bins: None,
+            version: Some("1.0.0".into()),
+            latest: Some("2.0.0".into()),
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            installed_at_ms: None,
+            attribution: crate::cli::Attribution::unknown(),
+        };
+        t.key = "demo:bin:fakew:x".into();
+        let key = t.key.clone();
+        engine.seed_cli_tool(t);
+        let snap = engine.cli_snapshot();
+        assert_eq!(
+            snap.tools[0].status,
+            Some(crate::cli::CliStatus::UpdateAvailable)
+        );
+
+        engine.refresh_cli_version_now(&key, "/usr/bin:/bin").await;
+        let snap = engine.cli_snapshot();
+        assert_eq!(snap.tools[0].tool.version.as_deref(), Some("2.0.0"));
+        assert_eq!(snap.tools[0].status, Some(crate::cli::CliStatus::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
