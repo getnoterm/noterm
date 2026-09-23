@@ -79,6 +79,15 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/Applications/",
 ];
 
+/// 项目本地依赖目录特征：`npm install`/虚拟环境落在**具体项目里**的 bin
+/// （node_modules/.bin 的 playwright、.venv/bin 的工具……），不是用户装的
+/// 全局 CLI——归属项目域（待规划），全局清单不收
+const PROJECT_DEP_DIR_PATTERNS: &[&str] = &["/node_modules/", "/.venv/", "/venv/"];
+
+fn is_project_dep_dir(dir: &str) -> bool {
+    PROJECT_DEP_DIR_PATTERNS.iter().any(|p| dir.contains(p))
+}
+
 /// 目录是否落在运行时/SDK 特征里（目录级豁免 npm/cargo 全局 bin）
 fn is_runtime_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path) -> bool {
     if npm_bin_dir.is_some_and(|p| p == Path::new(dir)) || Path::new(dir) == cargo_bin {
@@ -213,7 +222,7 @@ fn discover(
         if SYSTEM_DIR_PREFIXES.iter().any(|p| dir_str.starts_with(p)) {
             continue;
         }
-        if is_runtime_dir(dir_str, npm_bin_dir, cargo_bin) {
+        if is_runtime_dir(dir_str, npm_bin_dir, cargo_bin) || is_project_dep_dir(dir_str) {
             continue;
         }
         // npm 全局 bin：与 node 自带二进制（node/npm/npx）同目录，
@@ -892,6 +901,37 @@ mod tests {
             flutter.display(),
             mine.display()
         );
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        assert_eq!(raw.len(), 1, "只有用户自建目录的工具被收录");
+        assert_eq!(raw[0].name, "mytool");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 项目本地依赖目录（node_modules/.venv/venv）整目录不收——
+    /// 它们是具体项目的依赖，不是用户装的全局工具
+    #[test]
+    fn project_dep_dirs_skipped() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-projdep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nm = dir.join("some-project/node_modules/.bin");
+        let venv = dir.join("some-project/.venv/bin");
+        let mine = dir.join("mybin");
+        for d in [&nm, &venv, &mine] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        write_exec(&nm, "playwright");
+        write_exec(&venv, "ruff");
+        write_exec(&mine, "mytool");
+
+        let path_env = format!("{}:{}:{}", nm.display(), venv.display(), mine.display());
         let empty = HashMap::new();
         let raw = discover(
             &path_env,
