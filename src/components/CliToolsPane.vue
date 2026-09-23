@@ -379,12 +379,16 @@ const railCommands = computed(() => {
 // ---------- 自定义命令配置（无更新源工具；即点即编同备注） ----------
 const cmdEditing = ref<null | "check" | "update">(null)
 const cmdDraft = ref("")
+const cmdInputRef = ref<HTMLInputElement | null>(null)
 
 function startCmdEdit(field: "check" | "update") {
   const sel = selected.value
   if (!sel) return
   cmdDraft.value = (field === "check" ? sel.check_cmd : sel.update_cmd) ?? ""
   cmdEditing.value = field
+  // 渲染后立即聚焦：按钮卸载会把焦点跌回 body，不聚焦的话开头几个
+  // 字符会被吞（真机踩过：tapd-cli 存成了 apd-cli）
+  void nextTick(() => cmdInputRef.value?.focus())
 }
 
 async function saveCmdEdit() {
@@ -666,6 +670,7 @@ defineExpose({
                 </button>
                 <input
                   v-else
+                  ref="cmdInputRef"
                   v-model="cmdDraft"
                   type="text"
                   class="field-input h-7 w-full font-mono text-[12px]"
@@ -689,6 +694,7 @@ defineExpose({
                 </button>
                 <input
                   v-else
+                  ref="cmdInputRef"
                   v-model="cmdDraft"
                   type="text"
                   class="field-input h-7 w-full font-mono text-[12px]"
