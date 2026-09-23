@@ -42,6 +42,7 @@ const emit = defineEmits<{
       checking: boolean
       ignored: boolean
       pinned: boolean
+      canCheck: boolean
       canUpdate: boolean
       updating: boolean
       canUninstall: boolean
@@ -216,12 +217,21 @@ async function checkAll() {
 const checkingKey = ref<string | null>(null)
 let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
 
-/** 单工具检查（卡片/详情入口）：只查它，不惊动其余工具 */
+/** 单工具检查（卡片/详情入口）：只查它，不惊动其余工具。
+ *  有更新源 → 查注册表；无更新源但配置了自定义检查命令 → 跑它（结果 toast） */
 async function checkOne(entry: CliEntry) {
   if (checkingKey.value) return
   checkingKey.value = entry.tool.key
   try {
-    await store.checkUpdates(entry.tool.key)
+    if (entry.checkable) {
+      await store.checkUpdates(entry.tool.key)
+    } else if (entry.check_cmd) {
+      const result = await store.runUserCommand(entry.tool.key, "check")
+      toasts.push(t("cli.checkResult", { result }))
+    } else {
+      checkingKey.value = null
+      return
+    }
   } catch {
     toasts.push(t("cli.checkFailed"), "error")
   }
@@ -294,7 +304,11 @@ function copySelectedPath() {
 function updateSelected() {
   const s = selected.value
   if (!s) return
-  store.runAction(s.tool.key, "update").catch((e: unknown) => toasts.push(String(e), "error"))
+  const run =
+    s.update_cmd !== undefined
+      ? store.runUserCommand(s.tool.key, "update")
+      : store.runAction(s.tool.key, "update")
+  run.catch((e: unknown) => toasts.push(String(e), "error"))
 }
 
 /** 卸载两步确认：⋯ 菜单（第一步意图）→ 本确认框（第二步）；对齐删除确认交互 */
@@ -314,6 +328,75 @@ function doUninstall() {
     .catch((e: unknown) => toasts.push(String(e), "error"))
 }
 
+// ---------- 右栏「常用指令」行 ----------
+// 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
+// 独立工具显示人工层配置的自定义命令
+function actionCommands(source: CliSource, pkg: string) {
+  switch (source) {
+    case "homebrew":
+      return {
+        install: `brew install ${pkg}`,
+        upgrade: `brew upgrade ${pkg}`,
+        uninstall: `brew uninstall ${pkg}`,
+      }
+    case "npm":
+      return {
+        install: `npm install -g ${pkg}@latest`,
+        upgrade: `npm install -g ${pkg}@latest`,
+        uninstall: `npm uninstall -g ${pkg}`,
+      }
+    case "cargo":
+      return {
+        install: `cargo install ${pkg}`,
+        upgrade: `cargo install ${pkg}`,
+        uninstall: `cargo uninstall ${pkg}`,
+      }
+    default:
+      return null
+  }
+}
+
+const railCommands = computed(() => {
+  const sel = selected.value
+  if (!sel) return []
+  const rows: { label: string; cmd: string }[] = []
+  const pkg = sel.tool.package
+  if (pkg && actionSupported(sel.tool)) {
+    const c = actionCommands(sel.tool.source, pkg)
+    if (c) {
+      rows.push(
+        { label: t("cli.cmdInstall"), cmd: c.install },
+        { label: t("cli.cmdUpgrade"), cmd: c.upgrade },
+        { label: t("cli.cmdUninstall"), cmd: c.uninstall },
+      )
+    }
+  }
+  if (sel.check_cmd) rows.push({ label: t("cli.cmdCheck"), cmd: sel.check_cmd })
+  if (sel.update_cmd) rows.push({ label: t("cli.cmdSelfUpdate"), cmd: sel.update_cmd })
+  return rows
+})
+
+// ---------- 自定义命令配置（无更新源工具；即点即编同备注） ----------
+const cmdEditing = ref<null | "check" | "update">(null)
+const cmdDraft = ref("")
+
+function startCmdEdit(field: "check" | "update") {
+  const sel = selected.value
+  if (!sel) return
+  cmdDraft.value = (field === "check" ? sel.check_cmd : sel.update_cmd) ?? ""
+  cmdEditing.value = field
+}
+
+async function saveCmdEdit() {
+  const field = cmdEditing.value
+  const sel = selected.value
+  cmdEditing.value = null
+  if (!field || !sel) return
+  const patch =
+    field === "check" ? { check_cmd: cmdDraft.value.trim() } : { update_cmd: cmdDraft.value.trim() }
+  await setUser(patch)
+}
+
 // ---------- 详情语境上报（TitleBar 详情态 + App 侧栏全屏覆盖依据） ----------
 const detailCtx = computed(() => {
   const s = selected.value
@@ -323,7 +406,9 @@ const detailCtx = computed(() => {
     checking: checkingKey.value === s.tool.key,
     ignored: s.status === "ignored",
     pinned: s.pinned,
-    canUpdate: s.status === "update_available" && actionSupported(s.tool),
+    canCheck: Boolean(s.checkable || s.check_cmd),
+    canUpdate:
+      s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)),
     updating: store.runningActions[s.tool.key] === "update",
     canUninstall: actionSupported(s.tool),
   }
@@ -469,8 +554,10 @@ defineExpose({
           >
             {{ selected.tool.name }}
           </div>
-          <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐 StatusBadge -->
+          <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐
+               StatusBadge。无更新源的工具没有可陈述的状态——不显示（不留"未检查"谎话） -->
           <span
+            v-if="selected.status"
             class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
             :class="[
               STATUS_META[selected.status].dot === 'bg-accent'
@@ -563,12 +650,79 @@ defineExpose({
                 @keydown.esc.stop.prevent="cancelNoteEdit"
               />
             </div>
+            <!-- 自定义命令配置（仅无更新源工具）：即点即编，空串清除 -->
+            <template v-if="!selected.checkable">
+              <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+                <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCheckCmd") }}</span>
+                <button
+                  v-if="cmdEditing !== 'check'"
+                  type="button"
+                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
+                  :class="selected.check_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  :title="selected.check_cmd || t('cli.checkCmdHint')"
+                  @click="startCmdEdit('check')"
+                >
+                  {{ selected.check_cmd || t("cli.checkCmdHint") }}
+                </button>
+                <input
+                  v-else
+                  v-model="cmdDraft"
+                  type="text"
+                  class="field-input h-7 w-full font-mono text-[12px]"
+                  :placeholder="t('cli.checkCmdHint')"
+                  @blur="saveCmdEdit"
+                  @keydown.enter.prevent="saveCmdEdit"
+                  @keydown.esc.stop.prevent="cmdEditing = null"
+                />
+              </div>
+              <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+                <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoUpdateCmd") }}</span>
+                <button
+                  v-if="cmdEditing !== 'update'"
+                  type="button"
+                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
+                  :class="selected.update_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  :title="selected.update_cmd || t('cli.updateCmdHint')"
+                  @click="startCmdEdit('update')"
+                >
+                  {{ selected.update_cmd || t("cli.updateCmdHint") }}
+                </button>
+                <input
+                  v-else
+                  v-model="cmdDraft"
+                  type="text"
+                  class="field-input h-7 w-full font-mono text-[12px]"
+                  :placeholder="t('cli.updateCmdHint')"
+                  @blur="saveCmdEdit"
+                  @keydown.enter.prevent="saveCmdEdit"
+                  @keydown.esc.stop.prevent="cmdEditing = null"
+                />
+              </div>
+            </template>
           </div>
         </section>
 
-        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 含哪些命令。
-             独立二进制无包语义，不出栏 -->
-        <aside v-if="selected.tool.package" class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3">
+        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 含哪些命令 +
+             常用指令（可复制）。独立工具配置了自定义命令时也出栏 -->
+        <aside
+          v-if="selected.tool.package || railCommands.length > 0"
+          class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
+        >
+          <section v-if="railCommands.length > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.cmdCard") }}</h3>
+            <div class="space-y-1">
+              <div
+                v-for="row in railCommands"
+                :key="row.label"
+                class="flex items-baseline gap-2"
+              >
+                <span class="w-[34px] shrink-0 text-[11px] text-ink-muted">{{ row.label }}</span>
+                <CopyValue :text="row.cmd" class="min-w-0 flex-1 break-all font-mono text-[12px] text-ink">
+                  {{ row.cmd }}
+                </CopyValue>
+              </div>
+            </div>
+          </section>
           <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.infoPackage") }}</h3>
             <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</p>
@@ -653,7 +807,11 @@ defineExpose({
                 </span>
                 <span class="truncate">{{ entry.tool.name }}</span>
               </p>
-              <span class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium" :class="STATUS_META[entry.status].labelCls">
+              <span
+                v-if="entry.status"
+                class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium"
+                :class="STATUS_META[entry.status].labelCls"
+              >
                 <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="STATUS_META[entry.status].dot" />
                 {{ t(STATUS_META[entry.status].label) }}
               </span>
@@ -742,7 +900,11 @@ defineExpose({
           <span class="flex min-w-0 flex-[1.5] flex-col">
             <span class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
               <span class="truncate text-[12.5px] font-semibold text-ink">{{ entry.tool.name }}</span>
-              <span class="shrink-0 text-[11px] font-medium" :class="STATUS_META[entry.status].labelCls">{{ t(STATUS_META[entry.status].label) }}</span>
+              <span
+                v-if="entry.status"
+                class="shrink-0 text-[11px] font-medium"
+                :class="STATUS_META[entry.status].labelCls"
+              >{{ t(STATUS_META[entry.status].label) }}</span>
             </span>
             <!-- 副行：备注与包名共存（备注是人话、包名是身份，都不该被挤掉）；
                  包名与命令同名时无信息量，省略 -->

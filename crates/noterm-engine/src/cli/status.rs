@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CliTool, CliUserEntry};
+use super::{CliSource, CliTool, CliUserEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,20 +34,37 @@ impl CliStatus {
     }
 }
 
-/// 合并人工层后的状态判定。ignored 人工标记压过一切（跳过检查与建议）。
-pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> CliStatus {
+/// 是否有更新源可查：有包语义且来源存在注册表适配（brew/npm/cargo）。
+/// 独立/pipx/go/未知来源没有登记处，任何"检查态"都是谎话——状态为 None。
+pub fn checkable(tool: &CliTool) -> bool {
+    tool.package
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+        && matches!(
+            tool.source,
+            CliSource::Homebrew | CliSource::Npm | CliSource::Cargo
+        )
+}
+
+/// 合并人工层后的状态判定；None = 该工具没有可陈述的状态（无更新源且
+/// 未配置自定义检查，或本地版本未知无法比对）。ignored 人工标记压过一切。
+pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> Option<CliStatus> {
     if user.is_some_and(|u| u.ignored) {
-        return CliStatus::Ignored;
+        return Some(CliStatus::Ignored);
     }
     if let (Some(v), Some(l)) = (&tool.version, &tool.latest)
         && compare_version(v, l) == Ordering::Less
     {
-        return CliStatus::UpdateAvailable;
+        return Some(CliStatus::UpdateAvailable);
     }
-    if tool.latest.is_some() {
-        CliStatus::UpToDate
-    } else {
-        CliStatus::NotChecked
+    match (&tool.version, &tool.latest) {
+        // 比对过且一致 → 已是最新
+        (Some(_), Some(_)) => Some(CliStatus::UpToDate),
+        // 只有最新版（自定义检查查到、本地版本未知）→ 无法比对，不出状态
+        (None, Some(_)) => None,
+        // 有更新源但没查过 → 未检查；无更新源 → 无状态
+        (_, None) if checkable(tool) => Some(CliStatus::NotChecked),
+        (_, None) => None,
     }
 }
 
@@ -115,11 +132,12 @@ fn leading_number(s: &str) -> Option<u64> {
     }
 }
 
-/// 快照排序：置顶 > 状态优先级 > 新装在前（安装时间倒序）> 名称字典序
+/// 快照排序：置顶 > 状态优先级（无状态沉底）> 新装在前（安装时间倒序）> 名称字典序
 pub fn sort_entries(entries: &mut [super::CliEntry]) {
     entries.sort_by(|a, b| {
         let ap = b.pinned.cmp(&a.pinned);
-        let sp = a.status.rank().cmp(&b.status.rank());
+        let rank = |s: &Option<CliStatus>| s.as_ref().map_or(10, |s| s.rank());
+        let sp = rank(&a.status).cmp(&rank(&b.status));
         let ip = b
             .tool
             .installed_at_ms
@@ -167,60 +185,80 @@ mod tests {
     }
 
     #[test]
-    fn status_is_version_only() {
+    fn status_is_version_only_and_none_without_registry() {
         let now: u64 = 10_000_000_000_000;
         let t = tool(now);
         // 已查且一致 → 已是最新（与安装时间无关）
-        assert_eq!(compute(&t, None), CliStatus::UpToDate);
+        assert_eq!(compute(&t, None), Some(CliStatus::UpToDate));
         // 未查 → 未检查
         let mut t2 = tool(now);
         t2.latest = None;
-        assert_eq!(compute(&t2, None), CliStatus::NotChecked);
+        assert_eq!(compute(&t2, None), Some(CliStatus::NotChecked));
         // 本地落后 → 有新版本
         let mut t3 = tool(now);
         t3.latest = Some("2.0.0".into());
-        assert_eq!(compute(&t3, None), CliStatus::UpdateAvailable);
+        assert_eq!(compute(&t3, None), Some(CliStatus::UpdateAvailable));
         // 刚安装也只按版本说事（时间态已移除）
         let mut t4 = tool(now);
         t4.latest = None;
         t4.installed_at_ms = Some(now - 1000);
-        assert_eq!(compute(&t4, None), CliStatus::NotChecked);
+        assert_eq!(compute(&t4, None), Some(CliStatus::NotChecked));
+        // 无更新源（独立安装、无包名）→ 无状态可陈述
+        let mut t5 = t2.clone();
+        t5.source = CliSource::Standalone;
+        t5.package = None;
+        assert_eq!(compute(&t5, None), None);
+        // 自定义检查查到最新但本地版本未知 → 无法比对，不出状态
+        let mut t6 = t5.clone();
+        t6.version = None;
+        t6.latest = Some("2.5.0".into());
+        assert_eq!(compute(&t6, None), None);
         // 忽略压过一切（即便有新版本）
         let user = CliUserEntry {
             ignored: true,
             ..Default::default()
         };
-        assert_eq!(compute(&t3, Some(&user)), CliStatus::Ignored);
+        assert_eq!(compute(&t3, Some(&user)), Some(CliStatus::Ignored));
     }
 
     #[test]
     fn sort_pinned_then_status_then_install_recency() {
         use crate::cli::CliEntry;
-        let mk = |name: &str, pinned: bool, status: CliStatus, installed: Option<u64>| CliEntry {
-            tool: CliTool {
-                key: format!("k{name}"),
-                name: name.into(),
-                path: String::new(),
-                source: CliSource::Npm,
-                package: None,
-                bins: None,
-                version: None,
-                latest: None,
-                installed_at_ms: installed,
-                attribution: Attribution::unknown(),
-            },
-            status,
-            note: None,
-            pinned,
+        let mk = |name: &str, pinned: bool, status: Option<CliStatus>, installed: Option<u64>| {
+            CliEntry {
+                tool: CliTool {
+                    key: format!("k{name}"),
+                    name: name.into(),
+                    path: String::new(),
+                    source: CliSource::Npm,
+                    package: None,
+                    bins: None,
+                    version: None,
+                    latest: None,
+                    installed_at_ms: installed,
+                    attribution: Attribution::unknown(),
+                },
+                status,
+                checkable: status.is_some(),
+                note: None,
+                pinned,
+                check_cmd: None,
+                update_cmd: None,
+            }
         };
         let mut v = vec![
-            mk("old", false, CliStatus::NotChecked, Some(100)),
-            mk("upd", false, CliStatus::UpdateAvailable, Some(50)),
-            mk("pin-me", true, CliStatus::UpToDate, None),
-            mk("new", false, CliStatus::NotChecked, Some(900)),
+            mk("old", false, Some(CliStatus::NotChecked), Some(100)),
+            mk("upd", false, Some(CliStatus::UpdateAvailable), Some(50)),
+            mk("pin-me", true, Some(CliStatus::UpToDate), None),
+            mk("new", false, Some(CliStatus::NotChecked), Some(900)),
+            mk("none", false, None, Some(300)),
         ];
         sort_entries(&mut v);
         let names: Vec<&str> = v.iter().map(|e| e.tool.name.as_str()).collect();
-        assert_eq!(names, vec!["pin-me", "upd", "new", "old"]);
+        assert_eq!(
+            names,
+            vec!["pin-me", "upd", "new", "old", "none"],
+            "无状态沉底"
+        );
     }
 }

@@ -35,9 +35,15 @@ export interface CliTool {
 /** 快照条目：引擎算好状态与人工层字段，前端直接消费 */
 export interface CliEntry {
   tool: CliTool
-  status: CliStatus
+  /** None/undefined = 无更新源（独立安装等），任何状态都是谎话——不显示徽章 */
+  status: CliStatus | null
+  /** 有更新源可查（引擎单点判定；前端据此显隐检查类控件） */
+  checkable?: boolean
   note?: string
   pinned: boolean
+  /** 人工层自定义命令（独立工具的自检/自升级通道） */
+  check_cmd?: string
+  update_cmd?: string
 }
 
 export interface CliSnapshot {
@@ -70,4 +76,7 @@ export interface CliUserPatch {
   clear_attribution?: boolean
   ignored?: boolean
   pinned?: boolean
+  /** 自定义检查/升级命令；空串 = 清除 */
+  check_cmd?: string
+  update_cmd?: string
 }

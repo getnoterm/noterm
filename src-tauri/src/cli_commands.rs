@@ -87,3 +87,31 @@ pub async fn cli_run_action(
         Err(_) => Err("动作任务意外终止".to_string()),
     }
 }
+
+/// 执行人工层自定义命令（检查/升级，二期）——**仅 GUI 入口**（权限红线同
+/// 更新/卸载）。check：输出解析出版本号写入 latest 驱动状态机，返回给人话
+/// toast；update：成功后引擎自动重扫。
+#[tauri::command]
+pub async fn cli_run_user_command(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: String,
+    kind: String,
+) -> CmdResult<String> {
+    let check = match kind.as_str() {
+        "check" => true,
+        "update" => false,
+        other => return Err(format!("未知命令类型：{other}")),
+    };
+    let engine = engine_of(&state);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let e = std::sync::Arc::clone(&engine);
+    tauri::async_runtime::spawn(async move {
+        let res = e.run_cli_user_command(&key, check).await;
+        let _ = tx.send(res);
+    });
+    match rx.await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(msg)) => Err(msg),
+        Err(_) => Err("命令任务意外终止".to_string()),
+    }
+}

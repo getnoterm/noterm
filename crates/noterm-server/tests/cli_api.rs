@@ -123,8 +123,8 @@ async fn install_report_creates_agent_attribution() {
     assert_eq!(tools[0]["tool"]["name"], json!("newcli"));
     assert_eq!(tools[0]["tool"]["version"], json!("0.1.0"));
     assert_eq!(tools[0]["tool"]["attribution"]["kind"], json!("agent"));
-    // 刚上报（installed_at = now）→ 未检查（状态只回答版本问题）
-    assert_eq!(tools[0]["status"], json!("not_checked"));
+    // 刚上报（installed_at = now）→ 无更新源（unknown），无状态可陈述
+    assert_eq!(tools[0]["status"], Value::Null);
 }
 
 #[tokio::test]
@@ -200,7 +200,7 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     check_latest_once(&engine, &registry, None).await;
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.latest, None);
-    assert_eq!(snap.tools[0].status, noterm_engine::CliStatus::NotChecked);
+    assert_eq!(snap.tools[0].status, None);
 
     // server 查回后的"告知"入口：写 latest → 状态翻为有新版本（引擎单点判定）
     let key = snap.tools[0].tool.key.clone();
@@ -209,6 +209,6 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     assert_eq!(snap2.tools[0].tool.latest.as_deref(), Some("2.0.0"));
     assert_eq!(
         snap2.tools[0].status,
-        noterm_engine::CliStatus::UpdateAvailable
+        Some(noterm_engine::CliStatus::UpdateAvailable)
     );
 }

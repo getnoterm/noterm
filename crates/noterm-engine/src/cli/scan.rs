@@ -892,7 +892,7 @@ async fn probe_version(path: &str, shell_path: &str, timeout_secs: u64) -> Optio
 /// 从 `--version` 输出取版本 token：优先含点分数字的段
 /// （"dsh version 1.2.3" → "1.2.3"；"tapd-cli v2.0.1" → "2.0.1"），
 /// 找不到视为非版本输出（不硬猜）
-fn parse_version_line(text: &str) -> Option<String> {
+pub(crate) fn parse_version_line(text: &str) -> Option<String> {
     let first = text.lines().next()?.trim();
     if first.is_empty() {
         return None;
