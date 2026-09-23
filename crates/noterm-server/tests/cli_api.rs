@@ -73,10 +73,17 @@ async fn spawn_registry_stub() -> String {
     ) -> axum::Json<Value> {
         axum::Json(json!({ "versions": { "stable": "4.5.6" } }))
     }
+    async fn cask_latest(
+        axum::extract::Path(_pkg): axum::extract::Path<String>,
+    ) -> axum::Json<Value> {
+        // 逗号重打包序号形态（musescore 真例）
+        axum::Json(json!({ "version": "4.8.0.123,4.8.0" }))
+    }
     let app = Router::new()
         .route("/npm/{pkg}/latest", get(npm_latest))
         .route("/crates/{pkg}", get(crates_latest))
-        .route("/brew/{pkg}", get(brew_latest));
+        .route("/formula/{pkg}", get(brew_latest))
+        .route("/cask/{pkg}", get(cask_latest));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -146,7 +153,7 @@ async fn registry_adapters_query_stub() {
     let registry = Registry::with_bases(
         format!("{base}/npm"),
         format!("{base}/crates"),
-        format!("{base}/brew"),
+        format!("{base}/formula"),
     );
     // 分派键是版本来源（与安装来源解耦）：npm/pnpm/bun/npx 都走 NpmRegistry
     let npm = registry
@@ -161,6 +168,11 @@ async fn registry_adapters_query_stub() {
         .fetch_latest(&VersionSource::BrewApi, &["gh".to_string()])
         .await;
     assert_eq!(brew.get("gh").unwrap().as_deref(), Some("4.5.6"));
+    // cask 走姊妹端点，逗号重打包序号归一（与扫描侧同口径）
+    let cask = registry
+        .fetch_latest(&VersionSource::BrewCaskApi, &["musescore".to_string()])
+        .await;
+    assert_eq!(cask.get("musescore").unwrap().as_deref(), Some("4.8.0.123"));
     // 无版本来源的工具（standalone 无仓库地址）在引擎侧 version_source 就
     // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
@@ -192,7 +204,7 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     let registry = Arc::new(Registry::with_bases(
         format!("{base}/npm"),
         format!("{base}/crates"),
-        format!("{base}/brew"),
+        format!("{base}/formula"),
     ));
     engine.report_cli_install("x", Some("x"), Some("1.0.0"), "T");
     // force=true（GUI 语义）：无 checked_at 时两态等价；节流路径见下方专项
@@ -258,6 +270,7 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         repository: None,
         install_cmd: None,
         installed_at_ms: None,
+        cask: false,
         attribution: noterm_engine::Attribution::unknown(),
     });
 

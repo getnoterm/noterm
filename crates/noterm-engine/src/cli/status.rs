@@ -58,7 +58,11 @@ pub fn version_source(tool: &CliTool, repo_url: Option<&str>) -> Option<VersionS
         return None;
     }
     match tool.source {
-        CliSource::Homebrew => Some(VersionSource::BrewApi),
+        CliSource::Homebrew => Some(if tool.cask {
+            VersionSource::BrewCaskApi
+        } else {
+            VersionSource::BrewApi
+        }),
         CliSource::Npm | CliSource::Pnpm | CliSource::Bun | CliSource::Npx => {
             Some(VersionSource::NpmRegistry)
         }
@@ -192,6 +196,7 @@ mod tests {
             version: Some("1.0.0".into()),
             latest: Some("1.0.0".into()),
             checked_at_ms: None,
+            cask: false,
             repository: None,
             install_cmd: None,
             installed_at_ms: Some(now - 90 * 24 * 3600 * 1000),
@@ -301,6 +306,7 @@ mod tests {
                     repository: None,
                     install_cmd: None,
                     installed_at_ms: installed,
+                    cask: false,
                     attribution: Attribution::unknown(),
                 },
                 status,

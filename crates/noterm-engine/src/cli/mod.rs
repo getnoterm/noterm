@@ -87,7 +87,11 @@ pub enum VersionSource {
     /// npm registry（npm/pnpm/bun/npx 全适用——同一份注册表）
     NpmRegistry,
     CratesIo,
+    /// brew formula API（formulae.brew.sh/api/formula，versions.stable）
     BrewApi,
+    /// brew cask API（formulae.brew.sh/api/cask，version 字段）——查询与
+    /// 升级命令（--cask）都与 formula 不同，扫描期按 Caskroom 路径认定
+    BrewCaskApi,
     /// git 仓库的 releases/tags（curl 直装 / go install 的版本通道）
     GitRepo {
         host: GitHostKind,
@@ -264,6 +268,11 @@ pub struct CliTool {
     /// APFS birthtime（安装时间的最佳近似）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at_ms: Option<u64>,
+    /// Homebrew cask（Caskroom 软链认定）：版本查询走 cask API、升级/卸载
+    /// 命令带 `--cask`。cask 不参与 formula 依赖树（不会被依赖带入），
+    /// 扫描全收、无需回执过滤
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cask: bool,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -603,6 +612,7 @@ impl CliState {
             repository: None,
             install_cmd: None,
             installed_at_ms: None,
+            cask: false,
             attribution: Attribution::unknown(),
         });
         if version.is_some() && tool.version.is_none() {
@@ -784,6 +794,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            cask: false,
             installed_at_ms: None,
             attribution: Attribution::unknown(),
         }

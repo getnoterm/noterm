@@ -59,6 +59,8 @@ pub struct RawTool {
     pub repository: Option<String>,
     /// 归因捕获的安装命令原文（复制式升级建议用）
     pub install_cmd: Option<String>,
+    /// Homebrew cask（Caskroom 软链认定；见 CliTool::cask）
+    pub cask: bool,
 }
 
 /// 系统目录前缀：这些目录里的二进制是操作系统的一部分，不属于"用户装的 CLI"
@@ -252,6 +254,7 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     checked_at_ms: None,
                     repository: t.repository,
                     install_cmd: t.install_cmd,
+                    cask: t.cask,
                     installed_at_ms: t.installed_at_ms,
                     attribution,
                 },
@@ -353,8 +356,31 @@ fn discover(
                         attribution: None,
                         repository: None,
                         install_cmd: None,
+                        cask: false,
                     });
                 }
+                continue;
+            }
+
+            // brew cask：符号链接指向 Caskroom（`brew install --cask`）。
+            // cask 不参与 formula 依赖树（恒为用户显式动作），全收、无需回执；
+            // 版本查询走 cask API、升级命令带 --cask（cask 标记驱动）
+            if let Some(resolved) = &link_target
+                && let Some((token, version)) = parse_caskroom_path(resolved)
+            {
+                out.push(RawTool {
+                    name: name.clone(),
+                    path: path_str,
+                    source: CliSource::Homebrew,
+                    package: Some(token),
+                    bins: None,
+                    version: Some(version),
+                    installed_at_ms,
+                    attribution: None,
+                    repository: None,
+                    install_cmd: None,
+                    cask: true,
+                });
                 continue;
             }
 
@@ -374,6 +400,7 @@ fn discover(
                     attribution: None,
                     repository: None,
                     install_cmd: None,
+                    cask: false,
                 });
                 continue;
             }
@@ -393,6 +420,7 @@ fn discover(
                     attribution: None,
                     repository: None,
                     install_cmd: None,
+                    cask: false,
                 });
                 continue;
             }
@@ -414,6 +442,7 @@ fn discover(
                     attribution: None,
                     repository: None,
                     install_cmd: None,
+                    cask: false,
                 });
                 continue;
             }
@@ -433,6 +462,7 @@ fn discover(
                         attribution: None,
                         repository: None,
                         install_cmd: None,
+                        cask: false,
                     });
                 }
                 continue;
@@ -452,6 +482,7 @@ fn discover(
                         attribution: None,
                         repository: None,
                         install_cmd: None,
+                        cask: false,
                     });
                 }
                 continue;
@@ -469,6 +500,7 @@ fn discover(
                 attribution: None,
                 repository: None,
                 install_cmd: None,
+                cask: false,
             });
         }
     }
@@ -506,6 +538,21 @@ fn parse_cellar_path(resolved: &str) -> Option<(String, String)> {
         return None;
     }
     Some((formula.to_string(), version.to_string()))
+}
+
+/// `/opt/homebrew/Caskroom/flutter/3.47.2/flutter/bin/flutter` → ("flutter", "3.47.2")。
+/// cask 版本段可含逗号重打包序号（musescore 真例 `4.7.2.260525085,4.7.2`），
+/// 取逗号前主段——与 cask API 的 version 字段同口径归一，比较才有意义。
+fn parse_caskroom_path(resolved: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = resolved.split('/').collect();
+    let i = parts.iter().position(|p| *p == "Caskroom")?;
+    let token = parts.get(i + 1)?;
+    let raw_version = parts.get(i + 2)?;
+    if token.is_empty() || raw_version.is_empty() {
+        return None;
+    }
+    let version = raw_version.split(',').next().unwrap_or(raw_version);
+    Some((token.to_string(), version.to_string()))
 }
 
 /// pnpm 全局 bin 软链目标：
@@ -784,6 +831,7 @@ fn npx_collect_package(
         attribution: None,
         repository: None,
         install_cmd: None,
+        cask: false,
     });
 }
 
@@ -1225,6 +1273,7 @@ fn aggregate_packages_merges_multibin() {
         attribution: None,
         repository: None,
         install_cmd: None,
+        cask: false,
     };
     // PATH 顺序：ffprobe 先出现，但主命令应是同名包名的 ffmpeg
     let raw = vec![
@@ -1257,6 +1306,7 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         attribution: None,
         repository: None,
         install_cmd: None,
+        cask: false,
     };
     // 包名与 bin 名不同（ripgrep→rg）：无同名 bin，PATH 首个当主命令
     let rg = mk("rg", Some("ripgrep"));
@@ -1552,6 +1602,59 @@ mod tests {
             names,
             vec!["gh", "old-tool"],
             "依赖公式被滤，显式/无回执的保留"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// brew cask：Caskroom 软链全收（无依赖树）、带 cask 标记、
+    /// 逗号重打包序号归一（musescore 真例形态）
+    #[test]
+    fn caskroom_links_attributed_with_cask_flag() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-cask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let flutter = dir.join("Caskroom/flutter/3.47.2/flutter/bin");
+        let mscore = dir.join("Caskroom/musescore/4.7.2.260525085,4.7.2");
+        let bin = dir.join("bin");
+        for d in [&flutter, &mscore, &bin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        write_exec(&flutter, "flutter");
+        write_exec(&mscore, "mscore");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "../Caskroom/flutter/3.47.2/flutter/bin/flutter",
+            bin.join("flutter"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "../Caskroom/musescore/4.7.2.260525085,4.7.2/mscore",
+            bin.join("mscore"),
+        )
+        .unwrap();
+
+        let path_env = format!("{}", bin.display());
+        let empty = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty,
+            Path::new("/nonexistent"),
+            &empty,
+            "/h",
+        );
+        assert_eq!(raw.len(), 2, "cask 无依赖树，全收");
+        let fl = raw.iter().find(|t| t.name == "flutter").unwrap();
+        assert_eq!(fl.source, CliSource::Homebrew);
+        assert!(fl.cask);
+        assert_eq!(fl.package.as_deref(), Some("flutter"));
+        assert_eq!(fl.version.as_deref(), Some("3.47.2"));
+        let ms = raw.iter().find(|t| t.name == "mscore").unwrap();
+        assert!(ms.cask);
+        assert_eq!(
+            ms.version.as_deref(),
+            Some("4.7.2.260525085"),
+            "逗号重打包序号取主段"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1929,6 +2032,7 @@ mod tests {
             attribution: None,
             repository: None,
             install_cmd: None,
+            cask: false,
         };
         let hit = |url: &str, at: Option<u64>| HistoryHit {
             target: String::new(),
@@ -2027,6 +2131,7 @@ mod tests {
             attribution: None,
             repository: None,
             install_cmd: None,
+            cask: false,
         };
         let history = vec![HistoryHit {
             target: "agentsmesh".into(),

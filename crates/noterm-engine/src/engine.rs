@@ -305,6 +305,7 @@ impl Engine {
                 checked_at_ms: None,
                 repository: None,
                 install_cmd: None,
+                cask: false,
                 installed_at_ms: Some(now - installed_days_ago * day),
                 attribution,
             }
@@ -434,8 +435,8 @@ impl Engine {
             .package
             .as_deref()
             .ok_or_else(|| "该工具没有包语义（独立二进制），请手动处理".to_string())?;
-        let cmd =
-            crate::cli::action::action_command(tool.source, pkg, action).ok_or_else(|| {
+        let cmd = crate::cli::action::action_command(tool.source, pkg, action, tool.cask)
+            .ok_or_else(|| {
                 format!(
                     "{} 来源暂不支持{}",
                     tool.source.tag(),
@@ -1618,6 +1619,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            cask: false,
             installed_at_ms: None,
             attribution: crate::cli::Attribution::unknown(),
         };
@@ -1729,6 +1731,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            cask: false,
             installed_at_ms: None,
             attribution: crate::cli::Attribution::unknown(),
         };
