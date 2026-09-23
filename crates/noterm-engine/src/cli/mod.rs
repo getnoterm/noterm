@@ -556,6 +556,23 @@ impl CliState {
         self.bump();
     }
 
+    /// 升级动作后的即时版本回填：只写 version（探测所得），其余事实不动。
+    /// 值没变化不广播——重扫无变化时 apply_scan 也不 bump，多余事件只会
+    /// 让 UI 空刷。探测失败由调用方自行决定，不走这里。
+    pub fn set_version(&self, key: &str, version: String) {
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(t) = tools.get_mut(key) else {
+            return;
+        };
+        if t.version.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        t.version = Some(version);
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+    }
+
     /// Agent 安装上报（MCP → HTTP → 此处）：按 bin 名或包名认领工具，
     /// 认领不到时记一条待认领存根（下次扫描收编），归因按证据合并只升不降。
     pub fn report_install(
@@ -932,6 +949,25 @@ mod tests {
         assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.0.0"));
         assert_eq!(snap.tools[0].tool.version.as_deref(), Some("1.0.0"));
         assert_eq!(snap.tools[0].status, Some(CliStatus::UpdateAvailable));
+    }
+
+    /// 即时版本回填：值变了写入并广播、没变不广播、未知键安全无操作
+    #[test]
+    fn set_version_writes_and_bumps_only_on_change() {
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([("bin:x:x".into(), tool("bin:x:x", "x"))]));
+        let seq0 = state.snapshot().seq;
+        state.set_version("bin:x:x", "2.0.0".into());
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.version.as_deref(), Some("2.0.0"));
+        assert!(snap.seq > seq0, "值变化要广播");
+        let seq1 = snap.seq;
+        // 同值重写：不广播（重扫无变化时 apply_scan 也不 bump，别空刷 UI）
+        state.set_version("bin:x:x", "2.0.0".into());
+        assert_eq!(state.snapshot().seq, seq1);
+        // 未知键：无操作不 panic
+        state.set_version("nope", "9.9.9".into());
+        assert_eq!(state.snapshot().seq, seq1);
     }
 
     #[test]
