@@ -129,7 +129,13 @@ pub(crate) fn sample_tree(
             }
         }
     }
-    Some((crate::types::ResourceStats { cpu_percent: cpu, mem_bytes: mem }, rows))
+    Some((
+        crate::types::ResourceStats {
+            cpu_percent: cpu,
+            mem_bytes: mem,
+        },
+        rows,
+    ))
 }
 
 /// 动态事件持久化：全局 JSONL 追加写 + 截半压实 + 启动回填。
