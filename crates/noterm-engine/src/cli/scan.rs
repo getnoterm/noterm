@@ -285,6 +285,7 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     repository: t.repository,
                     install_cmd: t.install_cmd,
                     cask: t.cask,
+                    help_cmds: None,
                     installed_at_ms: t.installed_at_ms,
                     attribution,
                 },
@@ -1460,6 +1461,112 @@ pub(crate) async fn probe_version(
     None
 }
 
+/// 抓单个二进制的帮助输出：`--help` 失败再试 `-h`，stdout+stderr 合并
+///（GNU 系常把 help 打到 stderr），退出码不设门槛（git 风格 -h 退 129
+/// 但输出有效）。防护同 probe_version；超时放宽到 3s（help 生成偶发慢于
+/// 版本打印）。给详情页"子命令"卡按需调用，不进扫描。
+pub(crate) async fn capture_help(
+    path: &str,
+    shell_path: &str,
+    timeout_secs: u64,
+) -> Option<String> {
+    for flag in ["--help", "-h"] {
+        let mut cmd = tokio::process::Command::new(path);
+        cmd.arg(flag)
+            .env("PATH", shell_path)
+            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await
+        else {
+            continue;
+        };
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        if text.lines().any(|l| l.contains("  ") || l.contains(": ")) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// 帮助输出 → 子命令列表。跨框架的宽松启发式：缩进行首的裸词 token，
+/// 后跟冒号（cobra：`  agent:      Work with agents`）或与描述列之间
+/// ≥2 空白（clap/GNU：`  install     Install packages`）。过滤：flag 行、
+/// 行首无缩进的（USAGE 等标题行）、多词 header（"Available Commands:"，
+/// 词内空格过不了单词校验天然被拒）、常见单章节词。去重保序（help 的
+/// 分组次序有意义），上限 24——超长清单本身就是噪音。
+pub fn parse_help_subcommands(text: &str) -> Vec<String> {
+    const SECTION_WORDS: &[&str] = &[
+        "usage",
+        "options",
+        "option",
+        "flags",
+        "flag",
+        "commands",
+        "command",
+        "subcommands",
+        "examples",
+        "example",
+        "aliases",
+        "available",
+        "additional",
+        "arguments",
+        "args",
+        "description",
+        "environment",
+        "global",
+        "learn",
+        "use",
+        "more",
+        "about",
+        "getting",
+        "quick",
+        "tips",
+        "see",
+        "notes",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        // 必须有缩进（命令列表恒为缩进块），且不是 flag/占位符行
+        if trimmed.len() == line.len()
+            || trimmed.is_empty()
+            || trimmed.starts_with('-')
+            || trimmed.starts_with('<')
+            || trimmed.starts_with('[')
+        {
+            continue;
+        }
+        let word = trimmed.split_whitespace().next().unwrap_or("");
+        let bare = word.strip_suffix(':').unwrap_or(word);
+        let sep_ok = word.ends_with(':')
+            || trimmed[trimmed.find(word).unwrap_or(0) + word.len()..].starts_with("  ");
+        if !sep_ok
+            || bare.is_empty()
+            || bare.len() > 24
+            || !bare
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !bare.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        if SECTION_WORDS.contains(&bare.to_lowercase().as_str()) {
+            continue;
+        }
+        if !out.iter().any(|c| c == bare) {
+            out.push(bare.to_string());
+        }
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
 /// 行内的全部点分版本 token（`v1.0.60 → v1.0.62` → ["1.0.60", "1.0.62"]）
 fn version_tokens(line: &str) -> Vec<String> {
     line.split_whitespace()
@@ -2075,6 +2182,33 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 帮助输出 → 子命令：跨 cobra（冒号）/clap（双空格）形态，过滤
+    /// flag 行、无缩进标题行、多词章节头；去重保序、封顶 24
+    #[test]
+    fn help_subcommands_parse_cobra_clap_and_filter_noise() {
+        // pas（cobra 冒号形态）真例缩样（显式 \n 转义——字符串续行符会
+        // 剥掉下一行的前导空白，缩进就没了）
+        let pas = "Work seamlessly with Agent Squad from the command line.\n\nUSAGE\n  pas <command> <subcommand> [flags]\n\nCORE COMMANDS\n  agent:      Work with agents\n  autopilot:  Manage autopilots\n  issue:      Work with issues\n  agent\n\nFLAGS\n  -h, --help   help for pas\n  -f, --force  force\n";
+        assert_eq!(
+            parse_help_subcommands(pas),
+            vec!["agent", "autopilot", "issue"],
+            "冒号形态 + flag 行/无缩进行滤掉"
+        );
+        // clap（双空格形态）
+        let clap = "Usage: mytool [OPTIONS] <COMMAND>\n\nCommands:\n  install     Install packages\n  install\n  list        List packages\n  help        Print this message\n";
+        assert_eq!(
+            parse_help_subcommands(clap),
+            vec!["install", "list", "help"],
+            "help/version 这类真子命令保留"
+        );
+        // 章节词（单词 header）不混入："Options:" 缩进时被 stoplist 拒
+        let gnu = "  Options:\n  verbose    be loud\n  quiet     be silent\n";
+        assert_eq!(parse_help_subcommands(gnu), vec!["verbose", "quiet"]);
+        // 无可解析内容 → 空
+        assert!(parse_help_subcommands("hello world").is_empty());
+        assert!(parse_help_subcommands("").is_empty());
     }
 
     /// npx 缓存：package.json 声明的目标包才收（传递依赖滤掉）、

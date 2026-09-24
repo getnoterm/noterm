@@ -15,7 +15,8 @@ mod menu;
 mod tray;
 
 use cli_commands::{
-    cli_check_updates, cli_rescan, cli_run_action, cli_run_user_command, cli_set_user, cli_snapshot,
+    cli_check_updates, cli_fetch_help, cli_rescan, cli_run_action, cli_run_user_command,
+    cli_set_user, cli_snapshot,
 };
 
 /// 托盘菜单文案语言（跟随前端设置页；持久化到应用数据目录 locale 文件）
@@ -776,6 +777,7 @@ pub fn run() {
             cli_check_updates,
             cli_set_user,
             cli_run_action,
+            cli_fetch_help,
             cli_run_user_command,
         ])
         .build(tauri::generate_context!())

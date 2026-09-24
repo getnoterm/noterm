@@ -271,6 +271,7 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         install_cmd: None,
         installed_at_ms: None,
         cask: false,
+        help_cmds: None,
         attribution: noterm_engine::Attribution::unknown(),
     });
 

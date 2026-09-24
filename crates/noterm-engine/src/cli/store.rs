@@ -67,6 +67,8 @@ mod tests {
                 checked_at_ms: Some(1),
                 repository: None,
                 install_cmd: None,
+                help_cmds: None,
+                cask: false,
                 installed_at_ms: Some(1),
                 attribution: Attribution::unknown(),
             }],

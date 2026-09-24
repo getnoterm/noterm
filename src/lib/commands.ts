@@ -83,4 +83,7 @@ export const api = {
   /** 执行人工层自定义命令（check 返回解析/原始结果文本；仅 GUI 入口） */
   cliRunUserCommand: (key: string, kind: "check" | "update") =>
     invoke<string>("cli_run_user_command", { key, kind }),
+
+  /** 抓 --help 解析子命令（结果缓存进引擎，经事件回流；仅 GUI 入口） */
+  cliFetchHelp: (key: string) => invoke<string[]>("cli_fetch_help", { key }),
 }
