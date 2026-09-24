@@ -59,17 +59,12 @@ test.describe("CLI 工具域", () => {
     await expect(page).toHaveScreenshot("cli-detail.png")
   })
 
-  test("归因修正 sheet：选项为一组单选段", async ({ app }) => {
+  test("归因行只承载信息：修正入口收进 ⋯ 菜单（sheet 行为由组件测试覆盖）", async ({ app }) => {
     const { page } = app
     await page.locator("article", { hasText: "gh" }).click()
-    await page.getByRole("button", { name: "修正" }).click()
-    const radios = page.getByRole("radio")
-    await expect(radios).toHaveCount(3)
-    // 说明不再占版面，收进 ⓘ tip
-    await expect(page.locator(".nt-tip")).toHaveCount(1)
-    await radios.filter({ hasText: "AI 装的" }).click()
-    await expect(page.getByLabel("哪个 Agent（可选）")).toBeVisible()
-    await expect(page).toHaveScreenshot("cli-attr-sheet.png")
+    await expect(page.getByText("安装归因")).toBeVisible()
+    // 信息表行内不放操作按钮（2026-09-24 裁定；原生 ⋯ 菜单 mock 环境不可驱动）
+    await expect(page.getByRole("button", { name: "修正" })).toHaveCount(0)
   })
 
   test("备注即点即编：失焦自动保存并回流显示", async ({ app }) => {

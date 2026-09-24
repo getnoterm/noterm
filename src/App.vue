@@ -99,7 +99,7 @@ const sidebarVisible = computed(
 )
 
 function onCliDetailAction(
-  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy",
+  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "fixattrib",
 ) {
   const pane = cliPaneRef.value
   if (!pane) return
@@ -110,6 +110,7 @@ function onCliDetailAction(
   else if (id === "pin") pane.togglePinSelected()
   else if (id === "reveal") pane.revealSelected()
   else if (id === "copy") pane.copySelectedPath()
+  else if (id === "fixattrib") pane.fixAttributionSelected()
 }
 
 function toggleSidebar() {
