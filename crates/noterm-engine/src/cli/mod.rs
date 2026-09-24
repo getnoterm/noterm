@@ -680,6 +680,12 @@ impl CliState {
                     // 检查时间戳与 latest 同生共死：保留旧版就必须保留"何时查的"
                     new_tool.checked_at_ms = old.checked_at_ms;
                 }
+                if new_tool.version.is_none() {
+                    // 版本同理：本轮探测/元数据瞬时失败不该把已知版本打回
+                    // "版本未知"（真机 tapd-cli 踩过——探测抖动一轮即丢）。
+                    // 成功读取永远覆盖，保鲜语义不变
+                    new_tool.version = old.version.clone();
+                }
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
                     new_tool.attribution.clone(),
@@ -712,11 +718,74 @@ impl CliState {
         if *tools == merged {
             return false;
         }
+        // 身份键变更（如分类规则修正 pipx→standalone）会让旧键上的人工层
+        // 配置孤儿化——键消失但同名真身还在时按名认领，字段级填充（已有
+        // 配置不覆盖）。锁序：tools 已释放再取 user，与 set_user 的
+        // tools→user 同向，无 AB-BA。
+        let vanished: Vec<(String, CliTool)> = tools
+            .iter()
+            .filter(|(k, t)| {
+                !k.starts_with("pending:")
+                    && !k.starts_with("demo:")
+                    && !merged.contains_key(*k)
+                    && !t.name.is_empty()
+            })
+            .map(|(k, t)| (k.clone(), t.clone()))
+            .collect();
         *tools = merged;
         drop(tools);
+        if !vanished.is_empty() {
+            self.adopt_orphaned_user_entries(vanished);
+        }
         self.persist_cache();
         self.bump();
         true
+    }
+
+    /// 消失工具的同名真身认领旧人工层配置：只填空缺字段（note/归因/仓库/
+    /// 自定义命令），布尔标记只在旧值为真时带入。认不到（同名真身也没有）
+    /// 就保留原样——卸载后重装回来时配置还在。
+    fn adopt_orphaned_user_entries(&self, vanished: Vec<(String, CliTool)>) {
+        let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for (old_key, old_tool) in vanished {
+            let Some(orphan) = user.get(&old_key).cloned() else {
+                continue;
+            };
+            let Some(target) = tools
+                .values()
+                .find(|t| t.name == old_tool.name && t.key != old_key)
+                .map(|t| t.key.clone())
+            else {
+                continue;
+            };
+            let entry = user.entry(target).or_default();
+            if entry.note.is_none() {
+                entry.note = orphan.note;
+            }
+            if entry.attribution.is_none() {
+                entry.attribution = orphan.attribution;
+            }
+            if entry.repo_url.is_none() {
+                entry.repo_url = orphan.repo_url;
+            }
+            if entry.check_cmd.is_none() {
+                entry.check_cmd = orphan.check_cmd;
+            }
+            if entry.update_cmd.is_none() {
+                entry.update_cmd = orphan.update_cmd;
+            }
+            entry.ignored |= orphan.ignored;
+            entry.pinned |= orphan.pinned;
+            user.remove(&old_key);
+            changed = true;
+        }
+        drop(user);
+        drop(tools);
+        if changed {
+            self.persist_user();
+        }
     }
 
     /// 扫描进行中标记（UI 可显示扫描态）
@@ -1140,5 +1209,98 @@ mod tests {
         // 卸载消失
         state.apply_scan(HashMap::new());
         assert!(state.snapshot().tools.is_empty());
+    }
+
+    /// 瞬时探测失败不清已知版本；成功读取照常覆盖（保鲜不变）
+    #[test]
+    fn apply_scan_preserves_version_on_transient_probe_failure() {
+        let state = CliState::new(None, None);
+        let mut old = tool("bin:t:t", "t");
+        old.version = Some("1.14.0".into());
+        state.apply_scan(HashMap::from([("bin:t:t".into(), old)]));
+
+        // 新一轮扫描探测失败（version=None）→ 保留旧版本
+        let mut fresh = tool("bin:t:t", "t");
+        fresh.version = None;
+        state.apply_scan(HashMap::from([("bin:t:t".into(), fresh)]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.version.as_deref(),
+            Some("1.14.0"),
+            "探测抖动不该打回版本未知"
+        );
+
+        // 探测恢复（拿到新值）→ 覆盖
+        let mut fresh2 = tool("bin:t:t", "t");
+        fresh2.version = Some("1.15.0".into());
+        state.apply_scan(HashMap::from([("bin:t:t".into(), fresh2)]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.version.as_deref(),
+            Some("1.15.0")
+        );
+    }
+
+    /// 身份键变更（pipx→standalone 分类修正）后，旧键的人工层配置由同名
+    /// 真身认领：填空缺字段、不覆盖已有、卸载干净时原样保留
+    #[test]
+    fn orphaned_user_config_adopted_by_same_name_tool() {
+        let state = CliState::new(None, None);
+        let mut old = tool("pipx:tapd-cli:tapd-cli", "tapd-cli");
+        old.source = CliSource::Pipx;
+        old.package = Some("tapd-cli".into());
+        state.apply_scan(HashMap::from([("pipx:tapd-cli:tapd-cli".into(), old)]));
+        state.set_user(
+            "pipx:tapd-cli:tapd-cli",
+            CliUserPatch {
+                check_cmd: Some("tapd-cli self check".into()),
+                update_cmd: Some("tapd-cli self update".into()),
+                ..Default::default()
+            },
+        );
+
+        // 分类修正后同名工具换了身份键，旧键消失 → 配置认领到新键
+        let mut fresh = tool("bin:tapd-cli:/x/.local/bin", "tapd-cli");
+        fresh.path = "/x/.local/bin/tapd-cli".into();
+        state.apply_scan(HashMap::from([(
+            "bin:tapd-cli:/x/.local/bin".into(),
+            fresh,
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1);
+        assert_eq!(
+            snap.tools[0].check_cmd.as_deref(),
+            Some("tapd-cli self check"),
+            "旧键配置跟到新键"
+        );
+        assert_eq!(
+            snap.tools[0].update_cmd.as_deref(),
+            Some("tapd-cli self update")
+        );
+
+        // 已有字段不被旧配置覆盖（用户后来设置的优先）
+        state.set_user(
+            "bin:tapd-cli:/x/.local/bin",
+            CliUserPatch {
+                update_cmd: Some("tapd-cli self update --yes".into()),
+                ..Default::default()
+            },
+        );
+        // 再来一次键变更（模拟又一次重分类）：update_cmd 不回退成旧值
+        let mut fresh2 = tool("bin2:tapd-cli:/y", "tapd-cli");
+        fresh2.path = "/y/tapd-cli".into();
+        state.apply_scan(HashMap::from([("bin2:tapd-cli:/y".into(), fresh2)]));
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].update_cmd.as_deref(),
+            Some("tapd-cli self update --yes")
+        );
+
+        // 全部消失（真卸载）→ 用户层条目原样保留（此时配置已随第二次键
+        // 变更落在 bin2: 键上）；同键重装回来配置可用
+        state.apply_scan(HashMap::new());
+        assert!(state.snapshot().tools.is_empty());
+        let mut reborn = tool("bin2:tapd-cli:/y", "tapd-cli");
+        reborn.path = "/y/tapd-cli".into();
+        state.apply_scan(HashMap::from([("bin2:tapd-cli:/y".into(), reborn)]));
+        assert!(state.snapshot().tools[0].check_cmd.is_some());
     }
 }
