@@ -29,9 +29,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
   const aiInstalledCount = computed(
     () =>
       tools.value.filter(
-        (t) =>
-          t.tool.attribution.kind === "agent" ||
-          (t.tool.attribution.kind === "manual" && t.tool.attribution.agent),
+        (t) => t.tool.attribution.kind === "agent" || t.tool.attribution.kind === "manual_ai",
       ).length,
   )
 
