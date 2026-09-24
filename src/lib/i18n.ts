@@ -368,6 +368,7 @@ const zh = {
     statusCount: "{n} 个工具 · {m} 个可更新",
     versionUnknown: "版本未知",
     notChecked: "未检查",
+    latestUnknown: "未知",
     emptyHint: "安装 CLI 后会自动出现在这里",
   },
 } as const
@@ -694,6 +695,7 @@ const en: Record<MessageKey, string> = {
   "cli.statusCount": "{n} tools · {m} updatable",
   "cli.versionUnknown": "Version unknown",
   "cli.notChecked": "Not checked",
+  "cli.latestUnknown": "Unknown",
   "cli.emptyHint": "Installed CLIs will appear here automatically",
 }
 
