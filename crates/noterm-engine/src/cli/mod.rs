@@ -194,7 +194,7 @@ impl Attribution {
     /// 置信度序：数值越大越可信。合并只允许向上。
     pub(crate) fn rank(&self) -> u8 {
         match self.kind {
-            AttributionKind::Manual => 4,
+            AttributionKind::Manual | AttributionKind::ManualAi => 4,
             AttributionKind::Agent => 3,
             AttributionKind::Inferred => 2,
             AttributionKind::Unknown => 1,
@@ -211,8 +211,11 @@ impl Default for Attribution {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttributionKind {
-    /// 人工修正（终局，任何自动来源不再改写）
+    /// 人工修正为"我装的"（终局，任何自动来源不再改写）
     Manual,
+    /// 人工修正为"AI 装的"（终局）。独立于 Manual：Agent 名是可选的——
+    /// 不留名时也要能表达"是 AI 装的，不知道哪个"，不能回落成"我装的"
+    ManualAi,
     /// Agent 经 MCP 上报
     Agent,
     /// 历史/npm 日志等事后取证推断
@@ -864,7 +867,7 @@ fn manual_to_attribution(m: &ManualAttribution) -> Attribution {
             at_ms: None,
         },
         ManualAttribution::Ai { agent } => Attribution {
-            kind: AttributionKind::Manual,
+            kind: AttributionKind::ManualAi,
             agent: agent.clone(),
             evidence: None,
             at_ms: None,
@@ -1001,6 +1004,61 @@ mod tests {
                 .as_deref()
                 .is_some_and(|u| u.contains("cnb.cool"))
         );
+    }
+
+    /// 人工标记 AI 不留 Agent 名也要成立：kind=manual_ai 独立于 manual，
+    /// 展示层不再靠 agent 名是否存在来判"是不是 AI 装的"（真机反馈：
+    /// 留空名字选择回落成"我装的"，像被强制填名）
+    #[test]
+    fn manual_ai_without_agent_name_keeps_ai_kind() {
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([("bin:x:x".into(), tool("bin:x:x", "x"))]));
+        state.set_user(
+            "bin:x:x",
+            CliUserPatch {
+                attribution: Some(ManualAttribution::Ai { agent: None }),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.attribution.kind,
+            AttributionKind::ManualAi
+        );
+        assert_eq!(snap.tools[0].tool.attribution.agent, None);
+
+        // 留了名字：kind 相同，名字随行
+        state.set_user(
+            "bin:x:x",
+            CliUserPatch {
+                attribution: Some(ManualAttribution::Ai {
+                    agent: Some("Claude Code".into()),
+                }),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.attribution.kind,
+            AttributionKind::ManualAi
+        );
+        assert_eq!(
+            snap.tools[0].tool.attribution.agent.as_deref(),
+            Some("Claude Code")
+        );
+
+        // 与 manual 同置信层级：同级不互相覆盖（rank 相等走保留）
+        let manual = Attribution {
+            kind: AttributionKind::Manual,
+            agent: None,
+            evidence: None,
+            at_ms: None,
+        };
+        let manual_ai = Attribution {
+            kind: AttributionKind::ManualAi,
+            ..manual.clone()
+        };
+        assert_eq!(manual.rank(), manual_ai.rank());
     }
 
     #[test]

@@ -17,7 +17,7 @@ export type CliSource =
 
 export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ignored"
 
-export type AttributionKind = "manual" | "agent" | "inferred" | "unknown"
+export type AttributionKind = "manual" | "manual_ai" | "agent" | "inferred" | "unknown"
 
 /** 安装归因（人工修正在快照层已覆盖为 manual） */
 export interface Attribution {
