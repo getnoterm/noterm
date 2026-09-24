@@ -18,6 +18,7 @@ import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
 import InfoTip from "@/components/InfoTip.vue"
 import type { CliEntry, CliSource, CliStatus, CliTool, ManualAttribution } from "@/lib/cliTypes"
+import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import { withViewTransition } from "@/lib/vt"
@@ -578,6 +579,25 @@ async function saveAttrFix() {
   attrFixOpen.value = false
 }
 
+// ---------- 子命令卡数据（--help 按需拉取；结果缓存进引擎经事件回流） ----------
+// 只在详情打开且无缓存时拉一次；硬失败（工具不支持 --help）本会话不重试
+const helpAttempted = new Set<string>()
+
+watch(selectedKey, (key) => {
+  if (!key) return
+  const entry = store.tools.find((e) => e.tool.key === key)
+  if (!entry || entry.tool.help_cmds !== undefined || helpAttempted.has(key)) return
+  helpAttempted.add(key)
+  if (!entry.tool.path) return
+  try {
+    api.cliFetchHelp(key).catch(() => {
+      /* 拉不到就不出卡（诚实），引擎侧无缓存下次打开再试 */
+    })
+  } catch {
+    /* mock 环境未实现该命令——同步抛错不拦详情打开 */
+  }
+})
+
 // ---------- 详情开合（View Transitions：锚点先落 DOM 再启动形变，见 vt.ts 契约） ----------
 const transitioningKey = ref<string | null>(null)
 
@@ -623,7 +643,15 @@ defineExpose({
   togglePinSelected,
   revealSelected,
   copySelectedPath,
+  fixAttributionSelected,
 })
+
+/** 归因修正 sheet 打开（TitleBar ⋯ 菜单入口的落点；信息表行内不放
+ *  操作按钮——2026-09-24 用户裁定） */
+function fixAttributionSelected() {
+  const s = selected.value
+  if (s) openAttrFix(s.tool)
+}
 </script>
 
 <template>
@@ -740,12 +768,8 @@ defineExpose({
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
-              <span class="flex min-w-0 flex-wrap items-baseline gap-2">
-                <span class="text-[13px] text-ink">{{ attribDetail(selected.tool) }}</span>
-                <button type="button" class="btn-secondary h-6 px-2 text-[11.5px]" @click="openAttrFix(selected.tool)">
-                  {{ t("cli.fixAttrib") }}
-                </button>
-              </span>
+              <!-- 信息表只承载信息：归因修正入口在 TitleBar ⋯ 菜单 -->
+              <span class="text-[13px] text-ink">{{ attribDetail(selected.tool) }}</span>
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
@@ -873,6 +897,21 @@ defineExpose({
               {{ t("cli.viewRegistry", { source: SOURCE_META[selected.tool.source].label }) }}
               <span aria-hidden="true">↗</span>
             </a>
+          </section>
+          <!-- 子命令卡（--help 按需拉取解析；行可复制完整命令——人和 Agent
+               都从这里直接拿到可用命令面） -->
+          <section v-if="(selected.tool.help_cmds?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.subcommandsCard") }}
+              <span class="text-[11px] font-normal">{{ t("cli.subcommandsCount", { n: selected.tool.help_cmds?.length ?? 0 }) }}</span>
+            </h3>
+            <ul class="space-y-[3px]">
+              <li v-for="cmd in selected.tool.help_cmds" :key="cmd" class="break-all">
+                <CopyValue :text="`${selected.tool.name} ${cmd}`" class="font-mono text-[12px] text-ink">
+                  {{ cmd }}
+                </CopyValue>
+              </li>
+            </ul>
           </section>
           <section v-if="(selected.tool.bins?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
@@ -1117,7 +1156,7 @@ defineExpose({
                 />
               </span>
               <span class="text-ink">{{ choice.label }}</span>
-              <span class="ml-auto shrink-0 text-[11px] text-ink-muted">{{ choice.desc }}</span>
+              <span class="ml-auto shrink-0 text-[11px] text-ink-secondary">{{ choice.desc }}</span>
             </button>
           </div>
           <div v-if="attrChoice === 'ai'" class="mt-2.5">

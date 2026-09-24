@@ -39,15 +39,12 @@ test.describe("tooltip 约定", () => {
   })
 
   test("可见提示组件走 .nt-tip，文案在 data-tip", async ({ app }) => {
+    // 宿主换项目详情的体检卡 tip（归因修正 sheet 的入口已收进 ⋯ 菜单，
+    // 原生菜单在 mock 环境不可驱动；契约是全局的 .nt-tip/data-tip 规则）
     const { page } = app
-    await page.getByRole("button", { name: "工具", exact: true }).click()
-    await page
-      .locator("article")
-      .filter({ has: page.getByText("gh", { exact: true }) })
-      .click()
-    await page.getByRole("button", { name: "修正" }).click()
-    const tip = page.getByRole("dialog", { name: "修正安装归因" }).locator(".nt-tip")
-    await expect(tip).toHaveCount(1)
+    await page.locator("article").first().click()
+    const tip = page.locator(".nt-tip[data-tip]").first()
+    await expect(tip).toBeVisible()
     expect(await tip.getAttribute("data-tip")).toBeTruthy()
   })
 })
@@ -93,13 +90,8 @@ test.describe("动效一致性", () => {
     expect(asideTf).toBe(SMOOTH)
 
     // tooltip 气泡（伪元素）：0.15s smooth——开工具详情进 sheet 取一个 .nt-tip
-    await page.getByRole("button", { name: "工具", exact: true }).click()
-    await page
-      .locator("article")
-      .filter({ has: page.getByText("gh", { exact: true }) })
-      .click()
-    await page.getByRole("button", { name: "修正" }).click()
-    const tip = page.getByRole("dialog", { name: "修正安装归因" }).locator(".nt-tip")
+    await page.locator("article").first().click()
+    const tip = page.locator(".nt-tip[data-tip]").first()
     await expect(tip).toBeVisible()
     const tipCs = await tip.evaluate((el) => {
       const s = getComputedStyle(el, "::after")

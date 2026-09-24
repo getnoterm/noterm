@@ -22,6 +22,7 @@ vi.mock("@/lib/commands", () => ({
   api: {
     cliSnapshot: vi.fn(async () => ({ tools: [], seq: 0 })),
     cliRescan: vi.fn(async () => true),
+    cliFetchHelp: vi.fn(async () => [] as string[]),
     cliCheckUpdates: vi.fn(async () => {}),
     cliSetUser: vi.fn(async () => {}),
     cliRunAction: vi.fn(async () => {}),
@@ -130,9 +131,9 @@ describe("CliToolsPane 渲染", () => {
       canUpdate: true,
       canUninstall: true,
     })
-    // 打开归因修正 sheet（Teleport 到 body，不在 wrapper 树内）
-    const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
-    await fixBtn?.trigger("click")
+    // 打开归因修正 sheet（入口在 TitleBar ⋯ 菜单，测试走 expose；
+    // Teleport 到 body，不在 wrapper 树内）
+    ;(wrapper.vm as unknown as { fixAttributionSelected: () => void }).fixAttributionSelected()
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).toContain("修正安装归因")
     wrapper.unmount()
@@ -154,8 +155,7 @@ describe("CliToolsPane 渲染", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
     await wrapper.find("article").trigger("click")
-    const fixBtn = wrapper.findAll("button").find((b) => b.text() === "修正")
-    await fixBtn?.trigger("click")
+    ;(wrapper.vm as unknown as { fixAttributionSelected: () => void }).fixAttributionSelected()
     await new Promise((r) => setTimeout(r, 0))
     const radios = Array.from(document.body.querySelectorAll('[role="radio"]'))
     expect(radios).toHaveLength(3)

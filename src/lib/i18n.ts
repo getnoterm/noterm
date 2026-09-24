@@ -293,6 +293,7 @@ const zh = {
     attribDetailMine: "你标记为手动安装",
     attribDetailManualAi: "你标记为 AI 安装",
     fixAttrib: "修正",
+    fixAttribMenu: "修正归因",
     installedOn: "{when}安装",
     relToday: "今天",
     relYesterday: "昨天",
@@ -369,6 +370,8 @@ const zh = {
     versionUnknown: "版本未知",
     notChecked: "未检查",
     latestUnknown: "未知",
+    subcommandsCard: "子命令",
+    subcommandsCount: "{n} 项",
     emptyHint: "安装 CLI 后会自动出现在这里",
   },
 } as const
@@ -619,6 +622,7 @@ const en: Record<MessageKey, string> = {
   "cli.attribDetailMine": "You marked it as manual",
   "cli.attribDetailManualAi": "You marked it as AI-installed",
   "cli.fixAttrib": "Correct",
+  "cli.fixAttribMenu": "Correct attribution",
   "cli.installedOn": "Installed {when}",
   "cli.relToday": "today",
   "cli.relYesterday": "yesterday",
@@ -696,6 +700,8 @@ const en: Record<MessageKey, string> = {
   "cli.versionUnknown": "Version unknown",
   "cli.notChecked": "Not checked",
   "cli.latestUnknown": "Unknown",
+  "cli.subcommandsCard": "Subcommands",
+  "cli.subcommandsCount": "{n} commands",
   "cli.emptyHint": "Installed CLIs will appear here automatically",
 }
 

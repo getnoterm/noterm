@@ -81,7 +81,9 @@ const emit = defineEmits<{
   copyDetailPath: []
   deleteDetail: []
   checkCliUpdates: []
-  cliDetailAction: [id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy"]
+  cliDetailAction: [
+    id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "fixattrib",
+  ]
   rescanCli: []
   /** 分段控制切域（项目 / 工具） */
   switchDomain: [domain: "projects" | "tools"]
@@ -159,13 +161,15 @@ async function showMoreMenu(e: MouseEvent) {
 
 /** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），高频的
  *  检查/更新/置顶留在外线；卸载是破坏性动作，进菜单（第一步意图），页面
- *  弹确认框完成两步确认 */
+ *  弹确认框完成两步确认；归因修正同属低频信息修正，收进菜单——
+ *  信息表只承载信息，行内不放操作按钮（2026-09-24 用户裁定） */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
     { type: "item", id: "reveal", label: t("cli.revealInFinder") },
     { type: "item", id: "copy", label: t("cli.copyPath") },
     { type: "separator" },
+    { type: "item", id: "fixattrib", label: t("cli.fixAttribMenu") },
     {
       type: "item",
       id: "ignore",
@@ -178,7 +182,13 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     items,
     (id) => {
-      if (id === "reveal" || id === "copy" || id === "ignore" || id === "uninstall") {
+      if (
+        id === "reveal" ||
+        id === "copy" ||
+        id === "ignore" ||
+        id === "uninstall" ||
+        id === "fixattrib"
+      ) {
         emit("cliDetailAction", id)
       }
     },
@@ -468,6 +478,10 @@ onBeforeUnmount(() => {
             v-model="search"
             type="text"
             data-search-input
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            autocomplete="off"
             :placeholder="t('title.search')"
             :aria-label="t('title.search')"
             class="w-full border-none bg-transparent py-1 text-[12.5px] leading-none text-ink outline-none placeholder:text-ink-muted"
