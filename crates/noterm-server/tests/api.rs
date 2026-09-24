@@ -289,7 +289,15 @@ async fn duplicate_id_returns_conflict() {
     .await;
     assert_eq!(status, StatusCode::OK);
     // 撞 id 是冲突（409）而不是"不存在"（404）——后者会误导调用方排查方向
-    let (status, body) = call_on(&shared, "POST", "/api/projects", Some(TOKEN), None, Some(body)).await;
+    let (status, body) = call_on(
+        &shared,
+        "POST",
+        "/api/projects",
+        Some(TOKEN),
+        None,
+        Some(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], json!("id_exists"));
 }

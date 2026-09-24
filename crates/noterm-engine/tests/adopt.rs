@@ -79,7 +79,10 @@ async fn adopts_surviving_process_after_engine_restart() {
     let store = temp_store();
     let engine_a = Engine::load(store.clone());
     engine_a.add_project(cfg("c-sleep")).await.unwrap();
-    engine_a.start("c-sleep", noterm_engine::Actor::Gui).await.unwrap();
+    engine_a
+        .start("c-sleep", noterm_engine::Actor::Gui)
+        .await
+        .unwrap();
     assert_eq!(
         engine_a.state_of("c-sleep").unwrap().status,
         ServiceStatus::Running
@@ -97,7 +100,10 @@ async fn adopts_surviving_process_after_engine_restart() {
     assert!(st.started_at_ms.is_some(), "接管应保留原启动时刻");
 
     // 接管后的进程可正常停止（无 waiter，由 stop_service 代发终态）
-    engine_b.stop("c-sleep", noterm_engine::Actor::Gui).await.unwrap();
+    engine_b
+        .stop("c-sleep", noterm_engine::Actor::Gui)
+        .await
+        .unwrap();
     assert_eq!(
         engine_b.state_of("c-sleep").unwrap().status,
         ServiceStatus::Stopped
@@ -280,7 +286,10 @@ async fn adopted_sigkill_stop_confirms_terminal_state() {
 
     let engine_a = Engine::load(store.clone());
     engine_a.add_project(c).await.unwrap();
-    engine_a.start("c-hold", noterm_engine::Actor::Gui).await.unwrap();
+    engine_a
+        .start("c-hold", noterm_engine::Actor::Gui)
+        .await
+        .unwrap();
     assert_eq!(
         engine_a.state_of("c-hold").unwrap().status,
         ServiceStatus::Running
