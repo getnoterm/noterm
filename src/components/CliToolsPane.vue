@@ -643,15 +643,7 @@ defineExpose({
   togglePinSelected,
   revealSelected,
   copySelectedPath,
-  fixAttributionSelected,
 })
-
-/** 归因修正 sheet 打开（TitleBar ⋯ 菜单入口的落点；信息表行内不放
- *  操作按钮——2026-09-24 用户裁定） */
-function fixAttributionSelected() {
-  const s = selected.value
-  if (s) openAttrFix(s.tool)
-}
 </script>
 
 <template>
@@ -768,8 +760,17 @@ function fixAttributionSelected() {
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
-              <!-- 信息表只承载信息：归因修正入口在 TitleBar ⋯ 菜单 -->
-              <span class="text-[13px] text-ink">{{ attribDetail(selected.tool) }}</span>
+              <!-- 归因即点即改（备注同款交互语言）：点击值区打开修正 sheet——
+                   归因的编辑器是三选一表单，用 sheet 承载而非行内输入；
+                   hover 底色微亮与备注行同款 -->
+              <button
+                type="button"
+                class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left text-[13px] text-ink hover:bg-fill-hover"
+                :title="t('cli.attribEditHint')"
+                @click="openAttrFix(selected.tool)"
+              >
+                {{ attribDetail(selected.tool) }}
+              </button>
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
