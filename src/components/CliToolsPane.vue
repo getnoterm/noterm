@@ -228,9 +228,24 @@ function relDate(ms?: number): string {
 function attribCard(tool: CliTool): string {
   if (tool.attribution.kind === "agent")
     return t("cli.attribAgent", { agent: tool.attribution.agent ?? "Agent" })
-  if (tool.attribution.kind === "manual_ai") return t("cli.attribManualAi")
+  if (tool.attribution.kind === "manual_ai") return t("cli.installerAi")
   if (tool.attribution.kind === "manual") return t("cli.attribMine")
   return "" // 推断/未知不上卡片
+}
+
+/** 列表「安装者」列的三值分类（2026-09-24 owner 裁定）：手动安装 / AI /
+ *  不确定——列是分类位不是叙事位，推断与未知同归"不确定"，每行必有值。
+ *  完整归因（谁上报/何时/证据）仍在详情页 */
+function installerLabel(tool: CliTool): MessageKey {
+  switch (tool.attribution.kind) {
+    case "manual":
+      return "cli.installerManual"
+    case "agent":
+    case "manual_ai":
+      return "cli.installerAi"
+    default:
+      return "cli.installerUnknown"
+  }
 }
 
 function attribDetail(tool: CliTool): string {
@@ -1102,8 +1117,12 @@ defineExpose({
             <template v-else>{{ t("cli.versionUnknown") }}</template>
           </span>
           <span class="flex w-[110px] shrink-0 items-center gap-1 truncate text-[11px] text-ink-muted">
-            <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
-            {{ attribCard(entry.tool) }}
+            <Sparkles
+              v-if="entry.tool.attribution.kind === 'agent' || entry.tool.attribution.kind === 'manual_ai'"
+              class="h-[11px] w-[11px] shrink-0"
+              aria-hidden="true"
+            />
+            {{ t(installerLabel(entry.tool)) }}
           </span>
         </div>
       </div>
