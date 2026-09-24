@@ -47,6 +47,8 @@ export interface CliTool {
   installed_at_ms?: number
   /** Homebrew cask（Caskroom 软链认定）：升级/卸载命令带 --cask */
   cask?: boolean
+  /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
+  help_cmds?: string[]
   attribution: Attribution
 }
 
