@@ -96,9 +96,7 @@ const filtered = computed(() => {
   if (props.filter === "updatable") list = list.filter((e) => e.status === "update_available")
   else if (props.filter === "ai")
     list = list.filter(
-      (e) =>
-        e.tool.attribution.kind === "agent" ||
-        (e.tool.attribution.kind === "manual" && e.tool.attribution.agent),
+      (e) => e.tool.attribution.kind === "agent" || e.tool.attribution.kind === "manual_ai",
     )
   else if (props.filter.startsWith("src:")) {
     const tag = props.filter.slice(4)
@@ -230,7 +228,7 @@ function relDate(ms?: number): string {
 function attribCard(tool: CliTool): string {
   if (tool.attribution.kind === "agent")
     return t("cli.attribAgent", { agent: tool.attribution.agent ?? "Agent" })
-  if (tool.attribution.kind === "manual" && tool.attribution.agent) return t("cli.attribManualAi")
+  if (tool.attribution.kind === "manual_ai") return t("cli.attribManualAi")
   if (tool.attribution.kind === "manual") return t("cli.attribMine")
   return "" // 推断/未知不上卡片
 }
@@ -242,8 +240,10 @@ function attribDetail(tool: CliTool): string {
       return when
         ? `${t("cli.attribDetailAgent", { agent: tool.attribution.agent ?? "Agent" })} · ${when}`
         : t("cli.attribDetailAgent", { agent: tool.attribution.agent ?? "Agent" })
+    case "manual_ai":
+      return t("cli.attribDetailManualAi")
     case "manual":
-      return tool.attribution.agent ? t("cli.attribDetailManualAi") : t("cli.attribDetailMine")
+      return t("cli.attribDetailMine")
     case "inferred":
       return t("cli.attribDetailInferred")
     default:
@@ -551,10 +551,7 @@ const attrChoices = computed(
 )
 
 function openAttrFix(tool: CliTool) {
-  if (
-    tool.attribution.kind === "agent" ||
-    (tool.attribution.kind === "manual" && tool.attribution.agent)
-  ) {
+  if (tool.attribution.kind === "agent" || tool.attribution.kind === "manual_ai") {
     attrChoice.value = "ai"
   } else if (tool.attribution.kind === "unknown") {
     attrChoice.value = "unknown"
