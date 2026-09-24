@@ -196,6 +196,36 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     // 且 module path 直接接上 GitHost 版本追踪）
     enrich_go_tools(&mut raw, shell_path).await;
 
+    // buildinfo 仓库补齐（同步大读 60MB 级二进制，放 spawn_blocking；
+    // 只送路径进出——清单本体不进闭包，panic 时 fallback 无损）
+    {
+        let targets: Vec<usize> = raw
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.repository.is_none()
+                    && matches!(t.source, CliSource::Standalone | CliSource::Unknown)
+                    && !t.path.is_empty()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let paths: Vec<String> = targets.iter().map(|&i| raw[i].path.clone()).collect();
+        let n = paths.len();
+        let repos = tokio::task::spawn_blocking(move || {
+            paths
+                .iter()
+                .map(|p| read_go_buildinfo_module(p).and_then(|m| go_module_repo(&m)))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_else(|_| vec![None; n]);
+        for (i, repo) in targets.into_iter().zip(repos) {
+            if let Some(url) = repo {
+                raw[i].repository = Some(url);
+            }
+        }
+    }
+
     // 取证归因（同步 fs 大读——history 可达数十 MB、npm 日志至多 200 份，
     // 放 spawn_blocking 别占共享 runtime 线程）
     let (history, npm_logs) = tokio::task::spawn_blocking(move || {
@@ -655,9 +685,12 @@ fn parse_go_version_m(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// go module path → 仓库 URL（剥 `/vN` 主版本后缀）。只认已知 git 托管域名：
+/// go module path → 仓库 URL（剥 `/vN` 主版本后缀）。只认 git 托管域名：
 /// `golang.org/x/…` 这类 vanity 路径不是 git 服务器，ls-remote 查不到，
-/// 回推出去只会制造永远"未检查"的假希望——不硬猜。
+/// 回推出去只会制造永远"未检查"的假希望——不硬猜。内网 GitLab
+/// （`gitlab.` 前缀任意 host，如 gitlab.alibaba-inc.com）是真 git 服务，
+/// 但仓库根段数不定（嵌套 group）——按最常见形态截前两段（group/project），
+/// 截错只是 ls-remote 落空（None），无副作用。
 fn go_module_repo(module: &str) -> Option<String> {
     let mut m = module;
     if let Some((head, tail)) = m.rsplit_once('/')
@@ -667,15 +700,52 @@ fn go_module_repo(module: &str) -> Option<String> {
     {
         m = head;
     }
-    let host = m.split('/').next()?;
-    if !matches!(
+    let mut segs: Vec<&str> = m.split('/').collect();
+    let host = *segs.first()?;
+    let known = matches!(
         host,
         "github.com" | "cnb.cool" | "gitlab.com" | "gitee.com" | "bitbucket.org" | "codeberg.org"
-    ) {
+    );
+    let internal_gitlab = host.starts_with("gitlab.");
+    if !known && !internal_gitlab {
         return None;
     }
-    let url = format!("https://{m}");
+    // 内网 GitLab 嵌套 group 常见，module path 常带仓库内子目录
+    //（gitlab.alibaba-inc.com/group/repo/server/cmd/pas 真例）——
+    // 截到 host + 两段（group/project 是 GitLab 最常见仓库形态）
+    if internal_gitlab {
+        segs.truncate(3);
+    }
+    let url = format!("https://{}", segs.join("/"));
     super::parse_repo_url(&url).map(|_| url)
+}
+
+/// 纯 fs 读 Go 二进制内嵌的 buildinfo 主模块路径（不依赖 `go` 命令——
+/// 用户机器常没装 go，Agent 装的 Go 工具又不在 ~/go/bin，`go version -m`
+/// 通道两头都够不着；buildinfo 是链接器写进 rodata 的纯文本，直接找
+/// magic 解析即可，零子进程）。
+fn read_go_buildinfo_module(path: &str) -> Option<String> {
+    const MAGIC: &[u8] = b"\xff Go buildinf:";
+    let data = std::fs::read(path).ok()?;
+    let pos = data
+        .windows(MAGIC.len())
+        .position(|w| w == MAGIC)
+        .map(|p| p + MAGIC.len())?;
+    // magic 后是二进制头（指针/flags，含 NUL），随后 `path\n<module>\nmod…`
+    // 逐 token 找 "path"，其后第一个非空 token 即主模块路径
+    let window = &data[pos..(pos + 1024).min(data.len())];
+    let mut tokens = window
+        .split(|&b| b == 0 || b == b'\n')
+        .filter(|t| !t.is_empty());
+    while let Some(tok) = tokens.next() {
+        if tok == b"path" {
+            return tokens
+                .next()
+                .map(|t| String::from_utf8_lossy(t).trim().to_string())
+                .filter(|t| !t.is_empty());
+        }
+    }
+    None
 }
 
 /// Go 工具补齐：`go version -m` 读内嵌 module 与版本（有则免 `--version` 探测）
@@ -1962,6 +2032,49 @@ mod tests {
         );
         assert_eq!(go_module_repo("golang.org/x/tools"), None);
         assert_eq!(parse_go_version_m("no build info"), None);
+    }
+
+    /// 内网 GitLab：`gitlab.` 前缀 host 放行，嵌套路径截两段为仓库根
+    ///（pas 真例：module 带仓库内子目录 server/cmd/pas）
+    #[test]
+    fn go_module_repo_truncates_internal_gitlab_to_two_segments() {
+        assert_eq!(
+            go_module_repo("gitlab.alibaba-inc.com/polardb_paas/polar-agent-squad/server/cmd/pas")
+                .as_deref(),
+            Some("https://gitlab.alibaba-inc.com/polardb_paas/polar-agent-squad")
+        );
+        // 公网 gitlab.com 走两段天然仓库形态，不受截断影响
+        assert_eq!(
+            go_module_repo("gitlab.com/gitlab-org/gitlab-runner").as_deref(),
+            Some("https://gitlab.com/gitlab-org/gitlab-runner")
+        );
+        // 非托管 host 仍然拒绝
+        assert_eq!(go_module_repo("example.com/foo/bar"), None);
+    }
+
+    /// 纯 fs buildinfo 解析：magic + 二进制头（含 NUL）+ path/mod 文本布局
+    #[test]
+    fn buildinfo_module_read_from_fake_binary() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-bi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut buf: Vec<u8> = vec![0u8; 64];
+        buf.extend_from_slice(b"\xff Go buildinf:");
+        buf.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]); // 二进制头（指针/flags）
+        buf.extend_from_slice(b"go1.26.1\npath\ngitlab.example.com/group/repo/cmd/x\nmod\tgitlab.example.com/group/repo\t(devel)\n");
+        let bin = dir.join("fakego");
+        std::fs::write(&bin, &buf).unwrap();
+        assert_eq!(
+            read_go_buildinfo_module(bin.to_string_lossy().as_ref()).as_deref(),
+            Some("gitlab.example.com/group/repo/cmd/x")
+        );
+        // 无 magic 的普通文件 → None
+        let plain = dir.join("plain");
+        std::fs::write(&plain, b"just a script, no go here").unwrap();
+        assert_eq!(
+            read_go_buildinfo_module(plain.to_string_lossy().as_ref()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// npx 缓存：package.json 声明的目标包才收（传递依赖滤掉）、
