@@ -273,6 +273,10 @@ pub struct CliTool {
     /// 扫描全收、无需回执过滤
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cask: bool,
+    /// `--help` 解析出的子命令列表（详情页按需拉取后缓存；重扫保留——
+    /// 工具没换 help 不变；Some(空) = 拉过但无可解析内容，不再重试）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_cmds: Option<Vec<String>>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -582,6 +586,23 @@ impl CliState {
         self.bump();
     }
 
+    /// 帮助输出解析结果的缓存写入（详情页按需拉取后调用）。
+    /// Some(vec) 落盘——包括空 vec（拉过但无可解析内容，不再重试）；
+    /// 值相同不广播。
+    pub fn set_help_cmds(&self, key: &str, cmds: Vec<String>) {
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(t) = tools.get_mut(key) else {
+            return;
+        };
+        if t.help_cmds.as_ref() == Some(&cmds) {
+            return;
+        }
+        t.help_cmds = Some(cmds);
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+    }
+
     /// Agent 安装上报（MCP → HTTP → 此处）：按 bin 名或包名认领工具，
     /// 认领不到时记一条待认领存根（下次扫描收编），归因按证据合并只升不降。
     pub fn report_install(
@@ -611,6 +632,7 @@ impl CliState {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            help_cmds: None,
             installed_at_ms: None,
             cask: false,
             attribution: Attribution::unknown(),
@@ -685,6 +707,10 @@ impl CliState {
                     // "版本未知"（真机 tapd-cli 踩过——探测抖动一轮即丢）。
                     // 成功读取永远覆盖，保鲜语义不变
                     new_tool.version = old.version.clone();
+                }
+                if new_tool.help_cmds.is_none() {
+                    // help 缓存同理：扫描不产 help（按需拉取），旧值全保留
+                    new_tool.help_cmds = old.help_cmds.clone();
                 }
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
@@ -863,6 +889,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            help_cmds: None,
             cask: false,
             installed_at_ms: None,
             attribution: Attribution::unknown(),

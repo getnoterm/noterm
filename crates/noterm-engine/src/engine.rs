@@ -305,6 +305,7 @@ impl Engine {
                 checked_at_ms: None,
                 repository: None,
                 install_cmd: None,
+                help_cmds: None,
                 cask: false,
                 installed_at_ms: Some(now - installed_days_ago * day),
                 attribution,
@@ -489,6 +490,35 @@ impl Engine {
         {
             self.cli.set_version(key, v);
         }
+    }
+
+    /// 详情页"子命令"卡的数据源：按需抓 `--help`/`-h` 输出并解析子命令
+    ///（防护同版本探测；不进扫描——只在用户真正打开详情时花这一次子进程）。
+    /// 结果缓存进工具条目（Some(空) 也落盘：拉过没内容就不再重试），
+    /// 事件回流后卡片出现。
+    pub async fn run_cli_help(self: Arc<Self>, key: &str) -> Result<Vec<String>, String> {
+        let tool = {
+            let tools = self.cli.tools_snapshot();
+            tools
+                .get(key)
+                .cloned()
+                .ok_or_else(|| "工具不存在，可能已被卸载".to_string())?
+        };
+        if let Some(cmds) = tool.help_cmds {
+            return Ok(cmds);
+        }
+        if tool.path.is_empty() {
+            return Err("该工具没有可执行文件路径".to_string());
+        }
+        let path_env = crate::shellenv::shell_path().await;
+        let text = crate::cli::scan::capture_help(&tool.path, &path_env, 3)
+            .await
+            .ok_or_else(|| {
+                "无法获取帮助输出（工具可能不支持 --help，或启动了交互界面）".to_string()
+            })?;
+        let cmds = crate::cli::scan::parse_help_subcommands(&text);
+        self.cli.set_help_cmds(key, cmds.clone());
+        Ok(cmds)
     }
 
     /// 执行人工层自定义命令（二期）——**仅 GUI 入口**。check：跑用户配置的
@@ -1619,6 +1649,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            help_cmds: None,
             cask: false,
             installed_at_ms: None,
             attribution: crate::cli::Attribution::unknown(),
@@ -1731,6 +1762,7 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
+            help_cmds: None,
             cask: false,
             installed_at_ms: None,
             attribution: crate::cli::Attribution::unknown(),

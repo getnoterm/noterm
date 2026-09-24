@@ -61,6 +61,26 @@ pub fn cli_set_user(
     }
 }
 
+/// 详情页"子命令"卡的数据源：按需抓 `--help` 解析子命令并缓存进引擎
+///（结果经 cli-event 回流，卡片随后出现）。读性质但起子进程，仍仅 GUI 入口。
+#[tauri::command]
+pub async fn cli_fetch_help(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: String,
+) -> CmdResult<Vec<String>> {
+    let engine = engine_of(&state);
+    let e = std::sync::Arc::clone(&engine);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tauri::async_runtime::spawn(async move {
+        let _ = tx.send(e.run_cli_help(&key).await);
+    });
+    match rx.await {
+        Ok(Ok(cmds)) => Ok(cmds),
+        Ok(Err(msg)) => Err(msg),
+        Err(_) => Err("帮助获取任务意外终止".to_string()),
+    }
+}
+
 /// 执行工具动作（更新/卸载，二期）——**仅 GUI 入口**（权限红线：无 HTTP/MCP
 /// 端点，防提示注入后 Agent 静默改系统）。异步执行：进度经 cli-event 回流
 /// （快照 running_actions），结果错误经此处 reject 回前端 toast。
