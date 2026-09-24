@@ -90,6 +90,8 @@ export function installTauriMock(state: MockState): void {
         return { tools: snapshot.cliTools, seq: cliSeq, scanning: false }
       case "cli_rescan":
         return true
+      case "cli_fetch_help":
+        return []
       case "cli_check_updates":
       case "cli_run_action":
       case "cli_run_user_command": {
