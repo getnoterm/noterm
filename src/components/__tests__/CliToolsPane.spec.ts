@@ -133,7 +133,10 @@ describe("CliToolsPane 渲染", () => {
     })
     // 打开归因修正 sheet（入口在 TitleBar ⋯ 菜单，测试走 expose；
     // Teleport 到 body，不在 wrapper 树内）
-    ;(wrapper.vm as unknown as { fixAttributionSelected: () => void }).fixAttributionSelected()
+    await wrapper
+      .findAll("button")
+      .find((b) => b.attributes("title") === t("cli.attribEditHint"))
+      ?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).toContain("修正安装归因")
     wrapper.unmount()
@@ -155,7 +158,10 @@ describe("CliToolsPane 渲染", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
     await wrapper.find("article").trigger("click")
-    ;(wrapper.vm as unknown as { fixAttributionSelected: () => void }).fixAttributionSelected()
+    await wrapper
+      .findAll("button")
+      .find((b) => b.attributes("title") === t("cli.attribEditHint"))
+      ?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     const radios = Array.from(document.body.querySelectorAll('[role="radio"]'))
     expect(radios).toHaveLength(3)
