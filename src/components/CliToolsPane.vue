@@ -116,6 +116,13 @@ const filtered = computed(() => {
   return list
 })
 
+/** 版本后缀措辞按可查性分流：有更新源或配了检查命令 → "未检查"（可查
+ *  而未查）；两者皆无 → "未知"（无源可查，永远查不了——自写脚本/无上游
+ *  二进制，2026-09-24 用户裁定，避免"未检查"暗示可查） */
+function latestSuffixKey(entry: CliEntry): MessageKey {
+  return entry.checkable || entry.check_cmd ? "cli.notChecked" : "cli.latestUnknown"
+}
+
 /** 列表副行：备注与包名共存（`note · package`）；包名与命令同名时省略 */
 function listSubline(entry: CliEntry): string {
   const pkg =
@@ -958,7 +965,7 @@ defineExpose({
                 </template>
                 <template v-else-if="entry.tool.version">
                   <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version }}</span>
-                  <span v-if="!entry.tool.latest" class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.notChecked") }}</span>
+                  <span v-if="!entry.tool.latest" class="shrink-0 text-[11px] text-ink-muted">{{ t(latestSuffixKey(entry)) }}</span>
                 </template>
                 <span v-else class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.versionUnknown") }}</span>
               </div>
@@ -1054,7 +1061,7 @@ defineExpose({
             <template v-if="entry.status === 'update_available' && entry.tool.latest">
               {{ entry.tool.version }} → <span class="font-semibold text-accent">{{ entry.tool.latest }}</span>
             </template>
-            <template v-else-if="entry.tool.version">{{ entry.tool.version }}<span v-if="!entry.tool.latest"> · {{ t("cli.notChecked") }}</span></template>
+            <template v-else-if="entry.tool.version">{{ entry.tool.version }}<span v-if="!entry.tool.latest"> · {{ t(latestSuffixKey(entry)) }}</span></template>
             <template v-else>{{ t("cli.versionUnknown") }}</template>
           </span>
           <span class="flex w-[110px] shrink-0 items-center gap-1 truncate text-[11px] text-ink-muted">
