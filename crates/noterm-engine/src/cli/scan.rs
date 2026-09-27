@@ -1725,14 +1725,23 @@ pub(crate) async fn capture_help(
     None
 }
 
-/// 帮助输出 → 子命令列表（命令名 + 行内说明）。跨框架的宽松启发式：缩进
-/// 行首的裸词 token，后跟冒号（cobra：`  agent:      Work with agents`）或
-/// 与描述列之间 ≥2 空白（clap/GNU：`  install     Install packages`）；冒号/
-/// 双空白之后的剩余文本即说明（2026-09-27 起保留——只给命令名没有说明，
-/// 卡片对人的信息量减半）。过滤：flag 行、行首无缩进的（USAGE 等标题行）、
-/// 多词 header（"Available Commands:"，词内空格过不了单词校验天然被拒）、
-/// 常见单章节词。去重保序（help 的分组次序有意义），上限 24——超长清单
-/// 本身就是噪音；说明截 120 字符防病态长行。
+/// 帮助输出 → 子命令列表（命令名 + 行内说明）。分区感知的宽松启发式，
+/// 按 commander（claude）/cobra（pas）/clap 三家真形校准：
+///
+/// - **分区门控**：无缩进行的短标题（"Commands:" / "Options:" / "CORE
+///   COMMANDS"，≤40 字符）切换当前分区，只有含 command/subcommand 的分区
+///   （或尚无标题的开局）才解析条目——Options/Arguments 区的行、Usage 正文
+///   不再混入（claude 的 `prompt  Your prompt` 参数行就是这么混进来的）；
+/// - **占位符剥离**：命令词后先跟 `[options]`/`<id>` 等用法占位再接描述列
+///   （`attach <id>   Open a…`）——逐个剥掉 `<…>`/`[...]` token 后才找 ≥2
+///   空白的描述列，剥过占位符本身即证明是用法列行；
+/// - **别名取首段**：`plugin|plugins`/`update|upgrade` 取 `|` 前的首名；
+/// - **折行合并**：分区内不像条目的缩进行并入上一条的说明（doctor 的两行
+///   描述接完整），孤行（无上一条）忽略；单 token 且形似命令的行按空说明
+///   条目走去重（cobra 的交叉引用裸词行）。
+///
+/// 过滤：flag 行、占位符开头的行、多词 header、常见单章节词；命令名 ≤24
+/// 字符、字母开头、仅字母数字-_; 去重保序，上限 24 条；说明截 120 字符。
 pub fn parse_help_subcommands(text: &str) -> Vec<HelpCmd> {
     const SECTION_WORDS: &[&str] = &[
         "usage",
@@ -1743,6 +1752,7 @@ pub fn parse_help_subcommands(text: &str) -> Vec<HelpCmd> {
         "commands",
         "command",
         "subcommands",
+        "subcommand",
         "examples",
         "example",
         "aliases",
@@ -1764,40 +1774,95 @@ pub fn parse_help_subcommands(text: &str) -> Vec<HelpCmd> {
         "notes",
     ];
     let mut out: Vec<HelpCmd> = Vec::new();
+    // 开局默认解析：无标题的裸清单工具仍可工作；一旦出现分区标题即受门控
+    let mut in_commands = true;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        // 必须有缩进（命令列表恒为缩进块），且不是 flag/占位符行
-        if trimmed.len() == line.len()
-            || trimmed.is_empty()
-            || trimmed.starts_with('-')
-            || trimmed.starts_with('<')
-            || trimmed.starts_with('[')
-        {
+        if trimmed.is_empty() {
             continue;
         }
-        let word = trimmed.split_whitespace().next().unwrap_or("");
-        let bare = word.strip_suffix(':').unwrap_or(word);
-        let rest = &trimmed[trimmed.find(word).unwrap_or(0) + word.len()..];
-        let sep_ok = word.ends_with(':') || rest.starts_with("  ");
-        if !sep_ok
-            || bare.is_empty()
-            || bare.len() > 24
-            || !bare
+        let indent = line.len() - trimmed.len();
+        if indent == 0 {
+            // 无缩进的短标题才算分区头（长句是 Usage/简介正文，不动状态）
+            if trimmed.len() <= 40 {
+                let head = trimmed.trim_end_matches(':').to_lowercase();
+                // Usage 行可能恰好含 "[command]"（短命令名时 ≤40 字符）——按
+                // usage 判定优先为分区外
+                in_commands = !head.contains("usage")
+                    && (head.contains("command") || head.contains("subcommand"));
+            }
+            continue;
+        }
+        if !in_commands {
+            continue;
+        }
+        // flag / 占位符开头的行无从当命令（占位符详解续行也多以此开头）
+        if trimmed.starts_with('-') || trimmed.starts_with('<') || trimmed.starts_with('[') {
+            continue;
+        }
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        // 别名形态取首段（plugin|plugins → plugin）
+        let head_token = first.split('|').next().unwrap_or(first);
+        let bare = head_token.strip_suffix(':').unwrap_or(head_token);
+        // 用法列：剥掉命令词后的占位符 token（[options] <id> …），剩下的才
+        // 是描述列；剥过占位符本身就证明这是用法列行（分隔符成立）
+        let after_first = &trimmed[trimmed.find(first).unwrap_or(0) + first.len()..];
+        // 剥占位符 token（[options] <id> …），desc 取最终余段；分隔符判定看
+        // 命令词后的原始空白（无占位符时）——clap 的双空格列就在那里
+        let mut rest = after_first;
+        let mut had_placeholder = false;
+        loop {
+            let stripped = rest.trim_start();
+            if !(stripped.starts_with('[') || stripped.starts_with('<')) {
+                rest = stripped;
+                break;
+            }
+            had_placeholder = true;
+            match stripped.find([']', '>']) {
+                Some(end) => rest = &stripped[end + 1..],
+                None => {
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        let sep_ok = head_token.ends_with(':') || after_first.starts_with("  ") || had_placeholder;
+        let shape_ok = !bare.is_empty()
+            && bare.len() <= 24
+            && bare
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            || !bare.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        {
-            continue;
-        }
-        if SECTION_WORDS.contains(&bare.to_lowercase().as_str()) {
-            continue;
-        }
-        if !out.iter().any(|c| c.cmd == bare) {
-            let desc: String = rest.trim().chars().take(120).collect();
-            out.push(HelpCmd {
-                cmd: bare.to_string(),
-                desc,
-            });
+            && bare.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        let stoplisted = SECTION_WORDS.contains(&bare.to_lowercase().as_str());
+        if shape_ok && sep_ok && !stoplisted {
+            if !out.iter().any(|c| c.cmd == bare) {
+                let desc: String = rest.trim().chars().take(120).collect();
+                out.push(HelpCmd {
+                    cmd: bare.to_string(),
+                    desc,
+                });
+            }
+        } else if !trimmed.ends_with(':') {
+            // 缩进分区头（gnu "  Options:"）既非条目也不并入说明
+            if after_first.trim().is_empty() {
+                // 单裸词且形似命令：cobra 交叉引用行，按空说明条目走去重
+                if shape_ok && !stoplisted && !out.iter().any(|c| c.cmd == bare) {
+                    out.push(HelpCmd {
+                        cmd: bare.to_string(),
+                        desc: String::new(),
+                    });
+                }
+            } else if let Some(last) = out.last_mut() {
+                // 折行说明并入上一条（孤行忽略）；说明已满 120 就不再接
+                if last.desc.len() < 120 {
+                    let piece: String = trimmed.chars().take(120 - last.desc.len()).collect();
+                    let piece = piece.trim();
+                    if !piece.is_empty() {
+                        last.desc.push(' ');
+                        last.desc.push_str(piece);
+                    }
+                }
+            }
         }
         if out.len() >= 24 {
             break;
@@ -2529,6 +2594,37 @@ mod tests {
         // 无可解析内容 → 空
         assert!(parse_help_subcommands("hello world").is_empty());
         assert!(parse_help_subcommands("").is_empty());
+    }
+
+    /// claude（commander 形态）真例缩样：占位符用法列（`agents [options]`）、
+    /// 别名（`plugin|plugins`/`update|upgrade`）、Arguments 区混入、折行说明
+    /// ——2026-09-27 真机踩坑回归锁（此前占位符/别名命令全被丢、只剩裸词命令）
+    #[test]
+    fn help_subcommands_handle_commander_placeholders_and_aliases() {
+        let claude = "Usage: claude [options] [command] [prompt]\n\nClaude Code - starts an interactive session by default.\n\nArguments:\n  prompt                                Your prompt\n\nOptions:\n  -c, --continue                        Continue the most recent conversation\n  -h, --help                            Display help for command\n\nCommands:\n  agents [options]                      Manage background agents\n  attach <id>                           Open a background session. <id> is the short id that `claude --bg`\n                                        prints and `claude agents` lists\n  auth                                  Manage authentication\n  doctor                                Check the health. Reads settings files without a\n                                        trust prompt\n  mcp                                   Configure and manage MCP servers\n  plugin|plugins                        Manage Claude Code plugins\n  stop|kill <id>                        Stop a background session\n  update|upgrade                        Check for updates and install if available\n";
+        let cmds = parse_help_subcommands(claude);
+        let names: Vec<&str> = cmds.iter().map(|c| c.cmd.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "agents", "attach", "auth", "doctor", "mcp", "plugin", "stop", "update"
+            ],
+            "占位符/别名的命令全量收进；Arguments 区的 prompt 不混入"
+        );
+        let attach = cmds.iter().find(|c| c.cmd == "attach").unwrap();
+        assert!(
+            attach.desc.contains("prints and `claude agents` lists"),
+            "折行合并：{}",
+            attach.desc
+        );
+        let doctor = cmds.iter().find(|c| c.cmd == "doctor").unwrap();
+        assert!(
+            doctor.desc.ends_with("trust prompt"),
+            "第二条折行也并入：{}",
+            doctor.desc
+        );
+        // Usage 行虽含 "[command]" 但不构成命令分区（短命令名时 ≤40 字符的防御）
+        assert!(!names.contains(&"prompt"));
     }
 
     /// npx 缓存：package.json 声明的目标包才收（传递依赖滤掉）、
