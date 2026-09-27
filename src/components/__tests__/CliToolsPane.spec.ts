@@ -444,16 +444,17 @@ describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 点卡片 ⟳：spinner 起，检查命令发出
+    // 点卡片 ⟳：开场反馈即刻可见，检查命令发出
     await wrapper.find(".control-btn").trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
+    expect(toasts.items.some((x) => x.msg === t("cli.checkStarted", { name: "demo" }))).toBe(true)
 
-    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：不熄 spinner、不 toast
+    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：不追加任何 toast
     snap.seq = 2
     await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
-    expect(toasts.items).toHaveLength(0)
+    expect(toasts.items).toHaveLength(1)
 
     // 结果落地（checked_at 刷新 + 状态翻转）：toast 有新版本
     snap.seq = 3
