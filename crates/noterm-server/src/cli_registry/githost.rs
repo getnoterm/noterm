@@ -36,28 +36,69 @@ async fn github_latest(
     if !resp.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = resp.json().await.ok()?;
+    // 有界读（与 npm/crates/brew 同一上限）：异常超大应答按失败处理
+    let bytes = super::read_body_capped(resp).await?;
+    let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     body["tag_name"].as_str().and_then(tag_to_version)
 }
+
+/// ls-remote stdout 上限：正常应答是几百行 refs（几十 KB 顶天）；超限按
+/// 失败处理——超时只限时长不限流量，恶意/异常仓库不能把内存灌爆
+const MAX_LS_OUTPUT: usize = 1024 * 1024;
 
 /// 任意 git 主机：`git ls-remote --tags --refs` 取 tag 列表，版本最大者即最新。
 /// `--refs` 滤掉 annotated tag 的 `^{}` 展开行。git 不在 / 仓库不可达 → None。
 async fn git_tags_latest(url: &str) -> Option<String> {
-    let out = tokio::time::timeout(
+    use tokio::io::AsyncReadExt as _;
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["ls-remote", "--tags", "--refs", url])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // 读上限 +1 字节：能读到 MAX+1 即证明输出超限。超时仍然兜底（子进程
+    // 挂住不关管道时 read_to_end 永不返回）；超时/超限两条失败路径都
+    // 先杀再限时收尸——kill_on_drop 只在 drop 时兜底，等待中的 wait 不能挂死
+    let read = tokio::time::timeout(
         std::time::Duration::from_secs(LS_REMOTE_TIMEOUT_SECS),
-        tokio::process::Command::new("git")
-            .args(["ls-remote", "--tags", "--refs", url])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        async {
+            let mut out = Vec::new();
+            let mut limited = (&mut stdout).take((MAX_LS_OUTPUT + 1) as u64);
+            let n = limited.read_to_end(&mut out).await.ok()?;
+            Some((n, out))
+        },
     )
-    .await
-    .ok()?
-    .ok()?;
-    if !out.status.success() {
+    .await;
+    drop(stdout);
+    let (n, out) = match read {
+        Ok(Some(pair)) => pair,
+        _ => {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
+            return None;
+        }
+    };
+    if n > MAX_LS_OUTPUT {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    // 正常路径：读尽即子进程已收尾，wait 只做收割（超时为病态兜底）
+    let status = match tokio::time::timeout(
+        std::time::Duration::from_secs(LS_REMOTE_TIMEOUT_SECS),
+        child.wait(),
+    )
+    .await
+    {
+        Ok(Ok(st)) => st,
+        _ => return None,
+    };
+    if !status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out);
     let versions = text.lines().filter_map(|line| {
         let (_, refname) = line.split_once('\t')?;
         refname.strip_prefix("refs/tags/").and_then(tag_to_version)
