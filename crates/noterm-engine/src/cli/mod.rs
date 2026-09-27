@@ -420,21 +420,48 @@ impl CliState {
         s
     }
 
-    /// 载入两层持久化；坏档降级为空（cache 可重建、user 丢失仅丢标注，都不阻断启动）
+    /// 载入两层持久化。坏档（读不了/解析不了/版本不认识）先隔离保现场
+    /// 再降级为空：cache 可重建，user 是"永不重建"的人工标注——直接以
+    /// 空表起步会在下次 persist 时把坏档覆盖掉，等于永久丢失。
     fn load_from_disk(&self) {
-        if let Some(p) = &self.user_path
-            && let Ok(json) = std::fs::read_to_string(p)
-            && let Ok(file) = serde_json::from_str::<store::CliUserFile>(&json)
-        {
-            *self.user.lock().unwrap_or_else(|e| e.into_inner()) = file.entries;
+        if let Some(p) = &self.user_path {
+            match Self::parse_store::<store::CliUserFile>(p) {
+                Ok(Some(file)) => {
+                    *self.user.lock().unwrap_or_else(|e| e.into_inner()) = file.entries;
+                }
+                Ok(None) => {}
+                Err(()) => store::quarantine(p),
+            }
         }
-        if let Some(p) = &self.cache_path
-            && let Ok(json) = std::fs::read_to_string(p)
-            && let Ok(file) = serde_json::from_str::<store::CliCacheFile>(&json)
-        {
-            *self.tools.lock().unwrap_or_else(|e| e.into_inner()) =
-                file.tools.into_iter().map(|t| (t.key.clone(), t)).collect();
+        if let Some(p) = &self.cache_path {
+            match Self::parse_store::<store::CliCacheFile>(p) {
+                Ok(Some(file)) => {
+                    *self.tools.lock().unwrap_or_else(|e| e.into_inner()) =
+                        file.tools.into_iter().map(|t| (t.key.clone(), t)).collect();
+                }
+                Ok(None) => {}
+                Err(()) => store::quarantine(p),
+            }
         }
+    }
+
+    /// 解析一份存档：Ok(None) = 文件不存在（首次运行，无需隔离）；
+    /// Err = 文件在但读不了/解析不了，或 version 不是认识的版本。版本
+    /// 闸门先于结构反序列化——字段恰好兼容的未知版本静默混读只会得到
+    /// 无告警的语义漂移；未来 v2 在此挂迁移函数，兼容读取或隔离降级。
+    fn parse_store<T: serde::de::DeserializeOwned>(
+        path: &std::path::Path,
+    ) -> Result<Option<T>, ()> {
+        let json = match std::fs::read_to_string(path) {
+            Ok(j) => j,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let value: serde_json::Value = serde_json::from_str(&json).map_err(|_| ())?;
+        if value.get("version").and_then(|v| v.as_u64()) != Some(store::FILE_VERSION as u64) {
+            return Err(());
+        }
+        serde_json::from_value(value).map(Some).map_err(|_| ())
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<CliEvent> {
@@ -618,9 +645,16 @@ impl CliState {
         let now = crate::types::now_ms();
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
 
+        // 认领目标必须确定：package 精确命中优先于 name 撞名，同级多候选
+        //（不同目录的同名二进制并存是常态）按 key 字典序取最小——HashMap
+        // 迭代序随机，归因落点不能看运气（落错目标，重启后还可能换一个）
         let existing_key = tools
             .values()
-            .find(|t| t.name == name || package.is_some_and(|p| t.package.as_deref() == Some(p)))
+            .filter(|t| t.name == name || package.is_some_and(|p| t.package.as_deref() == Some(p)))
+            .min_by_key(|t| {
+                let exact = package.is_some_and(|p| t.package.as_deref() == Some(p));
+                (u8::from(!exact), t.key.clone())
+            })
             .map(|t| t.key.clone());
         let key = existing_key.unwrap_or_else(|| scan::stub_key(name, package));
         let tool = tools.entry(key.clone()).or_insert_with(|| CliTool {
@@ -662,7 +696,8 @@ impl CliState {
 
     /// 一次完整扫描的结果并入：事实字段以新扫描为准；`latest` 与自动归因
     /// 保留旧值除非新证据更强（重扫不能把查过的最新版丢回"未检查"）。
-    /// 上报存根（pending）按 name/package 收编进真身；本轮没扫到的
+    /// 上报存根（pending）按 name/package 收编进真身（存根上的人工层配置
+    /// 随之迁到真身键，见 adopt_orphaned_user_entries）；本轮没扫到的
     /// pending 存根保留（安装可能仍在进行），其余消失的工具（已卸载）移除。
     /// 返回是否真的有变化（无变化不落盘不广播，避免后台扫描刷事件）。
     pub fn apply_scan(&self, fresh: HashMap<String, CliTool>) -> bool {
@@ -749,15 +784,14 @@ impl CliState {
         }
         // 身份键变更（如分类规则修正 pipx→standalone）会让旧键上的人工层
         // 配置孤儿化——键消失但同名真身还在时按名认领，字段级填充（已有
-        // 配置不覆盖）。锁序：tools 已释放再取 user，与 set_user 的
+        // 配置不覆盖）。pending 存根同样参与：被真身收编消失时，用户在
+        // 存根条目上写过的人工层（上报到下轮扫描之间的窗口里）也随名迁移，
+        // 不能静默蒸发。锁序：tools 已释放再取 user，与 set_user 的
         // tools→user 同向，无 AB-BA。
         let vanished: Vec<(String, CliTool)> = tools
             .iter()
             .filter(|(k, t)| {
-                !k.starts_with("pending:")
-                    && !k.starts_with("demo:")
-                    && !merged.contains_key(*k)
-                    && !t.name.is_empty()
+                !k.starts_with("demo:") && !merged.contains_key(*k) && !t.name.is_empty()
             })
             .map(|(k, t)| (k.clone(), t.clone()))
             .collect();
@@ -772,8 +806,10 @@ impl CliState {
     }
 
     /// 消失工具的同名真身认领旧人工层配置：只填空缺字段（note/归因/仓库/
-    /// 自定义命令），布尔标记只在旧值为真时带入。认不到（同名真身也没有）
-    /// 就保留原样——卸载后重装回来时配置还在。
+    /// 自定义命令），布尔标记只在旧值为真时带入。认领方覆盖身份键变更的
+    /// 旧键与被收编的 pending 存根键两种来源；认领目标在多个同名真身间
+    /// 按 key 字典序取最小（HashMap 迭代序随机，认领不能看运气）。认不到
+    /// （同名真身也没有）就保留原样——卸载后重装回来时配置还在。
     fn adopt_orphaned_user_entries(&self, vanished: Vec<(String, CliTool)>) {
         let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
@@ -784,8 +820,9 @@ impl CliState {
             };
             let Some(target) = tools
                 .values()
-                .find(|t| t.name == old_tool.name && t.key != old_key)
+                .filter(|t| t.name == old_tool.name && t.key != old_key)
                 .map(|t| t.key.clone())
+                .min()
             else {
                 continue;
             };
@@ -842,7 +879,10 @@ impl CliState {
             .values()
             .cloned()
             .collect();
-        let file = store::CliCacheFile { version: 1, tools };
+        let file = store::CliCacheFile {
+            version: store::FILE_VERSION,
+            tools,
+        };
         let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = store::write_json_atomic(path, &file);
     }
@@ -850,7 +890,7 @@ impl CliState {
     fn persist_user(&self) {
         let Some(path) = &self.user_path else { return };
         let file = store::CliUserFile {
-            version: 1,
+            version: store::FILE_VERSION,
             entries: self.user.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         };
         let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1242,6 +1282,110 @@ mod tests {
             AttributionKind::Agent,
             "归因带入真身"
         );
+    }
+
+    /// pending 存根上的人工层配置随收编迁移：Agent 上报到下轮扫描之间
+    /// 的窗口里，用户在存根条目上写的 note/自定义命令不能静默蒸发
+    #[test]
+    fn pending_stub_user_config_migrates_on_adoption() {
+        let state = CliState::new(None, None);
+        state.report_install("hello", Some("hello"), Some("1.0"), "agent");
+        let stub_key = scan::stub_key("hello", Some("hello"));
+        state.set_user(
+            &stub_key,
+            CliUserPatch {
+                note: Some("装了玩玩".into()),
+                check_cmd: Some("hello --check".into()),
+                ..Default::default()
+            },
+        );
+        // 真身扫描落地：存根消失，配置应随名迁移
+        let mut real = tool("brew:hello", "hello");
+        real.source = CliSource::Homebrew;
+        real.package = Some("hello".into());
+        state.apply_scan(HashMap::from([("brew:hello".into(), real)]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1);
+        assert_eq!(
+            snap.tools[0].note.as_deref(),
+            Some("装了玩玩"),
+            "note 随收编迁移"
+        );
+        assert_eq!(snap.tools[0].check_cmd.as_deref(), Some("hello --check"));
+    }
+
+    /// report_install 认领确定性：package 精确命中优先，同名多候选按
+    /// key 字典序取最小（HashMap 迭代序随机，归因落点不能看运气）
+    #[test]
+    fn report_install_claims_deterministically() {
+        let state = CliState::new(None, None);
+        let mut a = tool("bin:dup:/b", "dup");
+        a.package = Some("zeta".into());
+        let b = tool("bin:dup:/a", "dup");
+        state.apply_scan(HashMap::from([
+            ("bin:dup:/b".into(), a),
+            ("bin:dup:/a".into(), b),
+        ]));
+
+        // package 命中者赢，即使它的 key 字典序更大
+        state.report_install("dup", Some("zeta"), None, "agent");
+        let claimed = state
+            .snapshot()
+            .tools
+            .iter()
+            .find(|t| t.tool.attribution.kind == AttributionKind::Agent)
+            .map(|t| t.tool.key.clone())
+            .unwrap();
+        assert_eq!(claimed, "bin:dup:/b", "package 精确命中优先于 key 排序");
+
+        // 无 package：同名双候选 → key 字典序最小者
+        let state2 = CliState::new(None, None);
+        let c = tool("bin:x:dup", "dup");
+        let d = tool("bin:y:dup", "dup");
+        state2.apply_scan(HashMap::from([
+            ("bin:x:dup".into(), c),
+            ("bin:y:dup".into(), d),
+        ]));
+        state2.report_install("dup", None, None, "agent");
+        let claimed = state2
+            .snapshot()
+            .tools
+            .iter()
+            .find(|t| t.tool.attribution.kind == AttributionKind::Agent)
+            .map(|t| t.tool.key.clone())
+            .unwrap();
+        assert_eq!(claimed, "bin:x:dup", "同级候选取 key 字典序最小");
+    }
+
+    /// 坏档/未知版本隔离：解析失败或 version 不认识 → 改名 .corrupt 保
+    /// 现场、内存降级为空；首次运行（文件不存在）与合法 v1 档不被动
+    #[test]
+    fn bad_store_files_are_quarantined_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-quarantine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("cli-user.json");
+        let cache = dir.join("cli-cache.json");
+
+        std::fs::write(&user, "{ not json").unwrap();
+        std::fs::write(&cache, r#"{"version": 99, "tools": []}"#).unwrap();
+        let state = CliState::new(Some(cache.clone()), Some(user.clone()));
+        assert!(state.snapshot().tools.is_empty(), "坏档降级为空");
+        assert!(
+            user.with_extension("json.corrupt").exists(),
+            "坏 user 档被隔离"
+        );
+        assert!(
+            cache.with_extension("json.corrupt").exists(),
+            "未知版本被隔离"
+        );
+        assert!(!user.exists() && !cache.exists(), "原位文件已让位");
+
+        // 合法 v1 档照常载入、原样保留
+        std::fs::write(&user, r#"{"version": 1, "entries": {}}"#).unwrap();
+        let _ = CliState::new(Some(cache.clone()), Some(user.clone()));
+        assert!(user.exists(), "合法档不被动");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
