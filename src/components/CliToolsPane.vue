@@ -926,15 +926,6 @@ defineExpose({
                 {{ selected.tool.path || "—" }}
               </CopyValue>
             </div>
-            <!-- 包含命令（原右栏 bins 卡撤并进表）：首行 = 工具本身，
-                 其余 = 同包附带命令；无附带时不占行 -->
-            <div v-if="(selected.tool.bins?.length ?? 0) > 0" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoBins") }}</span>
-              <div class="min-w-0 break-all font-mono text-[12.5px] leading-relaxed">
-                <span class="text-ink">{{ selected.tool.name }}</span>
-                <span v-for="binName in selected.tool.bins" :key="binName" class="block text-ink-secondary">{{ binName }}</span>
-              </div>
-            </div>
             <!-- 版本已上移页头（紧邻状态胶囊），表内不再重复 -->
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoInstalled") }}</span>
@@ -1031,6 +1022,15 @@ defineExpose({
                   @keydown.esc.stop.prevent="cmdEditing = null"
                 />
             </div>
+            <!-- 包含命令沉底（owner 2026-09-27 裁定）：首行 = 工具本身，
+                 其余 = 同包附带命令；无附带时不占行。原右栏 bins 卡撤并进表 -->
+            <div v-if="(selected.tool.bins?.length ?? 0) > 0" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoBins") }}</span>
+              <div class="min-w-0 break-all font-mono text-[12.5px] leading-relaxed">
+                <span class="text-ink">{{ selected.tool.name }}</span>
+                <span v-for="binName in selected.tool.bins" :key="binName" class="block text-ink-secondary">{{ binName }}</span>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -1107,10 +1107,24 @@ defineExpose({
               <span class="text-[11px] font-normal">{{ t("cli.subcommandsCount", { n: selected.tool.help_cmds?.length ?? 0 }) }}</span>
             </h3>
             <ul class="space-y-[3px]">
-              <li v-for="cmd in selected.tool.help_cmds" :key="cmd" class="break-all">
-                <CopyValue :text="`${selected.tool.name} ${cmd}`" class="font-mono text-[12px] text-ink">
-                  {{ cmd }}
+              <!-- 行 = 可复制命令 + help 输出里的说明（无说明只显命令）；
+                   说明截断展开靠 title，长说明不撑高卡片 -->
+              <li
+                v-for="h in selected.tool.help_cmds"
+                :key="h.cmd"
+                class="flex items-baseline gap-2"
+              >
+                <CopyValue
+                  :text="`${selected.tool.name} ${h.cmd}`"
+                  class="shrink-0 font-mono text-[12px] text-ink"
+                >
+                  {{ h.cmd }}
                 </CopyValue>
+                <span
+                  v-if="h.desc"
+                  class="min-w-0 flex-1 truncate text-[11px] text-ink-secondary"
+                  :title="h.desc"
+                >{{ h.desc }}</span>
               </li>
             </ul>
           </section>
