@@ -53,6 +53,14 @@ pub fn action_command(
     if pkg.is_empty() {
         return None;
     }
+    if pkg.starts_with('-') {
+        // flag 注入形状直接拒绝而非补 `--` 分隔：包名来自磁盘路径解析
+        //（Cellar/Caskroom/.pnpm 段），`-` 开头只可能是恶意构造；而各包
+        // 管理器对 `--` 的支持不一致（brew 自研解析器、cargo 各子命令
+        // 行为有差），为防御把正常名搞坏得不偿失。合法包名（formula/
+        // crate/npm 包）无一以 `-` 开头，拒绝无副作用。
+        return None;
+    }
     if source == CliSource::Homebrew && cask {
         return match action {
             CliAction::Update => Some(ActionCommand {
@@ -219,6 +227,28 @@ mod tests {
         let bun_rm =
             action_command(CliSource::Bun, "prettier", CliAction::Uninstall, false).unwrap();
         assert_eq!(bun_rm.args, vec!["remove", "-g", "prettier"]);
+    }
+
+    /// flag 注入形状：`-` 开头的包名（磁盘路径解析出的畸形段）一律拒绝，
+    /// 不构造任何命令——合法包名无一以 `-` 开头
+    #[test]
+    fn leading_dash_package_is_rejected() {
+        for source in [
+            CliSource::Homebrew,
+            CliSource::Npm,
+            CliSource::Pnpm,
+            CliSource::Bun,
+            CliSource::Cargo,
+        ] {
+            for action in [CliAction::Update, CliAction::Uninstall] {
+                assert!(
+                    action_command(source, "-evil", action, false).is_none(),
+                    "{source:?} 不该接受 - 开头包名"
+                );
+            }
+        }
+        // cask 分支同样把守
+        assert!(action_command(CliSource::Homebrew, "-evil", CliAction::Uninstall, true).is_none());
     }
 
     #[test]

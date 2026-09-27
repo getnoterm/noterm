@@ -272,8 +272,17 @@ impl Engine {
     /// 可查工具，而扫描/上报路径都到不了那个形状）。生产代码不得调用。
     #[doc(hidden)]
     pub fn seed_cli_tool(&self, tool: crate::cli::CliTool) {
-        self.cli
-            .apply_scan(HashMap::from([(tool.key.clone(), tool)]));
+        self.seed_cli_tools([tool]);
+    }
+
+    /// 批量版 [`Engine::seed_cli_tool`]：一次 apply_scan 落齐。逐个单种会
+    /// 互相清掉——apply_scan 语义是"本轮没扫到的移除"（防卸载残留），
+    /// 多工具测试场景必须一把进（集成测试踩过）。
+    #[doc(hidden)]
+    pub fn seed_cli_tools(&self, tools: impl IntoIterator<Item = crate::cli::CliTool>) {
+        let fresh: HashMap<String, crate::cli::CliTool> =
+            tools.into_iter().map(|t| (t.key.clone(), t)).collect();
+        self.cli.apply_scan(fresh);
     }
 
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
@@ -577,35 +586,37 @@ impl Engine {
         }
     }
 
-    /// 跑一行用户命令（/bin/sh -c；stdout+stderr 合并返回；kill_on_drop 防孤儿）
+    /// 跑一行用户命令（/bin/sh -c；stdout+stderr 合并返回；进程组击杀防
+    /// 孤儿——`run_child`：超时 killpg 清整组，sh 拉起的孙进程不残留）
     async fn spawn_shell_command(
         cmd: &str,
         path_env: &str,
         timeout_secs: u64,
     ) -> Result<String, String> {
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            tokio::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(cmd)
-                .env("PATH", path_env)
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| format!("命令执行超时（{timeout_secs} 秒）：{cmd}"))?
-        .map_err(|e| format!("无法执行命令：{e}"))?;
+        let mut proc = tokio::process::Command::new("/bin/sh");
+        proc.arg("-c").arg(cmd).env("PATH", path_env);
+        let out = match crate::cli::scan::run_child(proc, timeout_secs).await {
+            crate::cli::scan::ChildRun::Done(out) => out,
+            crate::cli::scan::ChildRun::Timeout => {
+                return Err(format!("命令执行超时（{timeout_secs} 秒）：{cmd}"));
+            }
+            crate::cli::scan::ChildRun::SpawnFailed(e) => return Err(format!("无法执行命令：{e}")),
+        };
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         let err = String::from_utf8_lossy(&out.stderr);
         if !err.trim().is_empty() {
+            // 分隔符不能省：stdout 无尾换行时两段黏连成一行，检查命令的
+            // "Current/Latest" 双行输出会被解析成一行、版本取错
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
             text.push_str(&err);
         }
-        if !out.status.success() {
+        if !out.success {
             let tail: String = text.lines().rev().take(5).collect::<Vec<_>>().join("\n");
             return Err(format!(
                 "命令退出码 {}{}",
-                out.status.code().unwrap_or(-1),
+                out.code.unwrap_or(-1),
                 if tail.is_empty() {
                     String::new()
                 } else {
@@ -616,21 +627,24 @@ impl Engine {
         Ok(text)
     }
 
-    /// 跑一个动作命令到结束（输出截尾带回；kill_on_drop 防超时留孤儿子进程）
+    /// 跑一个动作命令到结束（输出截尾带回；进程组击杀防超时留孤儿子进程
+    /// ——`run_child`：npm/brew 的 postinstall 拉起的孙进程也要一并清场）
     async fn spawn_cli_action(
         cmd: &crate::cli::action::ActionCommand,
         path_env: &str,
     ) -> Result<(), String> {
         let mut proc = tokio::process::Command::new(&cmd.program);
-        proc.args(&cmd.args)
-            .env("PATH", path_env)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(std::time::Duration::from_secs(180), proc.output())
-            .await
-            .map_err(|_| format!("{} 执行超时（3 分钟）", cmd.program))?
-            .map_err(|e| format!("无法启动 {}：{e}", cmd.program))?;
-        if out.status.success() {
+        proc.args(&cmd.args).env("PATH", path_env);
+        let out = match crate::cli::scan::run_child(proc, 180).await {
+            crate::cli::scan::ChildRun::Done(out) => out,
+            crate::cli::scan::ChildRun::Timeout => {
+                return Err(format!("{} 执行超时（3 分钟）", cmd.program));
+            }
+            crate::cli::scan::ChildRun::SpawnFailed(e) => {
+                return Err(format!("无法启动 {}：{e}", cmd.program));
+            }
+        };
+        if out.success {
             return Ok(());
         }
         let tail = String::from_utf8_lossy(&out.stderr);
@@ -638,7 +652,7 @@ impl Engine {
         Err(format!(
             "{} 退出码 {}{}",
             cmd.program,
-            out.status.code().unwrap_or(-1),
+            out.code.unwrap_or(-1),
             if tail.is_empty() {
                 String::new()
             } else {

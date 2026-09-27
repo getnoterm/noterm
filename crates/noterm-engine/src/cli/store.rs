@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{CliTool, CliUserEntry};
 
+/// 当前存档 schema 版本。加载侧校验：不认识的版本走 [`quarantine`] 隔离
+/// 后降级为空——不做跨版本静默混读（字段恰好兼容时语义漂移无告警）。
+pub(crate) const FILE_VERSION: u32 = 1;
+
 /// cli-cache.json
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CliCacheFile {
@@ -23,6 +27,14 @@ pub struct CliCacheFile {
 pub struct CliUserFile {
     pub version: u32,
     pub entries: std::collections::HashMap<String, CliUserEntry>,
+}
+
+/// 坏档/未知版本隔离：改名 `<原名>.corrupt` 保留现场（尽力而为，失败
+/// 忽略——隔离失败不该阻断"降级为空继续服务"）。对齐 projects.json 的
+/// .bak 精神：先保住数据再降级，静默覆盖等于永久丢失（user 层是
+/// "永不重建"的人工标注）。
+pub(crate) fn quarantine(path: &Path) {
+    let _ = std::fs::rename(path, path.with_extension("json.corrupt"));
 }
 
 /// tmp + rename 原子写（serialize 失败/IO 失败都只返回 Err，不 panic——

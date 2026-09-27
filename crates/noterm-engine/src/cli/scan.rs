@@ -30,7 +30,8 @@
 //!    超时留孤儿），2026-09-23 owner 裁决恢复——"版本未知"让常用工具失去
 //!    升级判断，后果比受控探测的风险大。事故的三个成因逐一加固为防护：
 //!    GUI 误启动 → 探测子进程注入 headless（Java 系启动器直接抛异常不弹窗）；
-//!    孤儿进程 → 2s 超时 + kill_on_drop；危险面 → 只探无元数据条目
+//!    孤儿进程 → 2s 超时 + 进程组击杀（见 run_child：kill_on_drop 只够到
+//!    直接子进程，包装脚本的孙进程靠 killpg 兜底）；危险面 → 只探无元数据条目
 //!    （SDKMAN 等运行时目录本就整目录排除）。残余风险（对用户自放二进制
 //!    执行 `--version`）经 owner 接受。
 
@@ -156,19 +157,34 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
         .map(|h| PathBuf::from(h).join("bin"))
         .unwrap_or_else(|_| PathBuf::from(&home).join(".cargo/bin"));
 
-    let (npm_bin_dir, npm_map) = npm_global_map(shell_path).await;
+    // 元数据清单的子进程阶段（包管理器 CLI；失败降级为 None/空表）
+    let npm_root = npm_global_root(shell_path).await;
+    let npm_bin_dir = npm_root.as_deref().and_then(npm_bin_dir_of);
     let cargo_map = cargo_installed_map(shell_path).await;
 
-    let mut raw = discover(
-        shell_path,
-        npm_bin_dir.as_deref(),
-        &npm_map,
-        &cargo_bin,
-        &cargo_map,
-        &home,
-    );
+    // PATH 遍历 + npm 全局清单 + npx 缓存：同步 fs 大读（PATH 目录逐条
+    // metadata/read_link、npm 全局根逐包读 package.json、_npx 逐 hash 读
+    // 清单），与下方 buildinfo/取证同纪律——打包进一个 spawn_blocking，
+    // 别占共享 runtime 线程；panic 时 fallback 无损
+    let shell = shell_path.to_string();
+    let home_scan = home.clone();
+    let (raw, npx_extra, npm_map, cargo_map) = tokio::task::spawn_blocking(move || {
+        let npm_map = read_npm_global_map(npm_root.as_deref().unwrap_or(Path::new("")));
+        let raw = discover(
+            &shell,
+            npm_bin_dir.as_deref(),
+            &npm_map,
+            &cargo_bin,
+            &cargo_map,
+            &home_scan,
+        );
+        (raw, npx_cache_tools(&home_scan), npm_map, cargo_map)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), Vec::new(), HashMap::new(), HashMap::new()));
     // PATH 之外的第四路：npx 缓存（服务经 npx 拉起的版本事实源）
-    raw.extend(npx_cache_tools(&home));
+    let mut raw = raw;
+    raw.extend(npx_extra);
     // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
     for t in &mut raw {
         match t.source {
@@ -725,28 +741,52 @@ fn go_module_repo(module: &str) -> Option<String> {
 /// 用户机器常没装 go，Agent 装的 Go 工具又不在 ~/go/bin，`go version -m`
 /// 通道两头都够不着；buildinfo 是链接器写进 rodata 的纯文本，直接找
 /// magic 解析即可，零子进程）。
+/// 流式分块扫描：magic 命中即停（通常在前几个块），全文件也不驻留内存
+///（大 Go 工具可数十 MB，整读只为找一个 14 字节标记太奢侈）；块尾保留
+/// 一个 magic 长度的重叠，跨块边界的命中不漏。
 fn read_go_buildinfo_module(path: &str) -> Option<String> {
+    use std::io::Read as _;
     const MAGIC: &[u8] = b"\xff Go buildinf:";
-    let data = std::fs::read(path).ok()?;
-    let pos = data
-        .windows(MAGIC.len())
-        .position(|w| w == MAGIC)
-        .map(|p| p + MAGIC.len())?;
-    // magic 后是二进制头（指针/flags，含 NUL），随后 `path\n<module>\nmod…`
-    // 逐 token 找 "path"，其后第一个非空 token 即主模块路径
-    let window = &data[pos..(pos + 1024).min(data.len())];
-    let mut tokens = window
-        .split(|&b| b == 0 || b == b'\n')
-        .filter(|t| !t.is_empty());
-    while let Some(tok) = tokens.next() {
-        if tok == b"path" {
-            return tokens
-                .next()
-                .map(|t| String::from_utf8_lossy(t).trim().to_string())
-                .filter(|t| !t.is_empty());
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let n = f.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None; // EOF 未命中
         }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(hit) = buf.windows(MAGIC.len()).position(|w| w == MAGIC) {
+            // 命中后再补读至多 1KB（模块路径可能跨块尾；magic 后是二进制头
+            // ——指针/flags 含 NUL，随后 `path\n<module>\nmod…`）
+            let after = hit + MAGIC.len();
+            while buf.len() < after + 1024 {
+                let n = f.read(&mut chunk).ok()?;
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let window = &buf[after..(after + 1024).min(buf.len())];
+            // 逐 token 找 "path"，其后第一个非空 token 即主模块路径
+            let mut tokens = window
+                .split(|&b| b == 0 || b == b'\n')
+                .filter(|t| !t.is_empty());
+            while let Some(tok) = tokens.next() {
+                if tok == b"path" {
+                    return tokens
+                        .next()
+                        .map(|t| String::from_utf8_lossy(t).trim().to_string())
+                        .filter(|t| !t.is_empty());
+                }
+            }
+            return None;
+        }
+        // 未命中：只留块尾重叠（magic 跨块时下一轮仍能对上），其余丢弃
+        let keep = MAGIC.len() - 1;
+        let split_at = buf.len().saturating_sub(keep);
+        buf.drain(..split_at);
     }
-    None
 }
 
 /// Go 工具补齐：`go version -m` 读内嵌 module 与版本（有则免 `--version` 探测）
@@ -934,19 +974,25 @@ fn classify_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path, home: &
     CliSource::Standalone
 }
 
-/// npm 全局清单：直接走 `<npm root -g>` 下的 package.json（一次子进程拿 root，
-/// 之后纯 fs 读清单——比解析 `npm ls` 输出稳，且拿到 bin 名 ↔ 包名映射）。
-/// 返回 (全局 bin 目录, bin 名 → (包名, 版本))。
-async fn npm_global_map(shell_path: &str) -> (Option<PathBuf>, HashMap<String, (String, String)>) {
-    let root = run_capture("npm", &["root", "-g"], shell_path, 8).await;
-    let Some(root) = root else {
-        return (None, HashMap::new());
-    };
-    let root = PathBuf::from(root.trim());
-    let bin_dir = root.ancestors().nth(2).map(|prefix| prefix.join("bin"));
+/// npm 全局根：`npm root -g`（唯一子进程）。失败 → None（npm bin 目录的
+/// 清单过滤退回全收兜底）。
+async fn npm_global_root(shell_path: &str) -> Option<PathBuf> {
+    run_capture("npm", &["root", "-g"], shell_path, 8)
+        .await
+        .map(|root| PathBuf::from(root.trim()))
+}
+
+/// npm 全局 bin 目录（root 剥两层：`<prefix>/lib/node_modules` → `<prefix>/bin`）
+fn npm_bin_dir_of(root: &Path) -> Option<PathBuf> {
+    root.ancestors().nth(2).map(|prefix| prefix.join("bin"))
+}
+
+/// npm 全局清单（纯 fs 读 `<npm root -g>` 下的 package.json，比解析
+/// `npm ls` 输出稳，且拿到 bin 名 ↔ 包名映射）。返回 bin 名 → (包名, 版本)。
+fn read_npm_global_map(root: &Path) -> HashMap<String, (String, String)> {
     let mut map = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return (bin_dir, map);
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return map;
     };
     for entry in entries.flatten() {
         let dir = entry.path();
@@ -968,7 +1014,7 @@ async fn npm_global_map(shell_path: &str) -> (Option<PathBuf>, HashMap<String, (
             collect_npm_package(&dir, &mut map);
         }
     }
-    (bin_dir, map)
+    map
 }
 
 fn collect_npm_package(dir: &Path, map: &mut HashMap<String, (String, String)>) {
@@ -1044,13 +1090,14 @@ fn parse_cargo_install(text: &str) -> HashMap<String, (String, String)> {
     map
 }
 
-/// 交互历史里的安装命令（zsh 优先，bash 兜底；纯本地解析）
+/// 交互历史里的安装命令（zsh 优先，bash 兜底；纯本地解析）。
+/// 大历史（可达数十 MB）直接把 lossy Cow 借给解析器，不再 to_string
+/// 复制一份——解析只产安装命中，原始文本不驻留。
 fn history_hits(home: &str) -> Vec<HistoryHit> {
     for candidate in [".zsh_history", ".bash_history"] {
         let path = format!("{home}/{candidate}");
         if let Ok(bytes) = std::fs::read(&path) {
-            let text = String::from_utf8_lossy(&bytes).to_string();
-            return attribution::parse_history(&text);
+            return attribution::parse_history(&String::from_utf8_lossy(&bytes));
         }
     }
     Vec::new()
@@ -1430,9 +1477,66 @@ async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
 pub(crate) const PROBE_TIMEOUT: u64 = 2;
 const PROBE_CONCURRENCY: usize = 8;
 
+/// 子进程跑完后的输出（stdout/stderr 原始字节 + 退出状态）
+pub(crate) struct ChildOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub success: bool,
+    pub code: Option<i32>,
+}
+
+/// [`run_child`] 的三种结局：正常结束 / 超时（已整组击杀）/ 起不来
+pub(crate) enum ChildRun {
+    Done(ChildOutput),
+    Timeout,
+    /// 启动或回收失败，携带人话原因
+    SpawnFailed(String),
+}
+
+/// 跑一个子进程到结束并抓输出（CLI 域子进程的统一收口）。jconsole 事故
+/// 的完整教训：`kill_on_drop` 只对**直接子进程**发 SIGKILL，包装脚本
+/// （`#!/bin/sh` 垫片）与包管理器拉起的孙进程要靠进程组击杀兜底——
+/// 这里统一 `process_group(0)` 独立成组（与服务域 launch 同构），超时时
+/// `killpg(SIGKILL)` 清整组，不留孤儿。
+pub(crate) async fn run_child(mut cmd: tokio::process::Command, timeout_secs: u64) -> ChildRun {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        // 独立进程组（pgid == 子进程 pid）：超时才能一发 killpg 清整组，
+        // 不会误伤引擎自己所在的组
+        .process_group(0);
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return ChildRun::SpawnFailed(format!("{e}")),
+    };
+    let pgid = child.id().unwrap_or_default();
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => ChildRun::Done(ChildOutput {
+            success: out.status.success(),
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }),
+        Ok(Err(e)) => ChildRun::SpawnFailed(format!("{e}")),
+        Err(_) => {
+            // 超时：wait_with_output 的 future 已被 drop（kill_on_drop 只能
+            // 杀到直接子进程），孙进程必须 killpg 兜底清场
+            // SAFETY: 仅调用 libc 的 killpg，参数为 spawn 返回的合法 pid
+            let _ = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
+            ChildRun::Timeout
+        }
+    }
+}
+
 /// 探测单个二进制的版本：`--version` 失败再试 `-V`（clap 惯例）。
-/// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 +
-/// kill_on_drop（不留孤儿）、stdin 关闭。
+/// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 + 进程组
+/// 击杀（[`run_child`]，不留孤儿）、stdin 关闭。
 pub(crate) async fn probe_version(
     path: &str,
     shell_path: &str,
@@ -1444,18 +1548,17 @@ pub(crate) async fn probe_version(
             .env("PATH", shell_path)
             // jconsole 防护：Java 系 GUI 启动器在 headless 下抛异常退出，
             // 而不是拉起窗口
-            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
-            .await
-            .ok()?
-            .ok()?;
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = parse_version_line(&text) {
-                return Some(v);
+            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true");
+        match run_child(cmd, timeout_secs).await {
+            ChildRun::Done(out) if out.success => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(v) = parse_version_line(&text) {
+                    return Some(v);
+                }
             }
+            // 超时/起不来：直接放弃（超时的进程已整组击杀，换 flag 重试无意义）
+            ChildRun::Timeout | ChildRun::SpawnFailed(_) => return None,
+            ChildRun::Done(_) => {}
         }
     }
     None
@@ -1463,8 +1566,9 @@ pub(crate) async fn probe_version(
 
 /// 抓单个二进制的帮助输出：`--help` 失败再试 `-h`，stdout+stderr 合并
 ///（GNU 系常把 help 打到 stderr），退出码不设门槛（git 风格 -h 退 129
-/// 但输出有效）。防护同 probe_version；超时放宽到 3s（help 生成偶发慢于
-/// 版本打印）。给详情页"子命令"卡按需调用，不进扫描。
+/// 但输出有效）。防护同 probe_version（[`run_child`]：进程组击杀防孤儿）；
+/// 超时放宽到 3s（help 生成偶发慢于版本打印）。给详情页"子命令"卡按需
+/// 调用，不进扫描。
 pub(crate) async fn capture_help(
     path: &str,
     shell_path: &str,
@@ -1474,12 +1578,9 @@ pub(crate) async fn capture_help(
         let mut cmd = tokio::process::Command::new(path);
         cmd.arg(flag)
             .env("PATH", shell_path)
-            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let Ok(Ok(out)) =
-            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await
-        else {
+            .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true");
+        let ChildRun::Done(out) = run_child(cmd, timeout_secs).await else {
+            // 超时/起不来换下一个 flag（原语义；超时进程已整组击杀）
             continue;
         };
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1637,7 +1738,8 @@ pub fn parse_version_line(text: &str) -> Option<String> {
     None
 }
 
-/// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不报错打断扫描）
+/// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不
+/// 报错打断扫描）。进程组击杀与超时收口见 [`run_child`]。
 async fn run_capture(
     program: &str,
     args: &[&str],
@@ -1645,19 +1747,13 @@ async fn run_capture(
     timeout_secs: u64,
 ) -> Option<String> {
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .env("PATH", shell_path)
-        .stdin(std::process::Stdio::null())
-        // 超时杀的是 future 不是子进程——不 kill_on_drop 会留孤儿（jconsole 事故教训）
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    cmd.args(args).env("PATH", shell_path);
+    match run_child(cmd, timeout_secs).await {
+        ChildRun::Done(out) if out.success => {
+            Some(String::from_utf8_lossy(&out.stdout).to_string())
+        }
+        _ => None,
     }
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 #[cfg(test)]
@@ -2180,6 +2276,39 @@ mod tests {
         assert_eq!(
             read_go_buildinfo_module(plain.to_string_lossy().as_ref()),
             None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 流式分块扫描：magic 藏在多个 64KB 读块之后、模块文本又跨块尾——
+    /// 块尾重叠与"命中后补读"都必须接住（整读改流式的回归锁）
+    #[test]
+    fn buildinfo_streaming_finds_magic_across_chunk_boundaries() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-bis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 200KB 前缀（跨 ≥3 个读块）+ magic + 二进制头 + 模块文本
+        let mut buf = vec![0u8; 200_000];
+        buf.extend_from_slice(b"\xff Go buildinf:");
+        buf.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]);
+        buf.extend_from_slice(b"go1.26.1\npath\ngitlab.example.com/group/repo\n");
+        let far = dir.join("fargo");
+        std::fs::write(&far, &buf).unwrap();
+        assert_eq!(
+            read_go_buildinfo_module(far.to_string_lossy().as_ref()).as_deref(),
+            Some("gitlab.example.com/group/repo")
+        );
+
+        // magic 恰好骑在块尾边界（重叠窗口）：前块末 13 字节是 magic 前缀
+        let mut edge = vec![0u8; 64 * 1024 - 13];
+        edge.extend_from_slice(b"\xff Go buildinf:");
+        edge.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]);
+        edge.extend_from_slice(b"path\ngithub.com/o/r\n");
+        let edgefile = dir.join("edgego");
+        std::fs::write(&edgefile, &edge).unwrap();
+        assert_eq!(
+            read_go_buildinfo_module(edgefile.to_string_lossy().as_ref()).as_deref(),
+            Some("github.com/o/r")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
