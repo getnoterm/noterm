@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowDownToLine, Folder, LayoutGrid, Sparkles, SquareArrowOutUpRight } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
 import { stackColor } from "@/lib/stacks"
 
@@ -68,18 +69,10 @@ function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
   else emit("select", { group, value })
 }
 
-/** 来源身份圆点（与 CliToolsPane 的 SOURCE_META 同一身份色） */
+/** 来源身份圆点：与 CliToolsPane 来源文字同表同色（cliSources.ts 权威表；
+ *  pnpm/bun 曾在此漂成 plain 灰，2026-09-27 评审修复） */
 function srcDotClass(tag: string): string {
-  switch (tag) {
-    case "homebrew":
-      return "bg-src-brew"
-    case "npm":
-      return "bg-src-npm"
-    case "cargo":
-      return "bg-src-cargo"
-    default:
-      return "bg-src-plain"
-  }
+  return cliSourceMeta(tag).dot
 }
 
 const stackDot = computed(() => (name: string) => stackColor(name))

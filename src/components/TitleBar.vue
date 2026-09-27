@@ -54,6 +54,9 @@ const props = defineProps<{
     checking: boolean
     ignored: boolean
     pinned: boolean
+    /** 有检查通道（注册表源或自定义检查命令）→ 显示 ⟳；没有就别给哑按钮
+     *  （点击只会静默无操作，评审修复） */
+    canCheck: boolean
     /** 有新版本且来源支持 → 显示「更新」（二期） */
     canUpdate: boolean
     /** 更新执行中（局部 spinner） */
@@ -86,6 +89,17 @@ const emit = defineEmits<{
   /** 分段控制切域（项目 / 工具） */
   switchDomain: [domain: "projects" | "tools"]
 }>()
+
+/** 分段控制 ←/→ 键盘模型（macOS 惯例）：方向键在两段间移动并激活。
+ *  焦点跟到目标段按钮（两键常驻 DOM，无需等渲染） */
+function onDomainKeydown(e: KeyboardEvent) {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return
+  e.preventDefault()
+  const next: "projects" | "tools" = e.key === "ArrowLeft" ? "projects" : "tools"
+  emit("switchDomain", next)
+  const group = e.currentTarget as HTMLElement
+  group.querySelector<HTMLButtonElement>(`[data-domain="${next}"]`)?.focus()
+}
 
 // ---------- 原生菜单（macOS NSMenu：系统渲染、vibrancy、键盘导航白送） ----------
 
@@ -295,11 +309,15 @@ onBeforeUnmount(() => {
 
       <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
            图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
-           切换时滑块平移（全局缓动 --ease-smooth）。提示随工具栏约定走 :title -->
+           切换时滑块平移（全局缓动 --ease-smooth）。提示随工具栏约定走 :title。
+           键盘模型（macOS 分段控制惯例）：Tab 进组、←/→ 移动并激活——这是
+           进入工具域的唯一键盘入口，两键必须 Tab 可达（此前 tabindex=-1，
+           纯键盘用户无法切域，2026-09-27 评审修复） -->
       <div
         class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
         :aria-label="t('sidebar.domainSwitch')"
+        @keydown="onDomainKeydown"
       >
         <span
           class="absolute left-[2px] top-[2px] h-7 w-7 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[var(--nt-shadow-thumb)] transition-transform duration-200 ease-smooth"
@@ -308,7 +326,7 @@ onBeforeUnmount(() => {
         />
         <button
           type="button"
-          tabindex="-1"
+          data-domain="projects"
           class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'projects' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
           :title="t('sidebar.projects')"
@@ -320,7 +338,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          tabindex="-1"
+          data-domain="tools"
           class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'tools' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
           :title="t('cli.sectionTools')"
@@ -386,6 +404,7 @@ onBeforeUnmount(() => {
            低频的 Finder/复制/忽略/卸载收进 ⋯ 菜单；执行中转 spinner） -->
       <div v-else-if="detailTitle && cliDetail" class="flex shrink-0 items-center gap-0.5">
         <button
+          v-if="cliDetail.canCheck"
           type="button"
           class="icon-btn"
           :title="t('cli.checkUpdates')"
