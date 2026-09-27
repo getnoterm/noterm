@@ -317,6 +317,9 @@ const zh = {
     relDateYear: "{y} 年 {m} 月 {d} 日",
     checkUpdates: "检查更新",
     checking: "检测中…",
+    helpManual: "帮助手册",
+    helpFetching: "拉取中…",
+    helpUnavailable: "没有可用的帮助输出（工具可能不支持 --help，或启动了交互界面）",
     actionLogTitle: "动作输出",
     actionFailed: "失败",
     updating: "更新中…",
@@ -387,8 +390,6 @@ const zh = {
     versionUnknown: "版本未知",
     notChecked: "未检查",
     latestUnknown: "未知",
-    subcommandsCard: "子命令",
-    subcommandsCount: "{n} 项",
     emptyHint: "安装 CLI 后会自动出现在这里",
   },
 } as const
@@ -664,6 +665,9 @@ const en: Record<MessageKey, string> = {
   "cli.relDateYear": "{m}/{d}/{y}",
   "cli.checkUpdates": "Check for updates",
   "cli.checking": "Checking…",
+  "cli.helpManual": "Help manual",
+  "cli.helpFetching": "Fetching…",
+  "cli.helpUnavailable": "No help output available (the tool may not support --help)",
   "cli.actionLogTitle": "Action output",
   "cli.actionFailed": "Failed",
   "cli.updating": "Updating…",
@@ -735,8 +739,6 @@ const en: Record<MessageKey, string> = {
   "cli.versionUnknown": "Version unknown",
   "cli.notChecked": "Not checked",
   "cli.latestUnknown": "Unknown",
-  "cli.subcommandsCard": "Subcommands",
-  "cli.subcommandsCount": "{n} commands",
   "cli.emptyHint": "Installed CLIs will appear here automatically",
 }
 

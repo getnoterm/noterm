@@ -77,7 +77,7 @@ pub fn cli_set_user(
 pub async fn cli_fetch_help(
     state: tauri::State<'_, Mutex<AppState>>,
     key: String,
-) -> CmdResult<Vec<noterm_engine::cli::HelpCmd>> {
+) -> CmdResult<String> {
     let engine = engine_of(&state);
     let e = std::sync::Arc::clone(&engine);
     let (tx, rx) = tokio::sync::oneshot::channel();

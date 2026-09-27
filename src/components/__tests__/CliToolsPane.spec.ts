@@ -41,7 +41,7 @@ vi.mock("@/lib/commands", () => ({
   api: {
     cliSnapshot: vi.fn(async () => ({ tools: [], seq: 0 })),
     cliRescan: vi.fn(async () => true),
-    cliFetchHelp: vi.fn(async () => [] as string[]),
+    cliFetchHelp: vi.fn(async () => "Usage: demo…"),
     cliCheckUpdates: vi.fn(async () => {}),
     cliSetUser: vi.fn(async () => {}),
     cliRunAction: vi.fn(async () => {}),
@@ -526,6 +526,45 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await wrapper.find(`button[aria-label="${t("common.close")}"]`).trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
+    wrapper.unmount()
+  })
+
+  it("帮助手册：默认不出，点 📖 实时拉全文，再点收起", async () => {
+    mutableSnapshot()
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    await flushPromises()
+
+    // 默认不展示任何子命令/手册内容
+    expect(wrapper.text()).not.toContain(t("cli.helpManual"))
+    expect(api.cliFetchHelp).not.toHaveBeenCalled()
+
+    // 点开（TitleBar 📖 经 App 路由到 expose）→ 实时拉取全文
+    vi.mocked(api.cliFetchHelp).mockResolvedValue(
+      "Usage: demo [options]\nCommands:\n  start    Start demo",
+    )
+    await wrapper.vm.toggleHelpManual()
+    await flushPromises()
+    expect(api.cliFetchHelp).toHaveBeenCalledWith("npm:demo:demo")
+    expect(wrapper.text()).toContain(t("cli.helpManual"))
+    expect(wrapper.text()).toContain("Usage: demo [options]")
+    expect(wrapper.text()).toContain("start    Start demo")
+
+    // 再点收起
+    await wrapper.vm.toggleHelpManual()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).not.toContain(t("cli.helpManual"))
+
+    // 失败态：面板内呈现不可用文案，不静默
+    vi.mocked(api.cliFetchHelp).mockRejectedValue(new Error("no help"))
+    await wrapper.vm.toggleHelpManual()
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.helpUnavailable"))
     wrapper.unmount()
   })
 

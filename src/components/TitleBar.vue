@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowDownToLine,
+  BookOpen,
   ExternalLink,
   Folder,
   Loader2,
@@ -89,7 +90,16 @@ const emit = defineEmits<{
   deleteDetail: []
   checkCliUpdates: []
   cliDetailAction: [
-    id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal",
+    id:
+      | "check"
+      | "update"
+      | "uninstall"
+      | "ignore"
+      | "pin"
+      | "reveal"
+      | "copy"
+      | "terminal"
+      | "help",
   ]
   rescanCli: []
   /** 分段控制切域（项目 / 工具） */
@@ -451,6 +461,17 @@ onBeforeUnmount(() => {
           @click="emit('cliDetailAction', 'pin')"
         >
           <Pin class="h-4 w-4" />
+        </button>
+        <!-- 帮助手册：实时跑 help 三通道拉全文，详情内面板呈现（再点收起）；
+             无路径的 pending 存根不给入口 -->
+        <button
+          v-if="cliDetail.canTerminal"
+          type="button"
+          class="icon-btn"
+          :title="t('cli.helpManual')"
+          @click="emit('cliDetailAction', 'help')"
+        >
+          <BookOpen class="h-4 w-4" />
         </button>
         <button type="button" class="icon-btn" :title="t('title.more')" @click="showCliDetailMoreMenu($event)">
           <MoreHorizontal class="h-4 w-4" />

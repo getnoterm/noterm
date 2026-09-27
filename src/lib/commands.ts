@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
-import type { CliActionLog, CliSnapshot, CliUserPatch, HelpCmd } from "./cliTypes"
+import type { CliActionLog, CliSnapshot, CliUserPatch } from "./cliTypes"
 import type {
   DetectedCommand,
   LiveDetail,
@@ -109,8 +109,8 @@ export const api = {
   cliRunUserCommand: (key: string, kind: "check" | "update") =>
     invoke<string>("cli_run_user_command", { key, kind }),
 
-  /** 抓 --help 解析子命令（结果缓存进引擎，经事件回流；仅 GUI 入口） */
-  cliFetchHelp: (key: string) => invoke<HelpCmd[]>("cli_fetch_help", { key }),
+  /** 拉取帮助全文（--help → -h → help 三通道实时执行；不缓存，仅 GUI 入口） */
+  cliFetchHelp: (key: string) => invoke<string>("cli_fetch_help", { key }),
 
   /** 某工具最近一次动作的输出留档（详情页动作输出卡冷开补齐） */
   cliActionLog: (key: string) => invoke<CliActionLog | null>("cli_action_log", { key }),
