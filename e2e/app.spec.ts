@@ -162,10 +162,11 @@ test.describe("CLI 工具域", () => {
     await expect.poll(() => app.clipboard()).toContainEqual("/opt/homebrew/bin/claude")
     // 绿勾就地出现在详情路径行，不是 toast
     await expect(page.locator(".vt-cli-card svg.text-status-running")).toBeVisible()
-    // 右栏：包卡（包名）+ 指令卡（npm install/uninstall 两行都带包名）
-    await expect(page.locator("aside p", { hasText: "@scope/claude-code" })).toBeVisible()
-    await expect(page.locator("aside").getByText("包含命令")).toBeVisible()
-    await expect(page.locator("aside").getByText("claude-agent")).toBeVisible()
+    // 信息表：包名值区（registry 链接随值走）+ 包含命令行（bins 并回左表）；
+    // 右栏只剩动作与制品（指令/子命令/输出）——2026-09-27 高度平衡重构
+    await expect(page.getByText("@scope/claude-code", { exact: true })).toBeVisible()
+    await expect(page.getByText("包含命令")).toBeVisible()
+    await expect(page.getByText("claude-agent", { exact: true })).toBeVisible()
   })
 })
 
