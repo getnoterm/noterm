@@ -1032,17 +1032,42 @@ defineExpose({
               </div>
             </div>
           </div>
+
+          <!-- 子命令（--help 按需拉取解析；行可复制完整命令）。说明补充后是
+               清单式内容，300px 右栏装不下阅读——迁到左列表格下方全宽呈现
+               （2026-09-27）；说明自然换行不截断 -->
+          <div v-if="(selected.tool.help_cmds?.length ?? 0) > 0" class="mt-5">
+            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.subcommandsCard") }}
+              <span class="text-[11px] font-normal">{{ t("cli.subcommandsCount", { n: selected.tool.help_cmds?.length ?? 0 }) }}</span>
+            </h3>
+            <div class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+              <ul class="divide-y divide-[0.5px] divide-hairline">
+                <li v-for="h in selected.tool.help_cmds" :key="h.cmd" class="flex items-baseline gap-4 py-[6px] first:pt-0 last:pb-0">
+                  <CopyValue
+                    :text="`${selected.tool.name} ${h.cmd}`"
+                    class="w-[160px] shrink-0 font-mono text-[12px] text-ink"
+                  >
+                    {{ h.cmd }}
+                  </CopyValue>
+                  <span
+                    v-if="h.desc"
+                    class="min-w-0 flex-1 text-[11.5px] leading-relaxed break-words text-ink-secondary"
+                  >{{ h.desc }}</span>
+                </li>
+              </ul>
+            </div>
+          </div>
         </section>
 
  <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言）：常用指令（可复
-             制）/ 子命令 / 动作输出。身份事实（包名/仓库/包含命令）已并回左
-             表——右栏不再当第二信息表用（2026-09-27 高度平衡重构）；三样皆
-             无时整栏不渲染，左表自然全宽 -->
+             制）/ 动作输出。身份事实（包名/仓库/包含命令）已并回左表，子命令
+             清单迁至左列表格下方全宽区（2026-09-27）；两样皆无时整栏不渲染，
+             左表自然全宽 -->
         <aside
           v-if="
             railCommands.length > 0 ||
-            visibleActionLog ||
-            (selected.tool.help_cmds?.length ?? 0) > 0
+            visibleActionLog
           "
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
@@ -1098,35 +1123,6 @@ defineExpose({
                 </CopyValue>
               </div>
             </div>
-          </section>
-          <!-- 子命令卡（--help 按需拉取解析；行可复制完整命令——人和 Agent
-               都从这里直接拿到可用命令面） -->
-          <section v-if="(selected.tool.help_cmds?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
-              {{ t("cli.subcommandsCard") }}
-              <span class="text-[11px] font-normal">{{ t("cli.subcommandsCount", { n: selected.tool.help_cmds?.length ?? 0 }) }}</span>
-            </h3>
-            <ul class="space-y-[3px]">
-              <!-- 行 = 可复制命令 + help 输出里的说明（无说明只显命令）；
-                   说明截断展开靠 title，长说明不撑高卡片 -->
-              <li
-                v-for="h in selected.tool.help_cmds"
-                :key="h.cmd"
-                class="flex items-baseline gap-2"
-              >
-                <CopyValue
-                  :text="`${selected.tool.name} ${h.cmd}`"
-                  class="shrink-0 font-mono text-[12px] text-ink"
-                >
-                  {{ h.cmd }}
-                </CopyValue>
-                <span
-                  v-if="h.desc"
-                  class="min-w-0 flex-1 truncate text-[11px] text-ink-secondary"
-                  :title="h.desc"
-                >{{ h.desc }}</span>
-              </li>
-            </ul>
           </section>
         </aside>
         </div>
