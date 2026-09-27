@@ -262,18 +262,18 @@ let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
  *  靠 watch 等会把按钮白转 15 秒（2026-09-27 评审修复） */
 async function checkOne(entry: CliEntry) {
   if (checkingKey.value) return
+  // 无通道的哑路径先出局：开场 toast 不能先喊"开始了"再无声无息
+  if (!entry.checkable && !entry.check_cmd) return
   checkingKey.value = entry.tool.key
+  // 开场反馈：点击即告知动作已开始（spinner 在按钮上太轻，toast 是明确信号）
+  toasts.push(t("cli.checkStarted", { name: entry.tool.name }))
   try {
     if (entry.checkable) {
       await store.checkUpdates(entry.tool.key)
-    } else if (entry.check_cmd) {
+    } else {
       const result = await store.runUserCommand(entry.tool.key, "check")
       toasts.push(t("cli.checkResult", { result }))
       checkingKey.value = null
-      return
-    } else {
-      checkingKey.value = null
-      return
     }
   } catch {
     // 失败已 toast，不能让 spinner 挂到兜底超时
@@ -365,6 +365,8 @@ function copySelectedPath() {
 /** 更新（二期）：直接执行——按钮即逐项确认；进度经事件回流，成功不 toast（重扫即结果） */
 function updateEntry(entry: CliEntry) {
   const key = entry.tool.key
+  // 开场反馈同检查：开始即告知（更新常耗时数十秒，起点必须可见）
+  toasts.push(t("cli.updateStarted", { name: entry.tool.name }))
   const run =
     entry.update_cmd !== undefined
       ? store.runUserCommand(key, "update")
