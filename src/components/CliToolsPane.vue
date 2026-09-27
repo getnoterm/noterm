@@ -867,23 +867,42 @@ defineExpose({
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
-              <span v-if="selected.tool.package" class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
+              <span v-if="selected.tool.package" class="flex min-w-0 items-baseline gap-2">
+                <span class="min-w-0 break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
+                <!-- registry 链接随值走（原右栏包卡撤并，2026-09-27 高度平衡） -->
+                <a
+                  v-if="registryLink"
+                  :href="registryLink"
+                  class="shrink-0 text-[11.5px] text-accent hover:underline"
+                  :title="t('cli.viewRegistry', { source: t(cliSourceMeta(selected.tool.source).label) })"
+                  @click.prevent="openRegistry"
+                >↗</a>
+              </span>
               <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.noBinaryPackage") }}</span>
             </div>
             <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
                  仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
             <div v-if="selected.repo_url || !selected.checkable" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoRepo") }}</span>
-              <button
-                v-if="cmdEditing !== 'repo'"
-                type="button"
-                class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
-                :class="selected.repo_url ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
-                :title="selected.repo_url || t('cli.repoHint')"
-                @click="startCmdEdit('repo')"
-              >
-                {{ selected.repo_url || t("cli.repoHint") }}
-              </button>
+              <span v-if="cmdEditing !== 'repo'" class="flex min-w-0 items-baseline gap-2">
+                <button
+                  type="button"
+                  class="focus-ring w-fit min-w-0 truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
+                  :class="selected.repo_url ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  :title="selected.repo_url || t('cli.repoHint')"
+                  @click="startCmdEdit('repo')"
+                >
+                  {{ selected.repo_url || t("cli.repoHint") }}
+                </button>
+                <!-- releases 链接随值走（原右栏仓库卡撤并） -->
+                <a
+                  v-if="repoLink"
+                  :href="repoLink"
+                  class="shrink-0 text-[11.5px] text-accent hover:underline"
+                  :title="t('cli.viewReleases')"
+                  @click.prevent="openRepoLink"
+                >↗</a>
+              </span>
               <input
                 v-else
                 ref="cmdInputRef"
@@ -906,6 +925,15 @@ defineExpose({
               >
                 {{ selected.tool.path || "—" }}
               </CopyValue>
+            </div>
+            <!-- 包含命令（原右栏 bins 卡撤并进表）：首行 = 工具本身，
+                 其余 = 同包附带命令；无附带时不占行 -->
+            <div v-if="(selected.tool.bins?.length ?? 0) > 0" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoBins") }}</span>
+              <div class="min-w-0 break-all font-mono text-[12.5px] leading-relaxed">
+                <span class="text-ink">{{ selected.tool.name }}</span>
+                <span v-for="binName in selected.tool.bins" :key="binName" class="block text-ink-secondary">{{ binName }}</span>
+              </div>
             </div>
             <!-- 版本已上移页头（紧邻状态胶囊），表内不再重复 -->
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
@@ -1006,14 +1034,15 @@ defineExpose({
           </div>
         </section>
 
-        <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 版本来源仓库 +
-             常用指令（可复制）。独立工具配了仓库或自定义命令时也出栏 -->
+ <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言）：常用指令（可复
+             制）/ 子命令 / 动作输出。身份事实（包名/仓库/包含命令）已并回左
+             表——右栏不再当第二信息表用（2026-09-27 高度平衡重构）；三样皆
+             无时整栏不渲染，左表自然全宽 -->
         <aside
           v-if="
-            selected.tool.package ||
-            selected.repo_url ||
             railCommands.length > 0 ||
-            visibleActionLog
+            visibleActionLog ||
+            (selected.tool.help_cmds?.length ?? 0) > 0
           "
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
@@ -1070,32 +1099,6 @@ defineExpose({
               </div>
             </div>
           </section>
-          <section v-if="selected.repo_url" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.repoCard") }}</h3>
-            <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.repo_url }}</p>
-            <a
-              v-if="repoLink"
-              :href="repoLink"
-              class="mt-2 flex w-fit items-center gap-1 text-[11.5px] text-accent hover:underline"
-              @click.prevent="openRepoLink"
-            >
-              {{ t("cli.viewReleases") }}
-              <span aria-hidden="true">↗</span>
-            </a>
-          </section>
-          <section v-if="selected.tool.package" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.infoPackage") }}</h3>
-            <p class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</p>
-            <a
-              v-if="registryLink"
-              :href="registryLink"
-              class="mt-2 flex w-fit items-center gap-1 text-[11.5px] text-accent hover:underline"
-              @click.prevent="openRegistry"
-            >
-              {{ t("cli.viewRegistry", { source: t(cliSourceMeta(selected.tool.source).label) }) }}
-              <span aria-hidden="true">↗</span>
-            </a>
-          </section>
           <!-- 子命令卡（--help 按需拉取解析；行可复制完整命令——人和 Agent
                都从这里直接拿到可用命令面） -->
           <section v-if="(selected.tool.help_cmds?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
@@ -1108,18 +1111,6 @@ defineExpose({
                 <CopyValue :text="`${selected.tool.name} ${cmd}`" class="font-mono text-[12px] text-ink">
                   {{ cmd }}
                 </CopyValue>
-              </li>
-            </ul>
-          </section>
-          <section v-if="(selected.tool.bins?.length ?? 0) > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
-              {{ t("cli.infoBins") }}
-              <span class="text-[11px] font-normal">{{ t("cli.binsCount", { n: (selected.tool.bins?.length ?? 0) + 1 }) }}</span>
-            </h3>
-            <ul class="space-y-1">
-              <li class="break-all font-mono text-[12px] text-ink">{{ selected.tool.name }}</li>
-              <li v-for="binName in selected.tool.bins" :key="binName" class="break-all font-mono text-[12px] text-ink-secondary">
-                {{ binName }}
               </li>
             </ul>
           </section>

@@ -345,7 +345,6 @@ const zh = {
     infoRepo: "版本来源仓库",
     repoHint: "添加仓库地址（如 github.com/owner/repo）",
     repoInvalid: "无法识别的仓库地址，需要 host/owner/repo 形式",
-    repoCard: "仓库",
     viewReleases: "查看 releases",
     uninstallTitle: "卸载 {name}？",
     uninstallBody: "将通过包管理器卸载 {pkg}，其提供的全部命令都会从系统中移除。此操作不可撤销。",
@@ -693,7 +692,6 @@ const en: Record<MessageKey, string> = {
   "cli.infoRepo": "Version source repo",
   "cli.repoHint": "Add repo (e.g. github.com/owner/repo)",
   "cli.repoInvalid": "Unrecognized repo address; expected host/owner/repo",
-  "cli.repoCard": "Repo",
   "cli.viewReleases": "View releases",
   "cli.uninstallTitle": "Uninstall {name}?",
   "cli.uninstallBody":
