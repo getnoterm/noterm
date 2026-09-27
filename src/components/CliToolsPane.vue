@@ -9,7 +9,7 @@
  * 推断/未知退到详情页。卡片↔详情走 View Transitions 形变（对齐项目画廊
  * 的编排契约，锚点类 .vt-cli-card 见 style.css）。
  */
-import { Loader2, Pin, RefreshCw, Sparkles, Wrench } from "@lucide/vue"
+import { Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
 // biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
@@ -694,6 +694,12 @@ async function onAttrFixSave(choice: "mine" | "ai" | "unknown", agent: string) {
 const actionLog = computed(() =>
   selectedKey.value ? store.actionLogs[selectedKey.value] : undefined,
 )
+/** 卡片可见性不对称：执行中或上次失败才露面——成功卡随 end 收起，结果由
+ *  徽章位就近呈现（顶部这个位子只给"正在发生/需要处理"的事） */
+const visibleActionLog = computed(() => {
+  const log = actionLog.value
+  return log && (log.running || log.ok === false) ? log : undefined
+})
 /** 动作种类 → 徽章/菜单同款文案键 */
 const ACTION_KIND_LABEL: Record<string, MessageKey> = {
   check: "cli.checkUpdates",
@@ -1003,26 +1009,51 @@ defineExpose({
         <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 版本来源仓库 +
              常用指令（可复制）。独立工具配了仓库或自定义命令时也出栏 -->
         <aside
-          v-if="selected.tool.package || selected.repo_url || railCommands.length > 0 || actionLog"
+          v-if="
+            selected.tool.package ||
+            selected.repo_url ||
+            railCommands.length > 0 ||
+            visibleActionLog
+          "
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
           <!-- 动作输出（更新/卸载/自定义命令）：置顶——执行期是右栏最要紧的
                内容；执行中标题带 spinner，结束保留终态供回看 -->
           <section
-            v-if="actionLog"
+            v-if="visibleActionLog"
             class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
           >
             <h3 class="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted">
               {{ t("cli.actionLogTitle") }}
               <span class="inline-flex items-center gap-1 text-[11px] font-normal text-ink-secondary">
-                <Loader2 v-if="actionLog.running" class="h-3 w-3 animate-spin" aria-hidden="true" />
-                {{ t(ACTION_KIND_LABEL[actionLog.kind] ?? "cli.update") }}
+                <Loader2
+                  v-if="visibleActionLog.running"
+                  class="h-3 w-3 animate-spin"
+                  aria-hidden="true"
+                />
+                {{ t(ACTION_KIND_LABEL[visibleActionLog.kind] ?? "cli.update") }}
+                <template v-if="visibleActionLog.ok === false">
+                  <span aria-hidden="true">·</span>
+                  <span class="text-status-error-deep">{{ t("cli.actionFailed") }}</span>
+                </template>
               </span>
+              <!-- 失败卡可手动关闭（排查完就收走；下次动作自动回来） -->
+              <button
+                v-if="visibleActionLog.ok === false"
+                type="button"
+                class="focus-ring ml-auto shrink-0 rounded-[6px] p-0.5 text-ink-muted transition-colors hover:text-ink"
+                :title="t('common.close')"
+                :aria-label="t('common.close')"
+                tabindex="-1"
+                @click.stop="selectedKey && store.dismissActionLog(selectedKey)"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
             </h3>
             <div
               ref="actionLogBox"
               class="max-h-40 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink-secondary select-text"
-            >{{ actionLog.text || "—" }}</div>
+            >{{ visibleActionLog.text || "—" }}</div>
           </section>
           <section v-if="railCommands.length > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.cmdCard") }}</h3>

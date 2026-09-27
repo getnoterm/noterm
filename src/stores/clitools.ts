@@ -24,9 +24,14 @@ export const useCliToolsStore = defineStore("clitools", () => {
   const runningActions = ref<Record<string, "update" | "uninstall">>({})
   /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
   const checking = ref(false)
-  /** 动作输出尾巴（key → {kind, running, text}）：实时事件追加，冷开经
-   *  cliActionLog 补齐；工具消失时随快照清理 */
-  const actionLogs = ref<Record<string, { kind: string; running: boolean; text: string }>>({})
+  /** 动作输出尾巴（key → {kind, running, ok, text}）：实时事件追加，冷开经
+   *  cliActionLog 补齐；工具消失时随快照清理。可见性不对称：执行中或上次
+   *  失败才出卡，成功卡随 end 收起（结果由徽章位就近呈现） */
+  const actionLogs = ref<
+    Record<string, { kind: string; running: boolean; ok: boolean | null; text: string }>
+  >({})
+  /** 用户手动关掉失败卡的 key（下次动作 begin 时复位） */
+  const dismissedActionLogs = new Set<string>()
   let inited = false
   let lastSeq = 0
 
@@ -63,12 +68,25 @@ export const useCliToolsStore = defineStore("clitools", () => {
    *  侧同样保尾巴防长输出撑爆内存 */
   function applyActionLogEvent(ev: CliActionLogEvent) {
     if (ev.running && ev.text === "") {
-      actionLogs.value[ev.key] = { kind: ev.kind, running: true, text: "" }
+      // begin：重置尾巴，同时复位用户的手动关闭
+      dismissedActionLogs.delete(ev.key)
+      actionLogs.value[ev.key] = { kind: ev.kind, running: true, ok: null, text: "" }
       return
     }
-    const base = actionLogs.value[ev.key] ?? { kind: ev.kind, running: ev.running, text: "" }
+    const base = actionLogs.value[ev.key] ?? {
+      kind: ev.kind,
+      running: ev.running,
+      ok: ev.ok,
+      text: "",
+    }
     const text = (base.text + ev.text).slice(-64 * 1024)
-    actionLogs.value[ev.key] = { kind: base.kind, running: ev.running, text }
+    actionLogs.value[ev.key] = { kind: base.kind, running: ev.running, ok: ev.ok, text }
+  }
+
+  /** 失败卡的手动关闭（仅影响显示，不动留档） */
+  function dismissActionLog(key: string) {
+    dismissedActionLogs.add(key)
+    delete actionLogs.value[key]
   }
 
   /** 详情页冷开补齐：本地没有尾巴（如刚启动/事件积压丢块）时拉引擎留档 */
@@ -76,8 +94,14 @@ export const useCliToolsStore = defineStore("clitools", () => {
     if (actionLogs.value[key]) return
     try {
       const log: CliActionLog | null = await api.cliActionLog(key)
-      if (log) {
-        actionLogs.value[key] = { kind: log.kind, running: log.running, text: log.text }
+      // 成功过的留档不建卡（结局已由徽章位呈现）；执行中/失败才露面
+      if (log && (log.running || log.ok === false)) {
+        actionLogs.value[key] = {
+          kind: log.kind,
+          running: log.running,
+          ok: log.ok,
+          text: log.text,
+        }
       }
     } catch {
       /* 非 Tauri 环境静默 */
@@ -161,6 +185,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
     actionLogs,
     applyActionLogEvent,
     backfillActionLog,
+    dismissActionLog,
     updatableCount,
     aiInstalledCount,
     sourceCounts,
