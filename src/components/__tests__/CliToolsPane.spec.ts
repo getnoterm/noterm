@@ -7,6 +7,7 @@ import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import { popupNativeMenu } from "@/lib/nativeMenu"
 import { useCliToolsStore } from "@/stores/clitools"
+import { useToastsStore } from "@/stores/toasts"
 
 // Tauri IPC / 事件层 mock：组件单测不触碰真实壳
 vi.mock("@tauri-apps/api/event", () => ({
@@ -404,4 +405,92 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
   await new Promise((r) => setTimeout(r, 0))
   expect(api.cliRunAction).not.toHaveBeenCalled()
   wrapper.unmount()
+})
+
+describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
+  /** 可变快照：模拟引擎事件回流后的状态推进 */
+  function mutableSnapshot() {
+    const base = entry()
+    const snap = { tools: [base], seq: 1, running_actions: {} } as CliSnapshot
+    vi.mocked(api.cliSnapshot).mockImplementation(async () => structuredClone(snap) as CliSnapshot)
+    return snap
+  }
+
+  it("更新执行中：卡片版本行转 spinner、⟳ 禁用", async () => {
+    const snap = mutableSnapshot()
+    snap.running_actions = { "npm:demo:demo": "update" }
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.updating"))
+    const checkBtn = wrapper.find(".control-btn")
+    expect((checkBtn.element as HTMLButtonElement).disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it("检查落地：checked_at 刷新 → 结果 toast（无关引用变化不误判）", async () => {
+    const snap = mutableSnapshot()
+    snap.tools[0].tool.checked_at_ms = 1_000
+    snap.tools[0].tool.latest = "2.0.0"
+    snap.tools[0].status = "update_available"
+    const store = useCliToolsStore()
+    await store.init()
+    const toasts = useToastsStore()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 点卡片 ⟳：spinner 起，检查命令发出
+    await wrapper.find(".control-btn").trigger("click")
+    await flushPromises()
+    expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
+
+    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：不熄 spinner、不 toast
+    snap.seq = 2
+    await store.refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(toasts.items).toHaveLength(0)
+
+    // 结果落地（checked_at 刷新 + 状态翻转）：toast 有新版本
+    snap.seq = 3
+    snap.tools[0].tool.checked_at_ms = 2_000
+    snap.tools[0].tool.latest = "3.0.0"
+    snap.tools[0].status = "update_available"
+    await store.refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(
+      toasts.items.some((x) => x.msg === t("cli.checkFound", { name: "demo", version: "3.0.0" })),
+    ).toBe(true)
+    wrapper.unmount()
+  })
+
+  it("更新完成：终态版本回读 → toast 已更新到 {version}", async () => {
+    const snap = mutableSnapshot()
+    const store = useCliToolsStore()
+    await store.init()
+    const toasts = useToastsStore()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 右键菜单「更新」→ 引擎完成（promise resolve）→ 快照重拉读终态版本
+    await wrapper.find("article").trigger("contextmenu")
+    await new Promise((r) => setTimeout(r, 0))
+    const onAction = (popupNativeMenu as unknown as { lastAction: (id: string) => void }).lastAction
+    snap.tools[0].tool.version = "3.0.0"
+    snap.seq = 2
+    onAction("update")
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "update")
+    expect(
+      toasts.items.some((x) => x.msg === t("cli.updateDone", { name: "demo", version: "3.0.0" })),
+    ).toBe(true)
+    wrapper.unmount()
+  })
 })

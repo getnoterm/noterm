@@ -103,7 +103,18 @@ export function installTauriMock(state: MockState): void {
         return true
       case "cli_fetch_help":
         return []
-      case "cli_check_updates":
+      case "cli_check_updates": {
+        // 模拟引擎语义：单工具检查落地必刷 checked_at（set_latest 恒盖时间戳），
+        // 前端的落地判定以此为据——不写数据只广播事件，spinner 会正确地等到超时
+        const key = args.key === undefined || args.key === null ? null : String(args.key)
+        if (key) {
+          const entry = state.cliTools.find((e) => e.tool.key === key)
+          if (entry) entry.tool.checked_at_ms = Date.now()
+        }
+        const seq = ++cliSeq
+        setTimeout(() => mock.emit("cli-event", { seq }), 300)
+        return null
+      }
       case "cli_run_action":
       case "cli_run_user_command": {
         // 模拟引擎行为：结果落盘后广播 cli-event（前端据此重拉快照清 spinner）。
