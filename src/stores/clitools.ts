@@ -1,7 +1,14 @@
 import { listen } from "@tauri-apps/api/event"
 import { defineStore } from "pinia"
 import { computed, ref } from "vue"
-import type { CliEntry, CliEvent, CliSnapshot, CliUserPatch } from "@/lib/cliTypes"
+import type {
+  CliActionLog,
+  CliActionLogEvent,
+  CliEntry,
+  CliEvent,
+  CliSnapshot,
+  CliUserPatch,
+} from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 
 /**
@@ -17,6 +24,9 @@ export const useCliToolsStore = defineStore("clitools", () => {
   const runningActions = ref<Record<string, "update" | "uninstall">>({})
   /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
   const checking = ref(false)
+  /** 动作输出尾巴（key → {kind, running, text}）：实时事件追加，冷开经
+   *  cliActionLog 补齐；工具消失时随快照清理 */
+  const actionLogs = ref<Record<string, { kind: string; running: boolean; text: string }>>({})
   let inited = false
   let lastSeq = 0
 
@@ -49,10 +59,36 @@ export const useCliToolsStore = defineStore("clitools", () => {
     }
   }
 
+  /** 动作输出事件：begin（空文本+running）重置本地尾巴，其余追加；前端
+   *  侧同样保尾巴防长输出撑爆内存 */
+  function applyActionLogEvent(ev: CliActionLogEvent) {
+    if (ev.running && ev.text === "") {
+      actionLogs.value[ev.key] = { kind: ev.kind, running: true, text: "" }
+      return
+    }
+    const base = actionLogs.value[ev.key] ?? { kind: ev.kind, running: ev.running, text: "" }
+    const text = (base.text + ev.text).slice(-64 * 1024)
+    actionLogs.value[ev.key] = { kind: base.kind, running: ev.running, text }
+  }
+
+  /** 详情页冷开补齐：本地没有尾巴（如刚启动/事件积压丢块）时拉引擎留档 */
+  async function backfillActionLog(key: string) {
+    if (actionLogs.value[key]) return
+    try {
+      const log: CliActionLog | null = await api.cliActionLog(key)
+      if (log) {
+        actionLogs.value[key] = { kind: log.kind, running: log.running, text: log.text }
+      }
+    } catch {
+      /* 非 Tauri 环境静默 */
+    }
+  }
+
   async function init() {
     if (inited) return
     inited = true
     await listen<CliEvent>("cli-event", (e) => applyEvent(e.payload))
+    await listen<CliActionLogEvent>("cli-action-log", (e) => applyActionLogEvent(e.payload))
     await refresh()
   }
 
@@ -64,6 +100,11 @@ export const useCliToolsStore = defineStore("clitools", () => {
     tools.value = snap.tools
     scanning.value = snap.scanning
     runningActions.value = snap.running_actions ?? {}
+    // 消失工具的动作输出尾巴一并清（不比工具活得久）
+    const live = new Set(snap.tools.map((t) => t.tool.key))
+    for (const k of Object.keys(actionLogs.value)) {
+      if (!live.has(k)) delete actionLogs.value[k]
+    }
     loaded.value = true
     // 任何清单事件回流（含最新版写入）都视作检查动作已落地
     if (snap.seq > 0) checking.value = false
@@ -117,6 +158,9 @@ export const useCliToolsStore = defineStore("clitools", () => {
     scanning,
     runningActions,
     checking,
+    actionLogs,
+    applyActionLogEvent,
+    backfillActionLog,
     updatableCount,
     aiInstalledCount,
     sourceCounts,
