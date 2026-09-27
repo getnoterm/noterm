@@ -407,7 +407,7 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
   wrapper.unmount()
 })
 
-describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
+describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
   /** 可变快照：模拟引擎事件回流后的状态推进 */
   function mutableSnapshot() {
     const base = entry()
@@ -416,7 +416,7 @@ describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
     return snap
   }
 
-  it("更新执行中：卡片版本行转 spinner、⟳ 禁用", async () => {
+  it("更新执行中：状态徽章位转 spinner（更新中…）、⟳ 禁用", async () => {
     const snap = mutableSnapshot()
     snap.running_actions = { "npm:demo:demo": "update" }
     const store = useCliToolsStore()
@@ -431,7 +431,7 @@ describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
     wrapper.unmount()
   })
 
-  it("检查落地：checked_at 刷新 → 结果 toast（无关引用变化不误判）", async () => {
+  it("检查：徽章位转检测中，落地后回到结果徽章（无关引用变化不误判、无 toast）", async () => {
     const snap = mutableSnapshot()
     snap.tools[0].tool.checked_at_ms = 1_000
     snap.tools[0].tool.latest = "2.0.0"
@@ -444,32 +444,32 @@ describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 点卡片 ⟳：开场反馈即刻可见，检查命令发出
+    // 点卡片 ⟳：徽章位进入检测中
     await wrapper.find(".control-btn").trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
-    expect(toasts.items.some((x) => x.msg === t("cli.checkStarted", { name: "demo" }))).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.checking"))
 
-    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：不追加任何 toast
+    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：仍检测中、不 toast
     snap.seq = 2
     await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
-    expect(toasts.items).toHaveLength(1)
+    expect(wrapper.text()).toContain(t("cli.checking"))
+    expect(toasts.items).toHaveLength(0)
 
-    // 结果落地（checked_at 刷新 + 状态翻转）：toast 有新版本
+    // 结果落地（checked_at 刷新 + latest 变化）：回到结果徽章，检测中消失
     snap.seq = 3
     snap.tools[0].tool.checked_at_ms = 2_000
     snap.tools[0].tool.latest = "3.0.0"
-    snap.tools[0].status = "update_available"
     await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
-    expect(
-      toasts.items.some((x) => x.msg === t("cli.checkFound", { name: "demo", version: "3.0.0" })),
-    ).toBe(true)
+    expect(wrapper.text()).not.toContain(t("cli.checking"))
+    expect(wrapper.text()).toContain(t("cli.statusUpdate"))
+    expect(toasts.items).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it("更新完成：终态版本回读 → toast 已更新到 {version}", async () => {
+  it("更新完成：徽章位回到已是最新（终态就近呈现，无 toast）", async () => {
     const snap = mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -479,19 +479,23 @@ describe("CliToolsPane 动作反馈（进行中态与完成提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 右键菜单「更新」→ 引擎完成（promise resolve）→ 快照重拉读终态版本
+    // 右键菜单「更新」→ 引擎完成（promise resolve）→ 事件回流翻终态徽章
     await wrapper.find("article").trigger("contextmenu")
     await new Promise((r) => setTimeout(r, 0))
     const onAction = (popupNativeMenu as unknown as { lastAction: (id: string) => void }).lastAction
-    snap.tools[0].tool.version = "3.0.0"
+    snap.tools[0].tool.version = "2.0.0"
+    snap.tools[0].tool.latest = "2.0.0"
+    snap.tools[0].status = "up_to_date"
     snap.seq = 2
     onAction("update")
     await flushPromises()
+    // mock 的 cli-event 是 300ms 真延迟，测试里手动重拉模拟事件回流后的取快照
+    await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
     expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "update")
-    expect(
-      toasts.items.some((x) => x.msg === t("cli.updateDone", { name: "demo", version: "3.0.0" })),
-    ).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.statusLatest"))
+    expect(wrapper.text()).not.toContain(t("cli.updating"))
+    expect(toasts.items).toHaveLength(0) // 成功路径就近呈现，不刷 toast
     wrapper.unmount()
   })
 })

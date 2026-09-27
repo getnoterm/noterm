@@ -262,11 +262,9 @@ let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
  *  靠 watch 等会把按钮白转 15 秒（2026-09-27 评审修复） */
 async function checkOne(entry: CliEntry) {
   if (checkingKey.value) return
-  // 无通道的哑路径先出局：开场 toast 不能先喊"开始了"再无声无息
+  // 无通道的哑路径先出局（状态徽章位的就近 spinner 由下方 busyLabel 驱动）
   if (!entry.checkable && !entry.check_cmd) return
   checkingKey.value = entry.tool.key
-  // 开场反馈：点击即告知动作已开始（spinner 在按钮上太轻，toast 是明确信号）
-  toasts.push(t("cli.checkStarted", { name: entry.tool.name }))
   try {
     if (entry.checkable) {
       await store.checkUpdates(entry.tool.key)
@@ -292,6 +290,15 @@ async function checkOne(entry: CliEntry) {
   }, 15_000)
 }
 
+/** 动作进行中的就近提示：状态徽章位（名称旁）转 spinner，完成后自然回到
+ *  有新版本/已是最新——徽章位本身就是进度与结果的载体，无需 toast。
+ *  更新与检查同时进行时显示更新（长动作优先） */
+function busyLabel(key: string): MessageKey | null {
+  if (store.runningActions[key] === "update") return "cli.updating"
+  if (checkingKey.value === key) return "cli.checking"
+  return null
+}
+
 // 检查完成即清 spinner 并提示结果：结果经 cli-event 回流后 store.tools 重算。
 // "真的落地"不能只看条目引用变化——任何无关事件都会触发全量重拉、所有条目
 // 引用齐变（无关动作会提前熄 spinner、提示错误结果）；检查动作必然刷新
@@ -305,12 +312,7 @@ watch(
     if (!landed) return
     clearTimeout(checkingKeyTimer)
     checkingKey.value = null
-    // 结果提示：检查是显式动作，静默落地等于没反馈
-    if (entry.status === "update_available" && entry.tool.latest) {
-      toasts.push(t("cli.checkFound", { name: entry.tool.name, version: entry.tool.latest }))
-    } else if (entry.status === "up_to_date") {
-      toasts.push(t("cli.checkUptodate", { name: entry.tool.name }))
-    }
+    // 结果不另 toast：状态徽章位从 spinner 回到 有新版本/已是最新，就近即结果
   },
 )
 
@@ -364,26 +366,13 @@ function copySelectedPath() {
 
 /** 更新（二期）：直接执行——按钮即逐项确认；进度经事件回流，成功不 toast（重扫即结果） */
 function updateEntry(entry: CliEntry) {
-  const key = entry.tool.key
-  // 开场反馈同检查：开始即告知（更新常耗时数十秒，起点必须可见）
-  toasts.push(t("cli.updateStarted", { name: entry.tool.name }))
+  // 就近反馈：进行中状态徽章位转 spinner（busyLabel），完成/失败徽章位回到
+  // 终态（引擎在返回前已完成版本回填与重扫）；失败 toast 是唯一错误通道
   const run =
     entry.update_cmd !== undefined
-      ? store.runUserCommand(key, "update")
-      : store.runAction(key, "update")
-  run
-    .then(async () => {
-      // 引擎在命令返回前已完成版本回填与重扫（engine.rs 两条更新路径都是
-      // await 完才 Ok），但前端快照可能还没重拉完——显式补拉一次读终态
-      await store.refresh()
-      const fresh = store.tools.find((e) => e.tool.key === key)
-      if (fresh?.tool.version) {
-        toasts.push(t("cli.updateDone", { name: entry.tool.name, version: fresh.tool.version }))
-      } else {
-        toasts.push(t("cli.updateDonePlain", { name: entry.tool.name }))
-      }
-    })
-    .catch((e: unknown) => toasts.push(String(e), "error"))
+      ? store.runUserCommand(entry.tool.key, "update")
+      : store.runAction(entry.tool.key, "update")
+  run.catch((e: unknown) => toasts.push(String(e), "error"))
 }
 
 function updateSelected() {
@@ -1122,7 +1111,14 @@ defineExpose({
                 <span class="truncate">{{ entry.tool.name }}</span>
               </p>
               <span
-                v-if="entry.status"
+                v-if="busyLabel(entry.tool.key)"
+                class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium text-ink-secondary"
+              >
+                <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
+                {{ t(busyLabel(entry.tool.key) ?? "cli.checking") }}
+              </span>
+              <span
+                v-else-if="entry.status"
                 class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium"
                 :class="STATUS_META[entry.status].labelCls"
               >
@@ -1134,11 +1130,7 @@ defineExpose({
             <div class="space-y-1 text-[12px] text-ink-secondary">
               <div class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
                 <span class="shrink-0">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
-                <template v-if="store.runningActions[entry.tool.key] === 'update'">
-                  <Loader2 class="h-3 w-3 shrink-0 animate-spin text-ink-muted" aria-hidden="true" />
-                  <span class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.updating") }}</span>
-                </template>
-                <template v-else-if="entry.status === 'update_available' && entry.tool.latest">
+                <template v-if="entry.status === 'update_available' && entry.tool.latest">
                   <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version ?? t("cli.versionUnknown") }}</span>
                   <span class="shrink-0 text-ink-muted">→</span>
                   <span class="font-mono text-[11.5px] font-semibold text-accent">{{ entry.tool.latest }}</span>
@@ -1221,7 +1213,14 @@ defineExpose({
             <span class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
               <span class="truncate text-[12.5px] font-semibold text-ink">{{ entry.tool.name }}</span>
               <span
-                v-if="entry.status"
+                v-if="busyLabel(entry.tool.key)"
+                class="inline-flex shrink-0 items-center gap-[5px] text-[11px] font-medium text-ink-secondary"
+              >
+                <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
+                {{ t(busyLabel(entry.tool.key) ?? "cli.checking") }}
+              </span>
+              <span
+                v-else-if="entry.status"
                 class="shrink-0 text-[11px] font-medium"
                 :class="STATUS_META[entry.status].labelCls"
               >{{ t(STATUS_META[entry.status].label) }}</span>
@@ -1240,14 +1239,7 @@ defineExpose({
           </span>
           <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
           <span class="w-[165px] shrink-0 truncate font-mono text-[11.5px] text-ink-secondary">
-            <span
-              v-if="store.runningActions[entry.tool.key] === 'update'"
-              class="flex items-center gap-1.5 not-italic"
-            >
-              <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
-              <span class="font-sans">{{ t("cli.updating") }}</span>
-            </span>
-            <template v-else-if="entry.status === 'update_available' && entry.tool.latest">
+            <template v-if="entry.status === 'update_available' && entry.tool.latest">
               {{ entry.tool.version }} → <span class="font-semibold text-accent">{{ entry.tool.latest }}</span>
             </template>
             <template v-else-if="entry.tool.version">{{ entry.tool.version }}<span v-if="!entry.tool.latest"> · {{ t(latestSuffixKey(entry)) }}</span></template>
