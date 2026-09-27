@@ -102,7 +102,7 @@ export function installTauriMock(state: MockState): void {
       case "cli_rescan":
         return true
       case "cli_fetch_help":
-        return []
+        return "Usage: demo [options] <command>\n\nCommands:\n  start    Start demo\n  stop     Stop demo\n"
       case "cli_action_log":
         return null
       case "cli_check_updates": {

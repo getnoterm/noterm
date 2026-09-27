@@ -100,7 +100,7 @@ const sidebarVisible = computed(
 )
 
 function onCliDetailAction(
-  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal",
+  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal" | "help",
 ) {
   const pane = cliPaneRef.value
   if (!pane) return
@@ -112,6 +112,7 @@ function onCliDetailAction(
   else if (id === "reveal") pane.revealSelected()
   else if (id === "copy") pane.copySelectedPath()
   else if (id === "terminal") pane.openSelectedTerminal()
+  else if (id === "help") pane.toggleHelpManual()
 }
 
 function toggleSidebar() {

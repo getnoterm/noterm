@@ -15,18 +15,10 @@ use super::{CliTool, CliUserEntry};
 /// 后降级为空——不做跨版本静默混读（字段恰好兼容时语义漂移无告警）。
 pub(crate) const FILE_VERSION: u32 = 1;
 
-/// 子命令解析器版本：演进（占位符/别名/折行修复，2026-09-27）后旧缓存里的
-/// 解析结果作废重拉。不隔离整档——只清 help_cmds，代价是每个工具详情首开
-/// 重跑一次 `--help`（3s 子进程，按需触发）
-pub(crate) const HELP_PARSER_VERSION: u32 = 2;
-
 /// cli-cache.json
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CliCacheFile {
     pub version: u32,
-    /// 子命令解析器版本（缺省 0 = 旧档，加载时作废 help_cmds）
-    #[serde(default)]
-    pub help_v: u32,
     pub tools: Vec<CliTool>,
 }
 
@@ -75,7 +67,6 @@ mod tests {
 
         let cache = CliCacheFile {
             version: FILE_VERSION,
-            help_v: HELP_PARSER_VERSION,
             tools: vec![CliTool {
                 key: "brew:gh:gh".into(),
                 name: "gh".into(),
@@ -88,7 +79,6 @@ mod tests {
                 checked_at_ms: Some(1),
                 repository: None,
                 install_cmd: None,
-                help_cmds: None,
                 cask: false,
                 installed_at_ms: Some(1),
                 attribution: Attribution::unknown(),
