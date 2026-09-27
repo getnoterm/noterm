@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { Blocks, Check, Copy, Cpu, Eye, EyeOff, Globe, X } from "@lucide/vue"
+import {
+  Blocks,
+  Check,
+  ChevronDown,
+  Copy,
+  Cpu,
+  Eye,
+  EyeOff,
+  Globe,
+  SquareTerminal,
+  X,
+} from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import InfoTip from "@/components/InfoTip.vue"
 import SegGroup from "@/components/SegGroup.vue"
-import { api } from "@/lib/commands"
+import { api, type TerminalApp } from "@/lib/commands"
 import { type Locale, locale, setLocale, t } from "@/lib/i18n"
 import { useModalFocus } from "@/lib/modalA11y"
 import type { McpInfo } from "@/lib/types"
@@ -42,6 +53,29 @@ const localeModel = computed({
   get: () => locale.value,
   set: (v) => setLocale(v),
 })
+
+// 默认终端（「使用终端打开」动作用）：选项来自壳层检测（Terminal 恒在列），
+// 选择即持久化（terminal_set_default 写 app-data/terminal，立即生效）
+const terminals = ref<TerminalApp[]>([])
+const terminalModel = ref("")
+
+onMounted(async () => {
+  try {
+    const list = await api.terminalList()
+    terminals.value = list.apps
+    terminalModel.value = list.current
+  } catch (e) {
+    console.error("终端清单读取失败", e)
+  }
+})
+
+async function onTerminalChange() {
+  try {
+    await api.terminalSetDefault(terminalModel.value)
+  } catch (e) {
+    console.error("默认终端设置失败", e)
+  }
+}
 
 // 接入片段：按 Agent 应用生成（当前提供 stdio 方式，HTTP 方式暂未提供）
 type SnippetApp = "claude" | "codex" | "zcode" | "cursor"
@@ -148,6 +182,35 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
               item-class="px-3.5 py-1.5"
               :aria-label="t('settings.language')"
             />
+          </section>
+
+          <!-- 默认终端：ⓘ 说明 + 下拉单选（settings-terminal.html 定稿形制） -->
+          <section class="rounded-[12px] bg-panel-bg p-4">
+            <div class="mb-3 flex items-center gap-2">
+              <span
+                class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
+              >
+                <SquareTerminal class="h-[13px] w-[13px]" />
+              </span>
+              <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.terminal") }}</p>
+              <InfoTip :text="t('settings.terminalTip')" />
+            </div>
+            <div class="relative">
+              <select
+                v-model="terminalModel"
+                class="field-input cursor-pointer appearance-none pr-9"
+                :aria-label="t('settings.terminal')"
+                @change="onTerminalChange"
+              >
+                <option v-for="opt in terminals" :key="opt.id" :value="opt.id">
+                  {{ opt.name }}
+                </option>
+              </select>
+              <ChevronDown
+                class="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                aria-hidden="true"
+              />
+            </div>
           </section>
 
           <!-- MCP 信息：kv 行（bg-field 字段容器 + 内联按钮） -->

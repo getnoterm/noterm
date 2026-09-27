@@ -86,6 +86,17 @@ export function installTauriMock(state: MockState): void {
         return []
       case "set_locale":
         return null
+      case "terminal_list":
+        return {
+          current: "Terminal",
+          apps: [
+            { id: "Terminal", name: "Terminal" },
+            { id: "iTerm", name: "iTerm2" },
+          ],
+        }
+      case "terminal_open":
+      case "terminal_set_default":
+        return null
       case "cli_snapshot":
         return { tools: snapshot.cliTools, seq: cliSeq, scanning: false }
       case "cli_rescan":
