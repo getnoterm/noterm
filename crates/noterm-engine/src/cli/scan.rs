@@ -40,7 +40,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::attribution::{self, Evidence, HistoryHit, NpmLogHit};
-use super::{Attribution, CliSource, CliTool};
+use super::{Attribution, CliSource, CliTool, HelpCmd};
 
 /// 发现结果（事实，未做归因合并）
 #[derive(Debug, Clone)]
@@ -1705,7 +1705,8 @@ pub(crate) async fn capture_help(
     shell_path: &str,
     timeout_secs: u64,
 ) -> Option<String> {
-    for flag in ["--help", "-h"] {
+    // 第三通道 `help` 子命令：不少工具只认它（老式/自研 CLI 不解析 flag）
+    for flag in ["--help", "-h", "help"] {
         let mut cmd = tokio::process::Command::new(path);
         cmd.arg(flag)
             .env("PATH", shell_path)
@@ -1724,13 +1725,15 @@ pub(crate) async fn capture_help(
     None
 }
 
-/// 帮助输出 → 子命令列表。跨框架的宽松启发式：缩进行首的裸词 token，
-/// 后跟冒号（cobra：`  agent:      Work with agents`）或与描述列之间
-/// ≥2 空白（clap/GNU：`  install     Install packages`）。过滤：flag 行、
-/// 行首无缩进的（USAGE 等标题行）、多词 header（"Available Commands:"，
-/// 词内空格过不了单词校验天然被拒）、常见单章节词。去重保序（help 的
-/// 分组次序有意义），上限 24——超长清单本身就是噪音。
-pub fn parse_help_subcommands(text: &str) -> Vec<String> {
+/// 帮助输出 → 子命令列表（命令名 + 行内说明）。跨框架的宽松启发式：缩进
+/// 行首的裸词 token，后跟冒号（cobra：`  agent:      Work with agents`）或
+/// 与描述列之间 ≥2 空白（clap/GNU：`  install     Install packages`）；冒号/
+/// 双空白之后的剩余文本即说明（2026-09-27 起保留——只给命令名没有说明，
+/// 卡片对人的信息量减半）。过滤：flag 行、行首无缩进的（USAGE 等标题行）、
+/// 多词 header（"Available Commands:"，词内空格过不了单词校验天然被拒）、
+/// 常见单章节词。去重保序（help 的分组次序有意义），上限 24——超长清单
+/// 本身就是噪音；说明截 120 字符防病态长行。
+pub fn parse_help_subcommands(text: &str) -> Vec<HelpCmd> {
     const SECTION_WORDS: &[&str] = &[
         "usage",
         "options",
@@ -1760,7 +1763,7 @@ pub fn parse_help_subcommands(text: &str) -> Vec<String> {
         "see",
         "notes",
     ];
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<HelpCmd> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
         // 必须有缩进（命令列表恒为缩进块），且不是 flag/占位符行
@@ -1774,8 +1777,8 @@ pub fn parse_help_subcommands(text: &str) -> Vec<String> {
         }
         let word = trimmed.split_whitespace().next().unwrap_or("");
         let bare = word.strip_suffix(':').unwrap_or(word);
-        let sep_ok = word.ends_with(':')
-            || trimmed[trimmed.find(word).unwrap_or(0) + word.len()..].starts_with("  ");
+        let rest = &trimmed[trimmed.find(word).unwrap_or(0) + word.len()..];
+        let sep_ok = word.ends_with(':') || rest.starts_with("  ");
         if !sep_ok
             || bare.is_empty()
             || bare.len() > 24
@@ -1789,8 +1792,12 @@ pub fn parse_help_subcommands(text: &str) -> Vec<String> {
         if SECTION_WORDS.contains(&bare.to_lowercase().as_str()) {
             continue;
         }
-        if !out.iter().any(|c| c == bare) {
-            out.push(bare.to_string());
+        if !out.iter().any(|c| c.cmd == bare) {
+            let desc: String = rest.trim().chars().take(120).collect();
+            out.push(HelpCmd {
+                cmd: bare.to_string(),
+                desc,
+            });
         }
         if out.len() >= 24 {
             break;
@@ -2453,19 +2460,72 @@ mod tests {
         let pas = "Work seamlessly with Agent Squad from the command line.\n\nUSAGE\n  pas <command> <subcommand> [flags]\n\nCORE COMMANDS\n  agent:      Work with agents\n  autopilot:  Manage autopilots\n  issue:      Work with issues\n  agent\n\nFLAGS\n  -h, --help   help for pas\n  -f, --force  force\n";
         assert_eq!(
             parse_help_subcommands(pas),
-            vec!["agent", "autopilot", "issue"],
-            "冒号形态 + flag 行/无缩进行滤掉"
+            vec![
+                HelpCmd {
+                    cmd: "agent".into(),
+                    desc: "Work with agents".into()
+                },
+                HelpCmd {
+                    cmd: "autopilot".into(),
+                    desc: "Manage autopilots".into()
+                },
+                HelpCmd {
+                    cmd: "issue".into(),
+                    desc: "Work with issues".into()
+                },
+            ],
+            "冒号形态 + flag 行/无缩进行滤掉 + 说明随行保留"
         );
         // clap（双空格形态）
         let clap = "Usage: mytool [OPTIONS] <COMMAND>\n\nCommands:\n  install     Install packages\n  install\n  list        List packages\n  help        Print this message\n";
         assert_eq!(
             parse_help_subcommands(clap),
-            vec!["install", "list", "help"],
+            vec![
+                HelpCmd {
+                    cmd: "install".into(),
+                    desc: "Install packages".into()
+                },
+                HelpCmd {
+                    cmd: "list".into(),
+                    desc: "List packages".into()
+                },
+                HelpCmd {
+                    cmd: "help".into(),
+                    desc: "Print this message".into()
+                },
+            ],
             "help/version 这类真子命令保留"
         );
         // 章节词（单词 header）不混入："Options:" 缩进时被 stoplist 拒
         let gnu = "  Options:\n  verbose    be loud\n  quiet     be silent\n";
-        assert_eq!(parse_help_subcommands(gnu), vec!["verbose", "quiet"]);
+        assert_eq!(
+            parse_help_subcommands(gnu),
+            vec![
+                HelpCmd {
+                    cmd: "verbose".into(),
+                    desc: "be loud".into()
+                },
+                HelpCmd {
+                    cmd: "quiet".into(),
+                    desc: "be silent".into()
+                },
+            ]
+        );
+        // cobra 无说明形态（冒号后空）：说明为空串，只显命令
+        let bare_cobra = "COMMANDS:\n  run:\n  stop:   Stop it\n";
+        assert_eq!(
+            parse_help_subcommands(bare_cobra),
+            vec![
+                HelpCmd {
+                    cmd: "run".into(),
+                    desc: String::new()
+                },
+                HelpCmd {
+                    cmd: "stop".into(),
+                    desc: "Stop it".into()
+                },
+            ]
+        );
         // 无可解析内容 → 空
         assert!(parse_help_subcommands("hello world").is_empty());
         assert!(parse_help_subcommands("").is_empty());
