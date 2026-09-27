@@ -29,6 +29,16 @@ pub async fn cli_rescan(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<b
     Ok(true)
 }
 
+/// 全进程共享的注册表实例（连接池复用；`from_env` 构造已 panic-free）。
+/// 每次命令新建 client 会丢弃 keep-alive 反复 TLS 握手，且构造点一旦
+/// panic 会让异步命令的 promise 永远挂起——这里两个问题一起关掉。
+static REGISTRY: std::sync::OnceLock<Arc<noterm_server::cli_registry::Registry>> =
+    std::sync::OnceLock::new();
+
+fn shared_registry() -> Arc<noterm_server::cli_registry::Registry> {
+    Arc::clone(REGISTRY.get_or_init(|| Arc::new(noterm_server::cli_registry::Registry::from_env())))
+}
+
 /// 查询工具的最新版本（注册表 → 引擎 set_latest → cli-event 推送）。
 /// 传 `key` 只查单个工具（卡片/详情入口），缺省查全部（TitleBar 全局 ⟳）。
 /// 异步触发即返回；网络只在此命令与 server 端点两处出现。
@@ -38,7 +48,7 @@ pub async fn cli_check_updates(
     key: Option<String>,
 ) -> CmdResult<()> {
     let engine = engine_of(&state);
-    let registry = Arc::new(noterm_server::cli_registry::Registry::from_env());
+    let registry = shared_registry();
     let keys = key.map(|k| vec![k]);
     tauri::async_runtime::spawn(async move {
         // GUI 手动检查不节流（用户意图明确）；HTTP/agent 入口才走 TTL 节流

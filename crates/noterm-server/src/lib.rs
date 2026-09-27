@@ -357,7 +357,11 @@ async fn cli_check_updates(
 }
 
 /// 一次最新版检查：按**版本来源**（VersionSource，与安装来源解耦）分组查询，
-/// 结果写回引擎（None = 未查到，显式覆盖旧值——重新检查后"未检查"是诚实状态）。
+/// 结果写回引擎。**只写确定性答案**（语义见 cli_registry::FetchOutcome）：
+/// 查到 → Some(版本)；确认不存在（404 等明确否定）→ None（显式覆盖——
+/// 重新检查后"没有更新源"是诚实状态）；**查询失败的键不写**——引擎里的
+/// 旧 latest 与旧 checked_at 原样保留，TTL 也就不会把失败工具挡在下次
+/// 重查门外（一次 Wi-Fi 抖动不能把已知最新版抹成"未检查"）。
 /// `keys` 过滤只查个别工具（单工具入口）；None = 全部。
 /// `force=false`（HTTP/agent 触发）时 TTL 节流：checked_at 在 6h 内的跳过，
 /// GitHub 未认证限流 60 次/时/IP，批量端点不能每次全量打过去；GUI 手动
@@ -410,18 +414,48 @@ pub async fn check_latest_once(
             .push(entry.tool.key.clone());
     }
     let mut latest: HashMap<String, Option<String>> = HashMap::new();
+    // 组间也并发（有界）：GitRepo 每个仓库自成一 组，curl 直装的工具多时
+    // 逐组串行 await 会把全量检查拖到分钟级（单组最坏 5s API + 10s
+    // ls-remote）。与单源内的 bounded_fetch 同一并发观：对外至多 4 路在途。
+    const GROUP_CONCURRENCY: usize = 4;
+    let mut set = tokio::task::JoinSet::new();
     for (target, ident_map) in by_target {
+        let registry = Arc::clone(registry);
         let idents: Vec<String> = ident_map.keys().cloned().collect();
-        let found = registry.fetch_latest(&target, &idents).await;
-        for (ident, tool_keys) in ident_map {
-            let value = found.get(&ident).cloned().flatten();
-            for key in tool_keys {
-                latest.insert(key, value.clone());
+        set.spawn(async move {
+            let found = registry.fetch_latest(&target, &idents).await;
+            (ident_map, found)
+        });
+        while set.len() >= GROUP_CONCURRENCY {
+            if let Some(Ok((ident_map, found))) = set.join_next().await {
+                merge_latest(&mut latest, ident_map, found);
             }
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok((ident_map, found)) = joined {
+            merge_latest(&mut latest, ident_map, found);
         }
     }
     if !latest.is_empty() {
         engine.set_cli_latest(latest);
+    }
+}
+
+/// 一组查询结果并入写入集：失败（结果映射里缺席）的 ident 直接跳过——
+/// 旧 latest 与旧 checked_at 原样保留，下次检查自然重查。
+fn merge_latest(
+    latest: &mut HashMap<String, Option<String>>,
+    ident_map: HashMap<String, Vec<String>>,
+    found: HashMap<String, Option<String>>,
+) {
+    for (ident, tool_keys) in ident_map {
+        let Some(value) = found.get(&ident) else {
+            continue;
+        };
+        for key in tool_keys {
+            latest.insert(key, value.clone());
+        }
     }
 }
 
@@ -440,6 +474,8 @@ struct CliInstallReport {
 
 /// Agent 安装上报（MCP 闭环）：只写归因记录，无任何系统写操作。
 /// `agent` 缺省归 "api"；上报字段最小化（不含命令原文与环境快照）。
+/// 字段在服务端统一 trim（与 MCP 路径口径一致）+ 长度上限（持有令牌的
+/// 调用方不该能把任意长字符串持久化进缓存档与 UI）。
 async fn cli_report_install(
     State(state): State<ApiState>,
     payload: Result<Json<CliInstallReport>, axum::extract::rejection::JsonRejection>,
@@ -448,16 +484,64 @@ async fn cli_report_install(
         Ok(p) => p,
         Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
     };
-    if report.name.trim().is_empty() {
-        return err(StatusCode::BAD_REQUEST, "invalid_input", "name 不能为空");
+    /// 字段规范化失败原因（小枚举——Result 的 Err 变体不该扛整个 Response）
+    #[derive(Clone, Copy)]
+    enum FieldError {
+        Empty,
+        TooLong,
     }
-    let agent = report.agent.unwrap_or_else(|| "api".to_string());
-    let attribution = state.engine.report_cli_install(
-        &report.name,
-        report.package.as_deref(),
-        report.version.as_deref(),
-        &agent,
-    );
+    impl FieldError {
+        fn response(self) -> Response {
+            match self {
+                Self::Empty => err(StatusCode::BAD_REQUEST, "invalid_input", "name 不能为空"),
+                Self::TooLong => err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "字段过长（≤256 字符）",
+                ),
+            }
+        }
+    }
+    /// 必填字段：trim 后 1..=256 字符（标识符都是短文本，256 足够宽裕；
+    /// 超长拒绝而非截断——截断的包名会认领到错工具）
+    fn norm_required(value: &str) -> Result<String, FieldError> {
+        const MAX: usize = 256;
+        let t = value.trim();
+        if t.is_empty() {
+            Err(FieldError::Empty)
+        } else if t.len() > MAX {
+            Err(FieldError::TooLong)
+        } else {
+            Ok(t.to_string())
+        }
+    }
+    /// 可选字段：空白归一为 None，其余同必填的上限约束
+    fn norm_optional(value: Option<&str>) -> Result<Option<String>, FieldError> {
+        match value.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(None),
+            Some(s) if s.len() <= 256 => Ok(Some(s.to_string())),
+            Some(_) => Err(FieldError::TooLong),
+        }
+    }
+    let name = match norm_required(&report.name) {
+        Ok(v) => v,
+        Err(e) => return e.response(),
+    };
+    let (package, version) = match (
+        norm_optional(report.package.as_deref()),
+        norm_optional(report.version.as_deref()),
+    ) {
+        (Ok(p), Ok(v)) => (p, v),
+        (Err(e), _) | (_, Err(e)) => return e.response(),
+    };
+    let agent = match norm_optional(report.agent.as_deref()) {
+        Ok(v) => v.unwrap_or_else(|| "api".to_string()),
+        Err(e) => return e.response(),
+    };
+    let attribution =
+        state
+            .engine
+            .report_cli_install(&name, package.as_deref(), version.as_deref(), &agent);
     ok(json!({ "recorded": true, "attribution": attribution, "source_hint": report.source }))
 }
 

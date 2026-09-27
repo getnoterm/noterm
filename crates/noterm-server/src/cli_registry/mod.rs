@@ -6,6 +6,11 @@
 //! 调度不动。base URL 可注入——测试指向本地桩，企业镜像环境可用环境变量
 //! 覆盖（`NOTERM_NPM_REGISTRY` 等）。
 //!
+//! **结果只含确定性答案**（见 [`FetchOutcome`]）：查到 / 确认不存在（404）
+//! 才进结果映射；网络失败/应答不可解析的键**缺席**——调用方据此保留引擎里
+//! 的旧 latest 与旧 checked_at，失败工具自然获得下次重查。一次 Wi-Fi 抖动
+//! 不把已知的最新版抹成"未检查"。
+//!
 //! 分派键是**版本来源**（`VersionSource`）而不是安装来源（2026-09 定案
 //! "安装来源与版本来源解耦"）：npm/pnpm/bun/npx 四种装法共用 npm registry；
 //! curl 直装的工具配上仓库地址走 githost；brew/cargo 各归各家 API。
@@ -23,6 +28,43 @@ use noterm_engine::VersionSource;
 const REQUEST_TIMEOUT_SECS: u64 = 5;
 /// 单源内并发上限：对公共注册表礼貌，也避免长尾
 const CONCURRENCY: usize = 4;
+/// 单个 HTTP 响应体上限（2 MB）：注册表应答都是小 JSON；异常超大的 body
+/// （路由错配/恶意服务）最多耗这么多内存，超出按本次失败处理
+pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// 单项查询结果三分：`Some(Some(v))` = 查到版本；`Some(None)` = 确认不存在
+/// （404 等注册表的明确否定）；`None` = 本次失败（断网/超时/限流/应答不可
+/// 解析）——真相未知，调用方必须保留旧值并允许下次重查。
+pub(crate) type FetchOutcome = Option<Option<String>>;
+
+/// HTTP client 构造：builder 失败（如系统代理环境解析异常）回落默认 client，
+/// 绝不 panic——构造点在 GUI 启动与异步命令路径上，panic 会带走整个壳。
+fn build_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_default()
+}
+
+/// 有界读取响应体，替代 `resp.json()` 的无界读入：Content-Length 已知超限
+/// 直接放弃；流式累计中途超限同样放弃。两者都按本次失败处理（不写回引擎）。
+pub(crate) async fn read_body_capped(mut resp: reqwest::Response) -> Option<Vec<u8>> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len as usize > MAX_BODY_BYTES)
+    {
+        return None;
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if buf.len() + chunk.len() > MAX_BODY_BYTES {
+            return None;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Some(buf)
+}
 
 pub struct Registry {
     http: reqwest::Client,
@@ -46,11 +88,7 @@ impl Registry {
         let env_or =
             |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_string());
         Self {
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-                .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .expect("reqwest client"),
+            http: build_http(),
             npm_base: env_or("NOTERM_NPM_REGISTRY", "https://registry.npmjs.org"),
             crates_base: env_or("NOTERM_CRATES_API", "https://crates.io/api/v1/crates"),
             brew_base: env_or("NOTERM_BREW_API", "https://formulae.brew.sh/api/formula"),
@@ -68,11 +106,7 @@ impl Registry {
     ) -> Self {
         let brew_base = brew_base.into();
         Self {
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-                .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .expect("reqwest client"),
+            http: build_http(),
             npm_base: npm_base.into(),
             crates_base: crates_base.into(),
             brew_cask_base: format!("{}/cask", brew_base.trim_end_matches("/formula")),
@@ -82,9 +116,12 @@ impl Registry {
         }
     }
 
-    /// 按版本来源查一批目标（包名或仓库身份）的最新版。返回 `ident → Some(最新版)
-    /// | None`；查不到/网络失败的值为 None（调用方据此显示"未检查/未知"，
-    /// 不阻塞整批）。GitRepo 组的 ident 恒为单个仓库，返回值映射给组内全部键。
+    /// 按版本来源查一批目标（包名或仓库身份）的最新版。返回 `ident → 最新版`
+    /// 的映射**只含确定性答案**：`Some(版本)` = 查到；`None` = 确认不存在
+    /// （404 等明确否定）。**查询失败的键不在映射里**——调用方据此保留旧
+    /// latest 与旧 checked_at，失败工具不受 TTL 阻塞、下次检查自然重查。
+    /// GitRepo 组的 ident 恒为单个仓库，确定性答案映射给组内全部键（整组
+    /// 失败 = 全部缺席）。
     pub async fn fetch_latest(
         &self,
         target: &VersionSource,
@@ -98,28 +135,36 @@ impl Registry {
                 brew::fetch_cask(&self.http, &self.brew_cask_base, idents).await
             }
             VersionSource::GitRepo { host, repo } => {
-                let found = githost::fetch_latest(
+                match githost::fetch_latest(
                     &self.http,
                     host,
                     repo,
                     &self.github_api,
                     self.github_token.as_deref(),
                 )
-                .await;
-                idents.iter().map(|i| (i.clone(), found.clone())).collect()
+                .await
+                {
+                    // 确定性答案才广播给组内全部键；整组失败 = 全部缺席（保留旧值待重查）
+                    Some(value) => idents
+                        .iter()
+                        .map(|i| (i.clone(), Some(value.clone())))
+                        .collect(),
+                    None => HashMap::new(),
+                }
             }
         }
     }
 }
 
-/// 有界并发执行一批异步请求（每源共用；失败项填 None 不拖垮整批）
+/// 有界并发执行一批异步请求（每源共用）。单项产出 [`FetchOutcome`]：
+/// 确定性答案才进结果映射，失败项缺席——既不拖垮整批，也不抹掉旧值。
 pub(crate) async fn bounded_fetch<F, Fut>(
     packages: &[String],
     make: F,
 ) -> HashMap<String, Option<String>>
 where
     F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = Option<String>> + Send + 'static,
+    Fut: std::future::Future<Output = FetchOutcome> + Send + 'static,
 {
     let mut set = tokio::task::JoinSet::new();
     let mut out = HashMap::new();
@@ -128,13 +173,44 @@ where
         let fut = make(pkg.clone());
         set.spawn(async move { (owned, fut.await) });
         while set.len() >= CONCURRENCY {
-            if let Some(Ok((pkg, ver))) = set.join_next().await {
-                out.insert(pkg, ver);
+            // Some(value) 同时接住两种确定性答案：查到（value=Some）与确认
+            // 不存在（value=None，404）；外层 None = 本次失败 → 缺席（保留
+            // 旧值待重查），不进映射
+            if let Some(Ok((pkg, Some(value)))) = set.join_next().await {
+                out.insert(pkg, value);
             }
         }
     }
-    while let Some(Ok((pkg, ver))) = set.join_next().await {
-        out.insert(pkg, ver);
+    // 收尾必须先接住全部 join 结果再按模式过滤——直接 `while let Some(Ok(
+    // (pkg, Some(v))))` 会在撞到第一个失败项时终止循环，其后完成的成功项
+    // 全部丢失（结果随任务完成顺序漂移，实测踩过）
+    while let Some(joined) = set.join_next().await {
+        if let Ok((pkg, Some(value))) = joined {
+            out.insert(pkg, value);
+        }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// bounded_fetch 三态单测：Some(Some) 查到 / Some(None) 确认不存在（404，
+    /// 必须以 None 值进映射） / None 失败（缺席）——上层据此保旧值
+    #[tokio::test]
+    async fn bounded_fetch_three_state() {
+        let pkgs: Vec<String> = ["hit", "gone", "fail"].map(str::to_string).to_vec();
+        let out = bounded_fetch(&pkgs, |p| async move {
+            match p.as_str() {
+                "hit" => Some(Some("1.0.0".to_string())),
+                "gone" => Some(None),
+                _ => None,
+            }
+        })
+        .await;
+        assert_eq!(out.get("hit"), Some(&Some("1.0.0".to_string())));
+        assert_eq!(out.get("gone"), Some(&None), "确认不存在必须以 None 值在场");
+        assert_eq!(out.get("fail"), None, "失败必须缺席");
+    }
 }

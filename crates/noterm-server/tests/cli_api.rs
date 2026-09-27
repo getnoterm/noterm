@@ -296,3 +296,274 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         "强制检查刷新时间戳"
     );
 }
+
+/// 带自定义 Origin / 原始 body 的请求（现有 call 助手不支持额外 header）
+async fn raw_call(
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    origin: Option<&str>,
+    body: &str,
+) -> (axum::http::StatusCode, Value) {
+    let mut builder = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header("x-noterm-token", t);
+    }
+    if let Some(o) = origin {
+        builder = builder.header("origin", o);
+    }
+    if !body.is_empty() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let request = builder
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = app().clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let json = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, json)
+}
+
+/// 跨站防护覆盖 CLI 写端点：持有令牌也拦——浏览器会自动带 Origin，
+/// 恶意网页拿不到自定义 header 里的令牌，但防的是令牌泄漏后的纵深
+#[tokio::test]
+async fn install_report_rejects_cross_site_origin() {
+    let (status, body) = raw_call(
+        "POST",
+        "/api/cli/installations",
+        Some(TOKEN),
+        Some("https://evil.example"),
+        r#"{ "name": "newcli" }"#,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], json!("cross_site_origin"));
+}
+
+/// 畸形 JSON body → 400 invalid_body（不是 500/裸 422 泄漏）
+#[tokio::test]
+async fn install_report_malformed_body_rejected() {
+    let (status, body) = raw_call(
+        "POST",
+        "/api/cli/installations",
+        Some(TOKEN),
+        None,
+        "{ not json",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], json!("invalid_body"));
+}
+
+/// 上报字段规范化：服务端 trim（空白名拒绝、空白可选字段归 None 不建存根）
+#[tokio::test]
+async fn install_report_trims_and_caps_fields() {
+    let shared = app();
+    let (status, _) = call_on(
+        &shared,
+        "POST",
+        "/api/cli/installations",
+        Some(TOKEN),
+        Some(json!({ "name": "  spaced  ", "package": "   ", "agent": "  Bot  " })),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let (_, list) = call_on(&shared, "GET", "/api/cli", Some(TOKEN), None).await;
+    let tools = list["data"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools[0]["tool"]["name"],
+        json!("spaced"),
+        "name 落库前 trim"
+    );
+    assert_eq!(
+        tools[0]["tool"]["package"],
+        Value::Null,
+        "空白可选字段归一为 None"
+    );
+    assert_eq!(
+        tools[0]["tool"]["attribution"]["agent"],
+        json!("Bot"),
+        "agent 落库前 trim"
+    );
+
+    // 超长字段拒绝（不截断——截断的包名会认领到错工具）
+    let long = "x".repeat(257);
+    let (status, body) = call_on(
+        &shared,
+        "POST",
+        "/api/cli/installations",
+        Some(TOKEN),
+        Some(json!({ "name": long })),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], json!("invalid_input"));
+}
+
+/// registry 层三态语义：200 查到 / 404 确认不存在（None 值进映射）/
+/// 5xx 真相未知（缺席）——上层 check_latest_once 据此保旧值
+#[tokio::test]
+async fn fetch_latest_three_state_semantics() {
+    let app = Router::new().route(
+        "/npm/{pkg}/latest",
+        get(
+            |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
+                match pkg.as_str() {
+                    "bad" => (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "boom".to_string(),
+                    ),
+                    "gone" => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()),
+                    _ => (
+                        axum::http::StatusCode::OK,
+                        "{\"version\":\"9.9.9\"}".to_string(),
+                    ),
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Registry::with_bases(
+        format!("http://{addr}/npm"),
+        format!("http://{addr}/crates"),
+        format!("http://{addr}/formula"),
+    );
+    let found = registry
+        .fetch_latest(
+            &VersionSource::NpmRegistry,
+            &["good".to_string(), "bad".to_string(), "gone".to_string()],
+        )
+        .await;
+    assert_eq!(
+        found.get("good").cloned().flatten().as_deref(),
+        Some("9.9.9")
+    );
+    assert_eq!(found.get("bad"), None, "5xx 失败缺席");
+    assert_eq!(
+        found.get("gone"),
+        Some(&None),
+        "404 是确定性否定，必须以 None 进映射"
+    );
+}
+
+/// latest 三态语义（P1 回归锁）：200 → 写入新值；5xx（真相未知）→ 旧
+/// latest 与旧 checked_at 原样保留（TTL 不拦重查）；404（确认不存在）
+/// → 覆盖为 None 且刷新时间戳。一次网络抖动不能把已知最新版抹成"未检查"。
+#[tokio::test]
+async fn check_latest_failure_preserves_known_latest() {
+    fn npm_tool(key: &str, name: &str, package: &str) -> noterm_engine::CliTool {
+        noterm_engine::CliTool {
+            key: key.into(),
+            name: name.into(),
+            path: String::new(),
+            source: noterm_engine::CliSource::Npm,
+            package: Some(package.into()),
+            bins: None,
+            version: Some("1.0.0".into()),
+            latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            installed_at_ms: None,
+            cask: false,
+            help_cmds: None,
+            attribution: noterm_engine::Attribution::unknown(),
+        }
+    }
+
+    let app = Router::new().route(
+        "/npm/{pkg}/latest",
+        get(
+            |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
+                match pkg.as_str() {
+                    "bad" => (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "boom".to_string(),
+                    ),
+                    "gone" => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()),
+                    _ => (
+                        axum::http::StatusCode::OK,
+                        "{\"version\":\"9.9.9\"}".to_string(),
+                    ),
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Arc::new(Registry::with_bases(
+        format!("http://{addr}/npm"),
+        format!("http://{addr}/crates"),
+        format!("http://{addr}/formula"),
+    ));
+
+    let engine = Arc::new(Engine::new(None));
+    // 一把进：逐个 seed 会互相清掉（apply_scan 语义是"没扫到的移除"）
+    engine.seed_cli_tools([
+        npm_tool("npm:good:good", "good", "good"),
+        npm_tool("npm:bad:bad", "bad", "bad"),
+        npm_tool("npm:gone:gone", "gone", "gone"),
+    ]);
+    // 预置已知 latest（模拟上一轮成功检查的结果）
+    engine.set_cli_latest(
+        [
+            ("npm:bad:bad".to_string(), Some("1.5.0".to_string())),
+            ("npm:gone:gone".to_string(), Some("2.0.0".to_string())),
+        ]
+        .into(),
+    );
+    let before = engine.cli_snapshot();
+    let bad_before = before
+        .tools
+        .iter()
+        .find(|t| t.tool.key == "npm:bad:bad")
+        .unwrap()
+        .tool
+        .checked_at_ms
+        .expect("预置检查应盖时间戳");
+
+    check_latest_once(&engine, &registry, None, true).await;
+
+    let snap = engine.cli_snapshot();
+    let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
+    // 200：正常写入
+    assert_eq!(
+        by_key("npm:good:good").tool.latest.as_deref(),
+        Some("9.9.9")
+    );
+    // 5xx：真相未知 → 旧值原样保留（latest 与 checked_at 都不动）
+    assert_eq!(
+        by_key("npm:bad:bad").tool.latest.as_deref(),
+        Some("1.5.0"),
+        "瞬时失败不清已知 latest"
+    );
+    assert_eq!(
+        by_key("npm:bad:bad").tool.checked_at_ms,
+        Some(bad_before),
+        "失败不盖时间戳——TTL 不会把失败工具拦在重查门外"
+    );
+    // 404：确认不存在 → 诚实清空并刷新时间戳
+    assert_eq!(by_key("npm:gone:gone").tool.latest, None);
+    assert!(
+        by_key("npm:gone:gone").tool.checked_at_ms.unwrap() >= bad_before,
+        "确认不存在刷新时间戳"
+    );
+}

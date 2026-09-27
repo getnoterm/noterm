@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::bounded_fetch;
+use super::{bounded_fetch, read_body_capped};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
@@ -20,11 +20,20 @@ pub(crate) async fn fetch(
         async move {
             let url = format!("{base}/{pkg}.json");
             let resp = http.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
+            match resp.status() {
+                // 404 = 确认 formula 不存在（确定性否定，覆盖旧值）
+                reqwest::StatusCode::NOT_FOUND => return Some(None),
+                s if s.is_success() => {}
+                // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
+                _ => return None,
             }
-            let body: serde_json::Value = resp.json().await.ok()?;
-            body["versions"]["stable"].as_str().map(str::to_string)
+            let bytes = read_body_capped(resp).await?;
+            let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            // 200 却没有 stable 字段属异常应答 → 失败（不当作"确认不存在"）
+            body["versions"]["stable"]
+                .as_str()
+                .map(str::to_string)
+                .map(Some)
         }
     })
     .await
@@ -43,14 +52,20 @@ pub(crate) async fn fetch_cask(
         async move {
             let url = format!("{base}/{pkg}.json");
             let resp = http.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
+            match resp.status() {
+                // 404 = 确认 cask 不存在（确定性否定，覆盖旧值）
+                reqwest::StatusCode::NOT_FOUND => return Some(None),
+                s if s.is_success() => {}
+                // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
+                _ => return None,
             }
-            let body: serde_json::Value = resp.json().await.ok()?;
+            let bytes = read_body_capped(resp).await?;
+            let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
             let raw = body["version"]
                 .as_str()
                 .or_else(|| body["versions"]["stable"].as_str())?;
-            Some(raw.split(',').next().unwrap_or(raw).to_string())
+            Some(Some(raw.split(',').next().unwrap_or(raw).to_string()))
         }
     })
     .await
