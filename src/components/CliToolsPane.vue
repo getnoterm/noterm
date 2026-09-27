@@ -690,12 +690,38 @@ async function onAttrFixSave(choice: "mine" | "ai" | "unknown", agent: string) {
   }
 }
 
+// ---------- 动作输出卡（更新/卸载/自定义命令的实时尾巴；冷开回填引擎留档） ----------
+const actionLog = computed(() =>
+  selectedKey.value ? store.actionLogs[selectedKey.value] : undefined,
+)
+/** 动作种类 → 徽章/菜单同款文案键 */
+const ACTION_KIND_LABEL: Record<string, MessageKey> = {
+  check: "cli.checkUpdates",
+  update: "cli.update",
+  uninstall: "cli.uninstall",
+}
+const actionLogBox = ref<HTMLElement | null>(null)
+// 执行中尾巴自动贴底（用户手动上滚浏览历史时不打扰——只在 running 时贴）
+watch(
+  () => {
+    const log = actionLog.value
+    return log?.running ? log.text.length : -1
+  },
+  () =>
+    void nextTick(() => {
+      const el = actionLogBox.value
+      if (el) el.scrollTop = el.scrollHeight
+    }),
+)
+
 // ---------- 子命令卡数据（--help 按需拉取；结果缓存进引擎经事件回流） ----------
 // 只在详情打开且无缓存时拉一次；硬失败（工具不支持 --help）本会话不重试
 const helpAttempted = new Set<string>()
 
 watch(selectedKey, (key) => {
   if (!key) return
+  // 动作输出卡冷开补齐（本地无尾巴时拉引擎留档；有尾巴说明事件已在流）
+  void store.backfillActionLog(key)
   const entry = store.tools.find((e) => e.tool.key === key)
   if (!entry || entry.tool.help_cmds !== undefined || helpAttempted.has(key)) return
   helpAttempted.add(key)
@@ -977,9 +1003,27 @@ defineExpose({
         <!-- 右栏（对齐 DetailLiveRail 卡片语言）：包是什么 + 版本来源仓库 +
              常用指令（可复制）。独立工具配了仓库或自定义命令时也出栏 -->
         <aside
-          v-if="selected.tool.package || selected.repo_url || railCommands.length > 0"
+          v-if="selected.tool.package || selected.repo_url || railCommands.length > 0 || actionLog"
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
+          <!-- 动作输出（更新/卸载/自定义命令）：置顶——执行期是右栏最要紧的
+               内容；执行中标题带 spinner，结束保留终态供回看 -->
+          <section
+            v-if="actionLog"
+            class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
+          >
+            <h3 class="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.actionLogTitle") }}
+              <span class="inline-flex items-center gap-1 text-[11px] font-normal text-ink-secondary">
+                <Loader2 v-if="actionLog.running" class="h-3 w-3 animate-spin" aria-hidden="true" />
+                {{ t(ACTION_KIND_LABEL[actionLog.kind] ?? "cli.update") }}
+              </span>
+            </h3>
+            <div
+              ref="actionLogBox"
+              class="max-h-40 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink-secondary select-text"
+            >{{ actionLog.text || "—" }}</div>
+          </section>
           <section v-if="railCommands.length > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.cmdCard") }}</h3>
             <div class="space-y-1">

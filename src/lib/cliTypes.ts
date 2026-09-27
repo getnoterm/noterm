@@ -104,3 +104,19 @@ export interface CliUserPatch {
   /** 版本来源仓库（github.com/o/r 等，可缺 scheme）；空串 = 清除（回退自动层） */
   repo_url?: string
 }
+
+/** 某工具最近一次动作的输出留档（引擎内存尾巴） */
+export interface CliActionLog {
+  kind: "check" | "update" | "uninstall" | string
+  running: boolean
+  text: string
+  updated_at_ms?: number
+}
+
+/** 动作输出事件（逐块广播；begin 为 running=true 且空文本） */
+export interface CliActionLogEvent {
+  key: string
+  kind: string
+  text: string
+  running: boolean
+}

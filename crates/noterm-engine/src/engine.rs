@@ -235,6 +235,18 @@ impl Engine {
 
     // ---------- CLI 工具清单域（平行域委托；语义见 cli 模块文档） ----------
 
+    /// 动作输出实时订阅（壳层转发为 cli-action-log 全局事件）
+    pub fn subscribe_cli_logs(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::cli::CliActionLogEvent> {
+        self.cli.subscribe_logs()
+    }
+
+    /// 某工具最近一次动作的输出留档（详情页冷开时补齐尾巴）
+    pub fn cli_action_log(&self, key: &str) -> Option<crate::cli::CliActionLog> {
+        self.cli.action_log(key)
+    }
+
     pub fn cli_snapshot(&self) -> crate::cli::CliSnapshot {
         self.cli.snapshot()
     }
@@ -464,7 +476,19 @@ impl Engine {
         self.cli.bump_event();
 
         let path = crate::shellenv::shell_path().await;
-        let result = Self::spawn_cli_action(&cmd, &path).await;
+        let kind = if action == crate::cli::action::CliAction::Update {
+            "update"
+        } else {
+            "uninstall"
+        };
+        self.cli.begin_action_log(key, kind);
+        let cli = &self.cli;
+        let sink_key = key.to_string();
+        let result = Self::spawn_cli_action(&cmd, &path, move |bytes| {
+            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
+        })
+        .await;
+        self.cli.end_action_log(key);
         self.cli.active_actions.remove(key);
         // 动作登记清了必须有事件兜底：重扫无变化时 apply_scan 不 bump，
         // 没有这一下 spinner 会永远挂着
@@ -556,7 +580,16 @@ impl Engine {
         }
         let path = crate::shellenv::shell_path().await;
         let timeout = if is_update { 300 } else { 30 };
-        let result = Self::spawn_shell_command(&cmd, &path, timeout).await;
+        // 动作输出留档与广播：check 只跑 30s 也记录（完整输出比 toast 第一行有用）
+        let kind = if is_update { "update" } else { "check" };
+        self.cli.begin_action_log(key, kind);
+        let cli = &self.cli;
+        let sink_key = key.to_string();
+        let result = Self::spawn_shell_command(&cmd, &path, timeout, move |bytes| {
+            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
+        })
+        .await;
+        self.cli.end_action_log(key);
         if is_update {
             self.cli.active_actions.remove(key);
             // 动作登记清了必须有事件兜底（重扫无变化时不 bump，spinner 会挂）
@@ -592,10 +625,11 @@ impl Engine {
         cmd: &str,
         path_env: &str,
         timeout_secs: u64,
+        on_chunk: impl FnMut(Vec<u8>) + Send,
     ) -> Result<String, String> {
         let mut proc = tokio::process::Command::new("/bin/sh");
         proc.arg("-c").arg(cmd).env("PATH", path_env);
-        let out = match crate::cli::scan::run_child(proc, timeout_secs).await {
+        let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
                 return Err(format!("命令执行超时（{timeout_secs} 秒）：{cmd}"));
@@ -632,10 +666,11 @@ impl Engine {
     async fn spawn_cli_action(
         cmd: &crate::cli::action::ActionCommand,
         path_env: &str,
+        on_chunk: impl FnMut(Vec<u8>) + Send,
     ) -> Result<(), String> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
-        let out = match crate::cli::scan::run_child(proc, 180).await {
+        let out = match crate::cli::scan::run_child_streaming(proc, 180, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
                 return Err(format!("{} 执行超时（3 分钟）", cmd.program));
@@ -1646,6 +1681,72 @@ mod tests {
         let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
         assert_eq!(actions, vec!["start"]);
         assert!(events[0].detail.is_some());
+    }
+
+    /// 动作输出留档与流式广播：多行输出的自定义检查命令 → 留档含全部输出、
+    /// running 落 false、订阅端按序收到 begin/块/end
+    #[tokio::test]
+    async fn cli_action_log_records_and_broadcasts() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let key = "demo:bin:t2:/bin2".to_string();
+        let t = crate::cli::CliTool {
+            key: key.clone(),
+            name: "t2".into(),
+            path: "/bin/t2".into(),
+            source: crate::cli::CliSource::Standalone,
+            package: None,
+            bins: None,
+            version: Some("1.0.0".into()),
+            latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            help_cmds: None,
+            cask: false,
+            installed_at_ms: None,
+            attribution: crate::cli::Attribution::unknown(),
+        };
+        engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
+        engine.cli_set_user(
+            &key,
+            crate::cli::CliUserPatch {
+                check_cmd: Some("printf 'l1\nl2\n'".into()),
+                ..Default::default()
+            },
+        );
+
+        let mut rx = engine.subscribe_cli_logs();
+        let out = engine
+            .clone()
+            .run_cli_user_command(&key, true)
+            .await
+            .unwrap();
+        assert!(out.contains("l1"), "命令结果照旧返回：{out}");
+
+        let log = engine.cli_action_log(&key).expect("动作输出留档在");
+        assert_eq!(log.kind, "check");
+        assert!(!log.running, "结束后 running=false");
+        assert!(
+            log.text.contains("l1") && log.text.contains("l2"),
+            "留档含全部输出"
+        );
+
+        let (mut saw_begin, mut saw_chunk, mut saw_end) = (false, false, false);
+        while let Ok(ev) = rx.try_recv() {
+            if ev.key != key {
+                continue;
+            }
+            if ev.running && ev.text.is_empty() {
+                saw_begin = true;
+            } else if ev.running {
+                saw_chunk = true;
+            } else {
+                saw_end = true;
+            }
+        }
+        assert!(saw_begin, "begin 事件（running=true 空文本）");
+        assert!(saw_chunk, "输出块事件");
+        assert!(saw_end, "end 事件（running=false）");
     }
 
     #[tokio::test]

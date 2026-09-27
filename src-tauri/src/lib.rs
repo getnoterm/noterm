@@ -249,6 +249,15 @@ fn set_locale(
     Ok(())
 }
 
+/// 某工具最近一次动作的输出留档（详情页「动作输出」卡冷开时补齐）
+#[tauri::command]
+fn cli_action_log(
+    state: tauri::State<'_, Mutex<AppState>>,
+    key: String,
+) -> Option<noterm_engine::cli::CliActionLog> {
+    engine_of(&state).cli_action_log(&key)
+}
+
 // ---------- 终端集成（terminal.rs；仅 GUI 入口的动作，见模块头注释） ----------
 
 /// 设置页「终端」下拉的数据源：检测到的终端 + 当前默认
@@ -606,6 +615,25 @@ pub fn run() {
                 }
             });
 
+            // CLI 动作输出（更新/卸载/自定义命令的实时尾巴）：独立通道——
+            // 输出块不该触发清单重拉；积压丢块由前端冷开时经 cli_action_log 补齐
+            let cli_log_rx = engine.subscribe_cli_logs();
+            let cli_log_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut rx = cli_log_rx;
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let _ = cli_log_handle.emit("cli-action-log", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            eprintln!("CLI 动作输出广播积压，丢弃 {n} 块；留档可补齐")
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
             // 系统通知（P1）：状态"变为" Error（启动失败 / 崩溃）或进入 Running
             // （启动成功 / 自动恢复）时发系统级通知；持续停留的状态不重复打扰。
             let notify_engine = Arc::clone(&engine);
@@ -843,6 +871,7 @@ pub fn run() {
             cli_run_action,
             cli_fetch_help,
             cli_run_user_command,
+            cli_action_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

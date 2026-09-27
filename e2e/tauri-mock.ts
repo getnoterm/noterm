@@ -103,6 +103,8 @@ export function installTauriMock(state: MockState): void {
         return true
       case "cli_fetch_help":
         return []
+      case "cli_action_log":
+        return null
       case "cli_check_updates": {
         // 模拟引擎语义：单工具检查落地必刷 checked_at（set_latest 恒盖时间戳），
         // 前端的落地判定以此为据——不写数据只广播事件，spinner 会正确地等到超时
