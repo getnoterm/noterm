@@ -109,6 +109,8 @@ export interface CliUserPatch {
 export interface CliActionLog {
   kind: "check" | "update" | "uninstall" | string
   running: boolean
+  /** 结局（null = 进行中；成功卡随 end 收起，失败卡长驻） */
+  ok: boolean | null
   text: string
   updated_at_ms?: number
 }
@@ -119,4 +121,5 @@ export interface CliActionLogEvent {
   kind: string
   text: string
   running: boolean
+  ok: boolean | null
 }
