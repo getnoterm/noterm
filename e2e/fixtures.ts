@@ -157,6 +157,10 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
     if (msg.type() === "error") console.error(`[console.error] ${msg.text()}`)
   })
   await page.goto("/")
+  // 挂载就绪屏障：首个演示项目可见 = App onMounted 的 IPC 初始化链走完、
+  // 画廊首渲染落地。没有这道屏障，紧随其后的 emit（menu-action 等）可能
+  // 早于监听注册被 mock 静默丢弃，偶发截图红
+  await page.getByText("演示 API 服务").first().waitFor({ state: "visible" })
   if (freeze) {
     // 截图稳定性：禁 CSS 过渡/动画（reducedMotion 管媒体查询与 View Transitions）
     await page.addStyleTag({

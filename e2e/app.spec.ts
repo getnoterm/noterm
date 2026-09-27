@@ -37,7 +37,6 @@ test.describe("CLI 工具域", () => {
   test.beforeEach(async ({ app }) => {
     // 侧栏"工具"分组标题不可点；域切换走导航项"全部工具"
     await app.page.getByRole("button", { name: "工具", exact: true }).click()
-    await app.page.getByRole("button", { name: "工具", exact: true }).click()
     await app.page.getByText("全部工具").click()
     await expect(app.page.getByText("gh")).toBeVisible()
   })
