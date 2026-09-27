@@ -214,6 +214,67 @@ describe("CliToolsPane 渲染", () => {
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
   })
+
+  it("Space 激活卡片（role=button 语义：不只 Enter）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const card = wrapper.find("article")
+    expect(card.attributes("role")).toBe("button")
+    await card.trigger("keydown", { key: " " })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.infoSource")) // Space 与 Enter 同路径进详情
+  })
+
+  it("归因 sheet：window 级 Esc 关闭 sheet，且不连带关掉详情", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    await wrapper
+      .findAll("button")
+      .find((b) => b.attributes("title") === t("cli.attribEditHint"))
+      ?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).toContain(t("cli.attrFixTitle"))
+
+    // sheet Teleport 到 body，Esc 必须由 window 级监听接住（挂 pane 根 div
+    // 收不到——2026-09-27 评审修复）；同时 pane 的详情关闭监听须放行
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).not.toContain(t("cli.attrFixTitle"))
+    expect(wrapper.text()).toContain(t("cli.infoSource")) // sheet 的 Esc 不吃掉详情
+    wrapper.unmount()
+  })
+
+  it("无匹配文案说「工具」而不是复用项目域的「项目」", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "zzz不存在的工具", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.noMatch", { query: "zzz不存在的工具" }))
+  })
 })
 
 it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_action", async () => {

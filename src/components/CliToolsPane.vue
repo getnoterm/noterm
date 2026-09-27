@@ -11,13 +11,13 @@
  */
 import { Loader2, Pin, RefreshCw, Sparkles, Wrench } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
-import { computed, nextTick, onUnmounted, ref, watch } from "vue"
-// 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被
-// "优化"成 type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
+// biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
+import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
-import InfoTip from "@/components/InfoTip.vue"
-import type { CliEntry, CliSource, CliStatus, CliTool, ManualAttribution } from "@/lib/cliTypes"
+import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
+import type { CliEntry, CliStatus, CliTool } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { openExternal, revealInFinder } from "@/lib/opener"
@@ -64,19 +64,7 @@ const selected = computed<CliEntry | null>(
   () => store.tools.find((e) => e.tool.key === selectedKey.value) ?? null,
 )
 
-// ---------- 来源元数据 ----------
-const SOURCE_META: Record<CliSource, { label: string; color: string }> = {
-  homebrew: { label: "Homebrew", color: "text-src-brew" },
-  npm: { label: "npm", color: "text-src-npm" },
-  pnpm: { label: "pnpm", color: "text-src-npm" },
-  bun: { label: "Bun", color: "text-src-npm" },
-  cargo: { label: "Cargo", color: "text-src-cargo" },
-  pipx: { label: "pipx", color: "text-src-plain" },
-  go: { label: "Go", color: "text-src-plain" },
-  npx: { label: "npx", color: "text-src-plain" },
-  standalone: { label: "独立安装", color: "text-src-plain" },
-  unknown: { label: "未知来源", color: "text-src-plain" },
-}
+// ---------- 来源元数据（标签/文字色/圆点色统一走 cliSources.ts 权威表） ----------
 
 // ---------- 状态文案与点色（状态只回答版本问题；时间态已移除） ----------
 const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls: string }> = {
@@ -100,7 +88,7 @@ const filtered = computed(() => {
     )
   else if (props.filter.startsWith("src:")) {
     const tag = props.filter.slice(4)
-    list = list.filter((e) => e.tool.source === tag || sourceTag(e.tool.source) === tag)
+    list = list.filter((e) => e.tool.source === tag || cliSourceGroupTag(e.tool.source) === tag)
   }
   const q = props.search.trim().toLowerCase()
   if (q) {
@@ -192,21 +180,6 @@ function openRepoLink() {
   if (url) void openExternal(url)
 }
 
-function sourceTag(source: CliSource): string {
-  // 与侧栏来源分组一致的对齐键（engine 的 source 是 serde snake_case）
-  const known: Partial<Record<CliSource, string>> = {
-    homebrew: "homebrew",
-    npm: "npm",
-    pnpm: "pnpm",
-    bun: "bun",
-    cargo: "cargo",
-    pipx: "pipx",
-    go: "go",
-    npx: "npx",
-  }
-  return known[source] ?? "standalone"
-}
-
 // ---------- 相对时间 ----------
 function relDate(ms?: number): string {
   if (!ms) return ""
@@ -280,7 +253,11 @@ const checkingKey = ref<string | null>(null)
 let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
 
 /** 单工具检查（卡片/详情入口）：只查它，不惊动其余工具。
- *  有更新源 → 查注册表；无更新源但配置了自定义检查命令 → 跑它（结果 toast） */
+ *  有更新源 → 查注册表（异步：结果经 cli-event 回流，由下方 watch 熄灭
+ *  spinner，15s 兜底）；无更新源但配置了自定义检查命令 → 同步跑完即出
+ *  结果 toast，必须当场熄灭——引擎只在输出能解析出版本号时才广播事件
+ *  （engine.rs run_cli_user_command），解析不了/命令失败都不回流，
+ *  靠 watch 等会把按钮白转 15 秒（2026-09-27 评审修复） */
 async function checkOne(entry: CliEntry) {
   if (checkingKey.value) return
   checkingKey.value = entry.tool.key
@@ -290,15 +267,20 @@ async function checkOne(entry: CliEntry) {
     } else if (entry.check_cmd) {
       const result = await store.runUserCommand(entry.tool.key, "check")
       toasts.push(t("cli.checkResult", { result }))
+      checkingKey.value = null
+      return
     } else {
       checkingKey.value = null
       return
     }
   } catch {
+    // 失败已 toast，不能让 spinner 挂到兜底超时
+    checkingKey.value = null
     toasts.push(t("cli.checkFailed"), "error")
+    return
   }
-  clearTimeout(checkingKeyTimer)
   // 兜底：网络慢于 15s 时别让按钮一直转（单请求注册表超时 5s）
+  clearTimeout(checkingKeyTimer)
   checkingKeyTimer = setTimeout(() => (checkingKey.value = null), 15_000)
 }
 
@@ -526,8 +508,11 @@ const detailCtx = computed(() => {
   }
 })
 watch(detailCtx, (v) => emit("detail-change", v))
-// 组件卸载（域切走）时语境残留会让 TitleBar 卡在详情态
-onUnmounted(() => emit("detail-change", null))
+// 组件卸载（域切走）时语境残留会让 TitleBar 卡在详情态；兜底定时器一并清
+onUnmounted(() => {
+  emit("detail-change", null)
+  clearTimeout(checkingKeyTimer)
+})
 
 // ---------- 备注（点击值区直接进入编辑，失焦/回车自动保存，Esc 放弃） ----------
 const noteEditing = ref(false)
@@ -552,43 +537,23 @@ function cancelNoteEdit() {
   noteEditing.value = false
 }
 
-// ---------- 归因修正 sheet ----------
+// ---------- 归因修正 sheet（表单与焦点管理在 CliAttrFixSheet，此处只留开关与保存语义） ----------
 const attrFixOpen = ref(false)
-const attrChoice = ref<"mine" | "ai" | "unknown">("mine")
-const attrAgentName = ref("")
-const attrChoices = computed(
-  () =>
-    [
-      { id: "mine", label: t("cli.attrMine"), desc: t("cli.attrMineDesc") },
-      { id: "ai", label: t("cli.attrAi"), desc: t("cli.attrAiDesc") },
-      { id: "unknown", label: t("cli.attrUnknown"), desc: t("cli.attrUnknownDesc") },
-    ] as const,
-)
 
-function openAttrFix(tool: CliTool) {
-  if (tool.attribution.kind === "agent" || tool.attribution.kind === "manual_ai") {
-    attrChoice.value = "ai"
-  } else if (tool.attribution.kind === "unknown") {
-    attrChoice.value = "unknown"
-  } else {
-    attrChoice.value = "mine"
-  }
-  attrAgentName.value = tool.attribution.agent ?? ""
+function openAttrFix() {
   attrFixOpen.value = true
 }
 
-async function saveAttrFix() {
-  // 「不确定」= 清除人工归因：走显式 clear_attribution（null 会变成"不改动"）
-  if (attrChoice.value === "unknown") {
-    await setUser({ clear_attribution: true })
-  } else {
-    const attribution: ManualAttribution =
-      attrChoice.value === "mine"
-        ? "mine"
-        : { ai: { agent: attrAgentName.value.trim() || undefined } }
-    await setUser({ attribution })
-  }
+async function onAttrFixSave(choice: "mine" | "ai" | "unknown", agent: string) {
   attrFixOpen.value = false
+  // 「不确定」= 清除人工归因：走显式 clear_attribution（null 会变成"不改动"）
+  if (choice === "unknown") {
+    await setUser({ clear_attribution: true })
+  } else if (choice === "mine") {
+    await setUser({ attribution: "mine" })
+  } else {
+    await setUser({ attribution: { ai: { agent: agent.trim() || undefined } } })
+  }
 }
 
 // ---------- 子命令卡数据（--help 按需拉取；结果缓存进引擎经事件回流） ----------
@@ -636,13 +601,21 @@ async function closeDetail() {
   transitioningKey.value = null
 }
 
-function onPaneKeydown(ev: KeyboardEvent) {
-  if (ev.key !== "Escape" || noteEditing.value) return
-  // 卸载确认框自管 Esc（ConfirmDialog 内建）；归因 sheet 的 Esc 在这里收
-  if (uninstallTarget.value) return
-  if (attrFixOpen.value) attrFixOpen.value = false
-  else if (selectedKey.value) void closeDetail()
+/** Esc 关详情（window 级）：WKWebView 点击不保证落焦（AGENTS.md 四坑），
+ *  焦点丢回 body 时 pane 根 div 的 keydown 根本收不到——项目域同理走
+ *  App 的 document 级 onGlobalKeydown，本域自持同款兜底。
+ *  叠层闸门：sheet/确认框开着时 Esc 归它们（各自 isTopmost 仲裁；本监听
+ *  注册在先、先触发，须先放行）；备注编辑中的 Esc 由 input 的 .stop 截留。 */
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key !== "Escape") return
+  if (attrFixOpen.value || uninstallTarget.value || noteEditing.value) return
+  if (selectedKey.value) {
+    e.preventDefault()
+    void closeDetail()
+  }
 }
+onMounted(() => window.addEventListener("keydown", onWindowKeydown))
+onBeforeUnmount(() => window.removeEventListener("keydown", onWindowKeydown))
 
 defineExpose({
   checkAll,
@@ -659,7 +632,9 @@ defineExpose({
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none" tabindex="0" @keydown="onPaneKeydown">
+  <!-- tabindex 保留作空白点击的焦点沉降（WKWebView 点非聚焦骨架时落最近可
+       聚焦祖先，避免丢回 body 死键）；Esc 走 window 级 onWindowKeydown -->
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none" tabindex="0">
     <!-- 工具详情：与清单互斥渲染（对齐 App 画廊↔ServiceDetail 模式）——
          内容层 token 是 vibrancy 半透明色，叠加式浮层会把清单透出来叠字，
          必须让清单卸载、详情独占文档流。形变锚点 .vt-cli-card 与卡片同组，
@@ -719,14 +694,14 @@ defineExpose({
           <div class="divide-y divide-[0.5px] divide-hairline">
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoSource") }}</span>
-              <span class="break-all text-[13px] font-medium" :class="SOURCE_META[selected.tool.source].color">
-                {{ SOURCE_META[selected.tool.source].label }}
+              <span class="break-all text-[13px] font-medium" :class="cliSourceMeta(selected.tool.source).text">
+                {{ t(cliSourceMeta(selected.tool.source).label) }}
               </span>
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
               <span v-if="selected.tool.package" class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
-              <span v-else class="text-[12.5px] text-ink-muted">—（独立二进制）</span>
+              <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.noBinaryPackage") }}</span>
             </div>
             <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
                  仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
@@ -779,7 +754,7 @@ defineExpose({
                 type="button"
                 class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left text-[13px] text-ink hover:bg-fill-hover"
                 :title="t('cli.attribEditHint')"
-                @click="openAttrFix(selected.tool)"
+                @click="openAttrFix()"
               >
                 {{ attribDetail(selected.tool) }}
               </button>
@@ -907,7 +882,7 @@ defineExpose({
               class="mt-2 flex w-fit items-center gap-1 text-[11.5px] text-accent hover:underline"
               @click.prevent="openRegistry"
             >
-              {{ t("cli.viewRegistry", { source: SOURCE_META[selected.tool.source].label }) }}
+              {{ t("cli.viewRegistry", { source: t(cliSourceMeta(selected.tool.source).label) }) }}
               <span aria-hidden="true">↗</span>
             </a>
           </section>
@@ -962,7 +937,7 @@ defineExpose({
           <Wrench class="h-6 w-6" :stroke-width="1.5" />
         </div>
         <div class="text-[13px] font-medium text-ink-secondary">
-          {{ store.tools.length === 0 ? t("cli.emptyTitle") : t("app.noMatch", { query: search }) }}
+          {{ store.tools.length === 0 ? t("cli.emptyTitle") : t("cli.noMatch", { query: search }) }}
         </div>
         <p v-if="store.tools.length === 0" class="text-[12px] text-ink-muted">{{ t("cli.emptyHint") }}</p>
       </div>
@@ -984,9 +959,11 @@ defineExpose({
             transitioningKey === entry.tool.key ? 'vt-cli-card' : '',
           ]"
           :aria-label="entry.tool.name"
+          role="button"
           tabindex="0"
           @click="openDetail(entry.tool.key)"
           @keydown.enter.self="openDetail(entry.tool.key)"
+          @keydown.space.self.prevent="openDetail(entry.tool.key)"
         >
           <div>
             <div class="mb-3 flex items-start justify-between gap-2">
@@ -1009,7 +986,7 @@ defineExpose({
             <!-- 来源 + 版本：label 12px secondary、值 mono 11.5 semibold（项目卡片字段行同规格） -->
             <div class="space-y-1 text-[12px] text-ink-secondary">
               <div class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
-                <span class="shrink-0">{{ SOURCE_META[entry.tool.source].label }}</span>
+                <span class="shrink-0">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
                 <template v-if="entry.status === 'update_available' && entry.tool.latest">
                   <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version ?? t("cli.versionUnknown") }}</span>
                   <span class="shrink-0 text-ink-muted">→</span>
@@ -1083,6 +1060,7 @@ defineExpose({
           tabindex="0"
           @click="openDetail(entry.tool.key)"
           @keydown.enter.self="openDetail(entry.tool.key)"
+          @keydown.space.self.prevent="openDetail(entry.tool.key)"
         >
           <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true">
             <Pin v-if="entry.pinned" class="h-3 w-3 self-center text-ink-muted" />
@@ -1108,7 +1086,7 @@ defineExpose({
               {{ listSubline(entry) }}
             </span>
           </span>
-          <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ SOURCE_META[entry.tool.source].label }}</span>
+          <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
           <span class="w-[165px] shrink-0 truncate font-mono text-[11.5px] text-ink-secondary">
             <template v-if="entry.status === 'update_available' && entry.tool.latest">
               {{ entry.tool.version }} → <span class="font-semibold text-accent">{{ entry.tool.latest }}</span>
@@ -1128,64 +1106,14 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 归因修正 sheet -->
-    <Teleport to="body">
-      <!-- 遮罩配方对齐 ConfirmDialog：bg-overlay + 2px 背景模糊——vibrancy 体系里
-           bg-card-bg(0.78) 面板靠模糊背衬才读作实心，缺 blur 会透出下层文字叠字 -->
-      <div
-        v-if="attrFixOpen"
-        class="fixed inset-0 z-[60] flex items-start justify-center bg-overlay pt-[76px] backdrop-blur-[2px]"
-        role="dialog"
-        :aria-label="t('cli.attrFixTitle')"
-        @click.self="attrFixOpen = false"
-      >
-        <div class="w-[430px] max-w-[88vw] rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-5 shadow-[var(--nt-shadow-float)]">
-          <p class="mb-3 flex items-center gap-1.5 text-[15px] font-bold text-ink">
-            {{ t("cli.attrFixTitle") }}
-            <InfoTip :text="t('cli.attrFixDesc')" />
-          </p>
-          <!-- 选项是一组贴在一起的单选段（共享外框、hairline 分隔），不是三个独立卡片 -->
-          <div
-            class="overflow-hidden rounded-[8px] border-[0.5px] border-hairline-strong"
-            role="radiogroup"
-            :aria-label="t('cli.attrFixTitle')"
-          >
-            <button
-              v-for="(choice, i) in attrChoices"
-              :key="choice.id"
-              type="button"
-              role="radio"
-              :aria-checked="attrChoice === choice.id"
-              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12.5px] transition-colors"
-              :class="[
-                i > 0 ? 'border-t-[0.5px] border-hairline' : '',
-                attrChoice === choice.id ? 'bg-accent-wash' : 'hover:bg-fill',
-              ]"
-              @click="attrChoice = choice.id"
-            >
-              <span
-                class="flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-full border-[0.5px] transition-colors"
-                :class="attrChoice === choice.id ? 'border-accent' : 'border-hairline-strong'"
-              >
-                <span
-                  v-if="attrChoice === choice.id"
-                  class="h-[5px] w-[5px] rounded-full bg-accent"
-                />
-              </span>
-              <span class="text-ink">{{ choice.label }}</span>
-              <span class="ml-auto shrink-0 text-[11px] text-ink-secondary">{{ choice.desc }}</span>
-            </button>
-          </div>
-          <div v-if="attrChoice === 'ai'" class="mt-2.5">
-            <input v-model="attrAgentName" type="text" class="field-input h-8 text-[12.5px]" :placeholder="t('cli.attrAgentPlaceholder')" :aria-label="t('cli.attrAgentName')" />
-          </div>
-          <div class="mt-4 flex justify-end gap-2">
-            <button type="button" class="btn-secondary h-8" @click="attrFixOpen = false">{{ t("common.cancel") }}</button>
-            <button type="button" class="btn-primary h-8 px-4" @click="saveAttrFix">{{ t("cli.save") }}</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- 归因修正 sheet：焦点陷阱/首焦点/Esc/焦点归还由 CliAttrFixSheet 内建
+         （useModalFocus + isTopmost，与 ConfirmDialog 同构） -->
+    <CliAttrFixSheet
+      v-if="attrFixOpen && selected"
+      :tool="selected.tool"
+      @close="attrFixOpen = false"
+      @save="onAttrFixSave"
+    />
 
     <!-- 卸载确认（两步确认的第二步；⋯ 菜单点击是第一步意图） -->
     <ConfirmDialog
