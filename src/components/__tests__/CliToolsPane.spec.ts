@@ -5,6 +5,7 @@ import CliToolsPane from "@/components/CliToolsPane.vue"
 import type { CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
+import { popupNativeMenu } from "@/lib/nativeMenu"
 import { useCliToolsStore } from "@/stores/clitools"
 
 // Tauri IPC / 事件层 mock：组件单测不触碰真实壳
@@ -18,6 +19,18 @@ vi.mock("@/lib/opener", () => ({
   revealInFinder: vi.fn(async () => {}),
   openExternal: vi.fn(async () => {}),
 }))
+vi.mock("@/lib/nativeMenu", () => ({
+  popupNativeMenu: vi.fn(
+    async (
+      entries: Array<{ type: string; id?: string; disabled?: boolean }>,
+      onAction: (id: string) => void,
+    ) => {
+      // 暴露给测试侧：直接调用 onAction 模拟菜单选中
+      ;(popupNativeMenu as unknown as { lastEntries: unknown }).lastEntries = entries
+      ;(popupNativeMenu as unknown as { lastAction: unknown }).lastAction = onAction
+    },
+  ),
+}))
 vi.mock("@/lib/commands", () => ({
   api: {
     cliSnapshot: vi.fn(async () => ({ tools: [], seq: 0 })),
@@ -27,6 +40,8 @@ vi.mock("@/lib/commands", () => ({
     cliSetUser: vi.fn(async () => {}),
     cliRunAction: vi.fn(async () => {}),
     cliRunUserCommand: vi.fn(async () => ""),
+    terminalOpen: vi.fn(async () => {}),
+    terminalSetDefault: vi.fn(async () => {}),
   },
 }))
 
@@ -259,6 +274,47 @@ describe("CliToolsPane 渲染", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).not.toContain(t("cli.attrFixTitle"))
     expect(wrapper.text()).toContain(t("cli.infoSource")) // sheet 的 Esc 不吃掉详情
+    wrapper.unmount()
+  })
+
+  it("右键菜单：状态动作置顶/危险沉底，终端动作携带二进制目录", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("contextmenu")
+    await new Promise((r) => setTimeout(r, 0))
+
+    const entries = (
+      popupNativeMenu as unknown as {
+        lastEntries: Array<{ type: string; id?: string; disabled?: boolean }>
+      }
+    ).lastEntries
+    const ids = entries.filter((e) => e.type === "item").map((e) => e.id)
+    // 与项目域右键同构：状态动作置顶（检查/更新）→ 查看/打开 → 配置 → 卸载沉底
+    expect(ids[0]).toBe("check")
+    expect(ids[1]).toBe("update")
+    expect(ids).toContain("terminal")
+    expect(ids).toContain("reveal")
+    expect(ids).toContain("copyPath")
+    expect(ids).toContain("pin")
+    expect(ids).toContain("ignore")
+    expect(ids.at(-1)).toBe("uninstall") // 危险动作沉底
+    expect(ids).not.toContain("copyInstall") // 无安装命令原文时不出现
+    const terminalItem = entries.find((e) => e.id === "terminal")
+    expect(terminalItem?.disabled).toBeFalsy()
+
+    // 选中「在终端中打开」→ 携带二进制所在目录（目录语义）
+    const onAction = (popupNativeMenu as unknown as { lastAction: (id: string) => void }).lastAction
+    onAction("terminal")
+    await flushPromises()
+    expect(api.terminalOpen).toHaveBeenCalledWith("/opt/homebrew/bin")
     wrapper.unmount()
   })
 

@@ -88,6 +88,7 @@ const cliDetail = ref<{
   ignored: boolean
   pinned: boolean
   canCheck: boolean
+  canTerminal: boolean
   canUpdate: boolean
   updating: boolean
   canUninstall: boolean
@@ -99,7 +100,7 @@ const sidebarVisible = computed(
 )
 
 function onCliDetailAction(
-  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy",
+  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal",
 ) {
   const pane = cliPaneRef.value
   if (!pane) return
@@ -110,6 +111,7 @@ function onCliDetailAction(
   else if (id === "pin") pane.togglePinSelected()
   else if (id === "reveal") pane.revealSelected()
   else if (id === "copy") pane.copySelectedPath()
+  else if (id === "terminal") pane.openSelectedTerminal()
 }
 
 function toggleSidebar() {
@@ -452,6 +454,7 @@ async function showProjectContextMenu(snapshot: ServiceSnapshot) {
       item("restart", t("common.restart")),
       item("open", t("ctx.openUrl"), !snapshot.config.url),
       item("logs", t("ctx.logs")),
+      item("terminal", t("common.openInTerminal")),
       { type: "separator" },
       item("edit", t("ctx.edit")),
       item("copy", t("ctx.copyPath")),
@@ -467,6 +470,7 @@ const ctxActionLabels: Record<string, () => string> = {
   stop: () => t("common.stop"),
   restart: () => t("common.restart"),
   open: () => t("ctx.openUrl"),
+  terminal: () => t("common.openInTerminal"),
   copy: () => t("ctx.copyPath"),
 }
 
@@ -491,6 +495,9 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
       case "logs":
         openDetail(id, "logs")
         break
+      case "terminal":
+        await api.terminalOpen(s.config.path)
+        break
       case "edit":
         openEditDialogFor(s)
         break
@@ -512,7 +519,7 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
     // 启停/打开失败：卡片自身状态（error 态 + 归因）就是就地反馈，只留项目日志；
     // 复制路径失败：菜单已关且无表面，toast 是唯一可见通道
     logs.push(id, "error", String(e))
-    if (key === "copy") {
+    if (key === "copy" || key === "terminal") {
       toasts.push(
         t("app.actionFailed", { action: ctxActionLabels[key]?.() ?? key, error: String(e) }),
         "error",
@@ -573,6 +580,18 @@ async function openDetailUrl() {
     await openExternal(url)
   } catch (e) {
     logs.push(snapshot.config.id, "error", t("detail.logOpenUrlFailed", { error: String(e) }))
+  }
+}
+
+/** 项目详情 ⋯：在默认终端中打开项目工作目录（TitleBar 菜单入口） */
+async function openDetailTerminal() {
+  const snapshot = activeSnapshot.value
+  const path = snapshot?.config.path
+  if (!path) return
+  try {
+    await api.terminalOpen(path)
+  } catch (e) {
+    toasts.push(String(e), "error")
   }
 }
 
@@ -1221,6 +1240,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @restart-detail="runDetailAction('restart')"
       @open-detail-url="openDetailUrl"
       @reveal-detail="revealDetail"
+      @open-detail-terminal="openDetailTerminal"
       @copy-detail-path="copyDetailPath"
       @delete-detail="requestDeleteDetail"
     />

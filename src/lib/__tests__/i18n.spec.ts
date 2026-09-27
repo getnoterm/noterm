@@ -24,8 +24,8 @@ describe("字典完整性", () => {
 
   it("en 文案不残留 zh 专属插值之外的中文", () => {
     for (const [key, value] of Object.entries(__dicts.en)) {
-      // settings.language 键刻意用双语原生名展示，豁免
-      if (key === "settings.language") continue
+      // 节标题刻意用双语原生名展示（语言 / Language、终端 / Terminal），豁免
+      if (key === "settings.language" || key === "settings.terminal") continue
       expect(/[\u4e00-\u9fff]/.test(value), `en 残留中文: ${key} = ${value}`).toBe(false)
     }
   })

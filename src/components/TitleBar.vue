@@ -57,6 +57,8 @@ const props = defineProps<{
     /** 有检查通道（注册表源或自定义检查命令）→ 显示 ⟳；没有就别给哑按钮
      *  （点击只会静默无操作，评审修复） */
     canCheck: boolean
+    /** 有二进制路径 → 「在终端中打开」可用（pending 存根无路径） */
+    canTerminal: boolean
     /** 有新版本且来源支持 → 显示「更新」（二期） */
     canUpdate: boolean
     /** 更新执行中（局部 spinner） */
@@ -82,9 +84,13 @@ const emit = defineEmits<{
   openDetailUrl: []
   revealDetail: []
   copyDetailPath: []
+  /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
+  openDetailTerminal: []
   deleteDetail: []
   checkCliUpdates: []
-  cliDetailAction: [id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy"]
+  cliDetailAction: [
+    id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal",
+  ]
   rescanCli: []
   /** 分段控制切域（项目 / 工具） */
   switchDomain: [domain: "projects" | "tools"]
@@ -178,6 +184,12 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
     { type: "item", id: "reveal", label: t("cli.revealInFinder") },
+    {
+      type: "item",
+      id: "terminal",
+      label: t("common.openInTerminal"),
+      disabled: !d?.canTerminal,
+    },
     { type: "item", id: "copy", label: t("cli.copyPath") },
     { type: "separator" },
     {
@@ -192,7 +204,13 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     items,
     (id) => {
-      if (id === "reveal" || id === "copy" || id === "ignore" || id === "uninstall") {
+      if (
+        id === "reveal" ||
+        id === "terminal" ||
+        id === "copy" ||
+        id === "ignore" ||
+        id === "uninstall"
+      ) {
         emit("cliDetailAction", id)
       }
     },
@@ -205,12 +223,14 @@ async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
       { type: "item", id: "reveal", label: t("detail.tipReveal") },
+      { type: "item", id: "terminal", label: t("common.openInTerminal") },
       { type: "item", id: "copy", label: t("ctx.copyPath") },
       { type: "separator" },
       { type: "item", id: "delete", label: t("ctx.delete") },
     ],
     (id) => {
       if (id === "reveal") emit("revealDetail")
+      else if (id === "terminal") emit("openDetailTerminal")
       else if (id === "copy") emit("copyDetailPath")
       else emit("deleteDetail")
     },

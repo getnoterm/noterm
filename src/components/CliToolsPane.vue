@@ -20,6 +20,7 @@ import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
 import type { CliEntry, CliStatus, CliTool } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
+import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
@@ -44,6 +45,7 @@ const emit = defineEmits<{
       ignored: boolean
       pinned: boolean
       canCheck: boolean
+      canTerminal: boolean
       canUpdate: boolean
       updating: boolean
       canUninstall: boolean
@@ -345,14 +347,125 @@ function copySelectedPath() {
 }
 
 /** 更新（二期）：直接执行——按钮即逐项确认；进度经事件回流，成功不 toast（重扫即结果） */
+function updateEntry(entry: CliEntry) {
+  const run =
+    entry.update_cmd !== undefined
+      ? store.runUserCommand(entry.tool.key, "update")
+      : store.runAction(entry.tool.key, "update")
+  run.catch((e: unknown) => toasts.push(String(e), "error"))
+}
+
 function updateSelected() {
   const s = selected.value
-  if (!s) return
-  const run =
-    s.update_cmd !== undefined
-      ? store.runUserCommand(s.tool.key, "update")
-      : store.runAction(s.tool.key, "update")
-  run.catch((e: unknown) => toasts.push(String(e), "error"))
+  if (s) updateEntry(s)
+}
+
+/** 在终端中打开（目录语义）：项目 → 工作目录；工具 → 二进制所在目录 */
+async function openTerminalFor(entry: CliEntry) {
+  const path = entry.tool.path
+  if (!path) return
+  const dir = path.replace(/\/[^/]+$/, "")
+  try {
+    await api.terminalOpen(dir)
+  } catch (e) {
+    toasts.push(String(e), "error")
+  }
+}
+
+function openSelectedTerminal() {
+  const s = selected.value
+  if (s) void openTerminalFor(s)
+}
+
+/** 工具右键菜单（卡片/列表行同构）：与项目域右键同一语法——状态动作置顶、
+ *  查看/打开居中、危险动作沉底。动作全部复用既有通道（检查/更新/置顶/忽略/
+ *  卸载两步确认的入口），不新增 IPC 面；pending 存根无路径的项禁用不隐藏
+ *  （禁用比消失诚实——看得见"有这能力但此刻不可用"） */
+async function onToolContext(entry: CliEntry) {
+  const key = entry.tool.key
+  const canUpdate =
+    entry.update_cmd !== undefined ||
+    (entry.status === "update_available" && actionSupported(entry.tool))
+  const hasPath = Boolean(entry.tool.path)
+  const items: NativeMenuEntry[] = []
+  if (entry.checkable || entry.check_cmd) {
+    items.push({
+      type: "item",
+      id: "check",
+      label: t("cli.checkUpdates"),
+      disabled: checkingKey.value === key,
+    })
+  }
+  if (canUpdate) {
+    items.push({
+      type: "item",
+      id: "update",
+      label: t("cli.updateTo", { version: entry.tool.latest ?? "" }),
+      disabled: store.runningActions[key] === "update",
+    })
+  }
+  if (items.length > 0) items.push({ type: "separator" })
+  items.push(
+    { type: "item", id: "terminal", label: t("common.openInTerminal"), disabled: !hasPath },
+    { type: "item", id: "reveal", label: t("cli.revealInFinder"), disabled: !hasPath },
+    { type: "item", id: "copyPath", label: t("cli.copyPath"), disabled: !hasPath },
+  )
+  if (entry.tool.install_cmd) {
+    items.push({ type: "item", id: "copyInstall", label: t("cli.copyInstallCmd") })
+  }
+  items.push(
+    { type: "separator" },
+    {
+      type: "item",
+      id: "pin",
+      label: entry.pinned ? t("cli.unpin") : t("cli.pin"),
+    },
+    {
+      type: "item",
+      id: "ignore",
+      label: entry.status === "ignored" ? t("cli.unignoreUpdates") : t("cli.ignoreUpdates"),
+    },
+  )
+  if (actionSupported(entry.tool)) {
+    items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
+  }
+  await popupNativeMenu(items, (id) => void onToolCtxAction(id, entry))
+}
+
+async function onToolCtxAction(id: string, entry: CliEntry) {
+  switch (id) {
+    case "check":
+      await checkOne(entry)
+      break
+    case "update":
+      updateEntry(entry)
+      break
+    case "terminal":
+      await openTerminalFor(entry)
+      break
+    case "reveal":
+      if (entry.tool.path) revealInFinder(entry.tool.path)
+      break
+    case "copyPath":
+      await copyPath(entry.tool)
+      break
+    case "copyInstall":
+      try {
+        await writeText(entry.tool.install_cmd ?? "")
+      } catch (e) {
+        toasts.push(String(e), "error")
+      }
+      break
+    case "pin":
+      await setUser({ pinned: !entry.pinned })
+      break
+    case "ignore":
+      await setUser({ ignored: entry.status !== "ignored" })
+      break
+    case "uninstall":
+      uninstallTarget.value = entry
+      break
+  }
 }
 
 /** 卸载两步确认：⋯ 菜单（第一步意图）→ 本确认框（第二步）；对齐删除确认交互 */
@@ -501,6 +614,7 @@ const detailCtx = computed(() => {
     ignored: s.status === "ignored",
     pinned: s.pinned,
     canCheck: Boolean(s.checkable || s.check_cmd),
+    canTerminal: Boolean(s.tool.path),
     canUpdate:
       s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)),
     updating: store.runningActions[s.tool.key] === "update",
@@ -628,6 +742,7 @@ defineExpose({
   togglePinSelected,
   revealSelected,
   copySelectedPath,
+  openSelectedTerminal,
 })
 </script>
 
@@ -964,6 +1079,7 @@ defineExpose({
           @click="openDetail(entry.tool.key)"
           @keydown.enter.self="openDetail(entry.tool.key)"
           @keydown.space.self.prevent="openDetail(entry.tool.key)"
+          @contextmenu.prevent.stop="onToolContext(entry)"
         >
           <div>
             <div class="mb-3 flex items-start justify-between gap-2">
@@ -1061,6 +1177,7 @@ defineExpose({
           @click="openDetail(entry.tool.key)"
           @keydown.enter.self="openDetail(entry.tool.key)"
           @keydown.space.self.prevent="openDetail(entry.tool.key)"
+          @contextmenu.prevent.stop="onToolContext(entry)"
         >
           <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true">
             <Pin v-if="entry.pinned" class="h-3 w-3 self-center text-ink-muted" />
