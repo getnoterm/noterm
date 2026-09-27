@@ -2,16 +2,21 @@ import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import CliToolsPane from "@/components/CliToolsPane.vue"
-import type { CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
+import type { CliActionLog, CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import { popupNativeMenu } from "@/lib/nativeMenu"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
-// Tauri IPC / 事件层 mock：组件单测不触碰真实壳
+// Tauri IPC / 事件层 mock：组件单测不触碰真实壳。监听器捕获进数组——
+// 测试可模拟 Rust 侧事件广播（cli-action-log 等）
+const eventListeners: Array<{ event: string; handler: (e: { payload: unknown }) => void }> = []
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (event: string, handler: (e: { payload: unknown }) => void) => {
+    eventListeners.push({ event, handler })
+    return () => {}
+  }),
 }))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
@@ -43,6 +48,7 @@ vi.mock("@/lib/commands", () => ({
     cliRunUserCommand: vi.fn(async () => ""),
     terminalOpen: vi.fn(async () => {}),
     terminalSetDefault: vi.fn(async () => {}),
+    cliActionLog: vi.fn(async () => null),
   },
 }))
 
@@ -74,6 +80,7 @@ function entry(partial: EntryFixture = {}): CliEntry {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  eventListeners.length = 0
 })
 
 describe("CliToolsPane 渲染", () => {
@@ -466,6 +473,41 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     expect(wrapper.text()).not.toContain(t("cli.checking"))
     expect(wrapper.text()).toContain(t("cli.statusUpdate"))
     expect(toasts.items).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it("动作输出卡：冷开回填留档，实时事件逐块追加以供回看", async () => {
+    mutableSnapshot()
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 冷开回填：本地无尾巴 → 打开详情时拉引擎留档
+    vi.mocked(api.cliActionLog).mockResolvedValue({
+      kind: "update",
+      running: false,
+      text: "Upgrading demo…\nDone",
+    } as CliActionLog)
+    await wrapper.find("article").trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.actionLogTitle"))
+    expect(wrapper.text()).toContain("Upgrading demo…")
+
+    // 实时事件：begin 重置 + 块追加 + end 落 running=false（右栏尾巴即时更新）
+    const emitLog = eventListeners.find((l) => l.event === "cli-action-log")?.handler
+    expect(emitLog).toBeTruthy()
+    emitLog?.({ payload: { key: "npm:demo:demo", kind: "check", text: "", running: true } })
+    await new Promise((r) => setTimeout(r, 0))
+    emitLog?.({
+      payload: { key: "npm:demo:demo", kind: "check", text: "probe 1.2.3", running: true },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    emitLog?.({ payload: { key: "npm:demo:demo", kind: "check", text: "", running: false } })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain("probe 1.2.3")
     wrapper.unmount()
   })
 

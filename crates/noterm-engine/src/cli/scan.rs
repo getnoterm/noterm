@@ -1534,6 +1534,137 @@ pub(crate) async fn run_child(mut cmd: tokio::process::Command, timeout_secs: u6
     }
 }
 
+/// 与 [`run_child`] 同一套进程组纪律，但 stdout/stderr 逐块转发给 `on_chunk`
+///（动作输出的实时尾巴；两路合并，块间顺序不保证与终端逐字节一致——尾巴
+/// 视图够用），最终仍返回完整分路输出（错误尾行/版本解析用精确文本）。
+/// 仅供动作路径（更新/卸载/自定义命令）；探测等高频路径继续用 [`run_child`]，
+/// 不付读管线的复杂度。
+/// 与 [`run_child`] 同一套进程组纪律，但 stdout/stderr 逐块转发给 `on_chunk`
+///（动作输出的实时尾巴；两路合并投喂，块间顺序不保证与终端逐字节一致——
+/// 尾巴视图够用），最终仍返回**分路**完整输出（错误尾行/版本解析用精确文本，
+/// stderr 不能并进 stdout——spawn_cli_action 的错误路径读的就是 stderr）。
+/// 仅供动作路径（更新/卸载/自定义命令）；探测等高频路径继续用 [`run_child`]，
+/// 不付读管线的复杂度。
+pub(crate) async fn run_child_streaming(
+    mut cmd: tokio::process::Command,
+    timeout_secs: u64,
+    mut on_chunk: impl FnMut(Vec<u8>) + Send,
+) -> ChildRun {
+    use tokio::io::AsyncReadExt;
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return ChildRun::SpawnFailed(format!("{e}")),
+    };
+    let pgid = child.id().unwrap_or_default();
+    // 两路读端各自转发进 channel；(is_stderr, bytes) 保留分路，投喂合并视图。
+    // 两任务退出（管道 EOF）后 channel 关闭，rx 感知收尽
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+    // stdout/stderr 类型不同（ChildStdout/ChildStderr），分别起读端任务
+    let readers = [
+        child.stdout.take().map(|mut pipe| {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send((false, buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        }),
+        child.stderr.take().map(|mut pipe| {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send((true, buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    drop(tx); // 本地发送端退役，rx 才能在两读端结束后感知关闭
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    fn absorb(tag: bool, bytes: &[u8], out: &mut Vec<u8>, err: &mut Vec<u8>) {
+        if tag {
+            err.extend_from_slice(bytes);
+        } else {
+            out.extend_from_slice(bytes);
+        }
+    }
+    let run = async {
+        // loop-break-value 直接产出退出态：两条出路（管道读尽→等退出 /
+        // 子进程先退）都必赋值一次，没有中间 Option 的死赋值
+        let mut wait = std::pin::pin!(child.wait());
+        let status = loop {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some((tag, bytes)) => {
+                        on_chunk(bytes.clone());
+                        absorb(tag, &bytes, &mut stdout, &mut stderr);
+                    }
+                    None => break wait.as_mut().await,
+                },
+                st = &mut wait => break st,
+            }
+        };
+        // 子进程先退时管道里可能还有未收块——继续收干净（on_chunk 不再调用：
+        // 调用方此时可能已开始收尾，尾巴完整性由留档通道兜底）
+        while let Ok((tag, bytes)) = rx.try_recv() {
+            absorb(tag, &bytes, &mut stdout, &mut stderr);
+        }
+        match status {
+            Ok(st) => Some((st.success(), st.code())),
+            Err(_) => None,
+        }
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), run).await {
+        Ok(Some((success, code))) => {
+            for r in readers {
+                let _ = r.await;
+            }
+            ChildRun::Done(ChildOutput {
+                success,
+                code,
+                stdout,
+                stderr,
+            })
+        }
+        Ok(None) => ChildRun::SpawnFailed("等待子进程退出失败".into()),
+        Err(_) => {
+            // 超时：killpg 清整组，读端任务随管道 EOF 收尾（再补一刀 abort 兜底）
+            // SAFETY: 仅调用 libc 的 killpg，参数为 spawn 返回的合法 pid
+            let _ = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
+            for r in readers {
+                r.abort();
+            }
+            ChildRun::Timeout
+        }
+    }
+}
+
 /// 探测单个二进制的版本：`--version` 失败再试 `-V`（clap 惯例）。
 /// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 + 进程组
 /// 击杀（[`run_child`]，不留孤儿）、stdin 关闭。

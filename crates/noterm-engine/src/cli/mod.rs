@@ -373,10 +373,43 @@ pub struct CliEvent {
 }
 
 /// CLI 域状态容器（Engine 组合持有；自身线程安全）
+/// 单工具最近一次动作的输出留档（内存尾巴，重启即弃——动作输出的价值在
+/// 当下排查，不值得落盘铺日志文件）
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct CliActionLog {
+    /// 动作种类：check / update / uninstall
+    pub kind: String,
+    /// 仍在执行（前端尾巴卡的活动态依据）
+    pub running: bool,
+    /// 合并后的输出文本（stdout+stderr 投喂序；超出上限保尾巴）
+    pub text: String,
+    pub updated_at_ms: u64,
+}
+
+/// 动作输出事件（逐块广播；前端实时尾巴）
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CliActionLogEvent {
+    pub key: String,
+    /// 与 CliActionLog.kind 同源
+    pub kind: String,
+    /// 本批追加的文本（行界不保证）
+    pub text: String,
+    /// true = 动作进行中（begin 事件 text 为空、running=true）
+    pub running: bool,
+}
+
+/// 留档文本上限（保尾巴）：包管理器输出极少超过几 KB，32KB 给超长 brew
+/// 日志留足余量
+const ACTION_LOG_CAP: usize = 32 * 1024;
+
 pub struct CliState {
     tools: StdMutex<HashMap<String, CliTool>>,
     user: StdMutex<HashMap<String, CliUserEntry>>,
     tx: broadcast::Sender<CliEvent>,
+    /// 动作输出广播（独立于清单事件通道——输出块不该触发前端全量重拉快照）
+    log_tx: broadcast::Sender<CliActionLogEvent>,
+    /// 各工具最近一次动作的输出留档（冷开详情页时拉取补齐）
+    last_logs: StdMutex<HashMap<String, CliActionLog>>,
     seq: AtomicU64,
     scanning: AtomicBool,
     /// 进行中的动作（二期更新/卸载；UI 局部 spinner 依据）
@@ -409,6 +442,8 @@ impl CliState {
             tools: StdMutex::new(HashMap::new()),
             user: StdMutex::new(HashMap::new()),
             tx: broadcast::channel(64).0,
+            log_tx: broadcast::channel(256).0,
+            last_logs: StdMutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
             active_actions: action::ActiveActions::default(),
@@ -466,6 +501,79 @@ impl CliState {
 
     pub fn subscribe(&self) -> broadcast::Receiver<CliEvent> {
         self.tx.subscribe()
+    }
+
+    /// 动作输出的实时订阅（壳层转发为 cli-action-log 全局事件）
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<CliActionLogEvent> {
+        self.log_tx.subscribe()
+    }
+
+    /// 某工具最近一次动作的输出留档（None = 该工具还没有过动作）
+    pub fn action_log(&self, key: &str) -> Option<CliActionLog> {
+        self.last_logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    /// 动作开始：清空旧留档并广播 begin（前端据此重置本地尾巴）
+    pub(crate) fn begin_action_log(&self, key: &str, kind: &str) {
+        let now = crate::types::now_ms();
+        self.last_logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                key.to_string(),
+                CliActionLog {
+                    kind: kind.to_string(),
+                    running: true,
+                    text: String::new(),
+                    updated_at_ms: now,
+                },
+            );
+        let _ = self.log_tx.send(CliActionLogEvent {
+            key: key.to_string(),
+            kind: kind.to_string(),
+            text: String::new(),
+            running: true,
+        });
+    }
+
+    /// 追加一块输出（留档保尾巴 + 广播全量块——积压丢块的订阅端可从留档补齐）
+    pub(crate) fn append_action_log(&self, key: &str, text: &str) {
+        let mut logs = self.last_logs.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(log) = logs.get_mut(key) else { return };
+        log.text.push_str(text);
+        let overflow = log.text.len().saturating_sub(ACTION_LOG_CAP);
+        if overflow > 0 {
+            log.text.drain(..overflow);
+        }
+        log.updated_at_ms = crate::types::now_ms();
+        let event = CliActionLogEvent {
+            key: key.to_string(),
+            kind: log.kind.clone(),
+            text: text.to_string(),
+            running: true,
+        };
+        drop(logs);
+        let _ = self.log_tx.send(event);
+    }
+
+    /// 动作结束：落 running=false 并广播终态标记
+    pub(crate) fn end_action_log(&self, key: &str) {
+        let mut logs = self.last_logs.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(log) = logs.get_mut(key) else { return };
+        log.running = false;
+        log.updated_at_ms = crate::types::now_ms();
+        let event = CliActionLogEvent {
+            key: key.to_string(),
+            kind: log.kind.clone(),
+            text: String::new(),
+            running: false,
+        };
+        drop(logs);
+        let _ = self.log_tx.send(event);
     }
 
     /// 读取人工层配置的自定义命令（None = 未配置）
@@ -788,6 +896,11 @@ impl CliState {
         // 存根条目上写过的人工层（上报到下轮扫描之间的窗口里）也随名迁移，
         // 不能静默蒸发。锁序：tools 已释放再取 user，与 set_user 的
         // tools→user 同向，无 AB-BA。
+        // 消失工具的动作输出留档一并清（内存驻留不该比工具活得久）
+        self.last_logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| merged.contains_key(k));
         let vanished: Vec<(String, CliTool)> = tools
             .iter()
             .filter(|(k, t)| {
