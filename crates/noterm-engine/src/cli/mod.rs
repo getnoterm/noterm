@@ -235,16 +235,6 @@ pub enum ManualAttribution {
 }
 
 /// 扫描事实（cli-cache.json 的条目；全部可再生，删档重扫即恢复）
-/// 子命令卡的一行：命令名 + help 输出里的说明（无说明为空串，只显命令）。
-/// 形态变更（2026-09-27 String→HelpCmd）：旧 cache 档解析失败走隔离重建，
-/// cache 本就可重建、user 层不受影响
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct HelpCmd {
-    pub cmd: String,
-    #[serde(default)]
-    pub desc: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliTool {
     /// 身份键：`{来源}:{包名或规范名}:{bin 名}`——不用绝对路径，nvm 切版本后不失联
@@ -286,10 +276,6 @@ pub struct CliTool {
     /// 扫描全收、无需回执过滤
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cask: bool,
-    /// `--help` 解析出的子命令列表（详情页按需拉取后缓存；重扫保留——
-    /// 工具没换 help 不变；Some(空) = 拉过但无可解析内容，不再重试）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub help_cmds: Option<Vec<HelpCmd>>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -486,19 +472,8 @@ impl CliState {
         if let Some(p) = &self.cache_path {
             match Self::parse_store::<store::CliCacheFile>(p) {
                 Ok(Some(file)) => {
-                    // 解析器版本闸：旧版解析出的子命令结果不可信，作废重拉
-                    let stale_help = file.help_v != store::HELP_PARSER_VERSION;
-                    let tools = file
-                        .tools
-                        .into_iter()
-                        .map(|mut t| {
-                            if stale_help {
-                                t.help_cmds = None;
-                            }
-                            (t.key.clone(), t)
-                        })
-                        .collect();
-                    *self.tools.lock().unwrap_or_else(|e| e.into_inner()) = tools;
+                    *self.tools.lock().unwrap_or_else(|e| e.into_inner()) =
+                        file.tools.into_iter().map(|t| (t.key.clone(), t)).collect();
                 }
                 Ok(None) => {}
                 Err(()) => store::quarantine(p),
@@ -758,20 +733,6 @@ impl CliState {
     /// 帮助输出解析结果的缓存写入（详情页按需拉取后调用）。
     /// Some(vec) 落盘——包括空 vec（拉过但无可解析内容，不再重试）；
     /// 值相同不广播。
-    pub fn set_help_cmds(&self, key: &str, cmds: Vec<HelpCmd>) {
-        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(t) = tools.get_mut(key) else {
-            return;
-        };
-        if t.help_cmds.as_ref() == Some(&cmds) {
-            return;
-        }
-        t.help_cmds = Some(cmds);
-        drop(tools);
-        self.persist_cache();
-        self.bump();
-    }
-
     /// Agent 安装上报（MCP → HTTP → 此处）：按 bin 名或包名认领工具，
     /// 认领不到时记一条待认领存根（下次扫描收编），归因按证据合并只升不降。
     pub fn report_install(
@@ -808,7 +769,6 @@ impl CliState {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
-            help_cmds: None,
             installed_at_ms: None,
             cask: false,
             attribution: Attribution::unknown(),
@@ -884,10 +844,6 @@ impl CliState {
                     // "版本未知"（真机 tapd-cli 踩过——探测抖动一轮即丢）。
                     // 成功读取永远覆盖，保鲜语义不变
                     new_tool.version = old.version.clone();
-                }
-                if new_tool.help_cmds.is_none() {
-                    // help 缓存同理：扫描不产 help（按需拉取），旧值全保留
-                    new_tool.help_cmds = old.help_cmds.clone();
                 }
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
@@ -1025,7 +981,6 @@ impl CliState {
             .collect();
         let file = store::CliCacheFile {
             version: store::FILE_VERSION,
-            help_v: store::HELP_PARSER_VERSION,
             tools,
         };
         let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1077,7 +1032,6 @@ mod tests {
             checked_at_ms: None,
             repository: None,
             install_cmd: None,
-            help_cmds: None,
             cask: false,
             installed_at_ms: None,
             attribution: Attribution::unknown(),
@@ -1500,56 +1454,6 @@ mod tests {
             .map(|t| t.tool.key.clone())
             .unwrap();
         assert_eq!(claimed, "bin:x:dup", "同级候选取 key 字典序最小");
-    }
-
-    /// help 解析器版本闸：旧档（help_v=0）的子命令缓存作废重拉，当前版保留
-    #[test]
-    fn stale_help_parser_cache_is_invalidated() {
-        let dir = std::env::temp_dir().join(format!("nt-helpv-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cache = dir.join("cli-cache.json");
-
-        let mut stale = tool("brew:gh:gh", "gh");
-        stale.help_cmds = Some(vec![HelpCmd {
-            cmd: "old".into(),
-            desc: String::new(),
-        }]);
-        store::write_json_atomic(
-            &cache,
-            &store::CliCacheFile {
-                version: store::FILE_VERSION,
-                help_v: 0,
-                tools: vec![stale],
-            },
-        )
-        .unwrap();
-        let state = CliState::new(Some(cache.clone()), None);
-        assert!(
-            state.snapshot().tools[0].tool.help_cmds.is_none(),
-            "旧解析结果作废重拉"
-        );
-
-        let mut fresh = tool("brew:gh:gh", "gh");
-        fresh.help_cmds = Some(vec![HelpCmd {
-            cmd: "new".into(),
-            desc: String::new(),
-        }]);
-        store::write_json_atomic(
-            &cache,
-            &store::CliCacheFile {
-                version: store::FILE_VERSION,
-                help_v: store::HELP_PARSER_VERSION,
-                tools: vec![fresh],
-            },
-        )
-        .unwrap();
-        let state = CliState::new(Some(cache), None);
-        assert!(
-            state.snapshot().tools[0].tool.help_cmds.is_some(),
-            "当前解析器版本的缓存保留"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 坏档/未知版本隔离：解析失败或 version 不认识 → 改名 .corrupt 保

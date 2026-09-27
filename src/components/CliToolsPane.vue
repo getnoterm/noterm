@@ -720,25 +720,34 @@ watch(
     }),
 )
 
-// ---------- 子命令卡数据（--help 按需拉取；结果缓存进引擎经事件回流） ----------
-// 只在详情打开且无缓存时拉一次；硬失败（工具不支持 --help）本会话不重试
-const helpAttempted = new Set<string>()
+// ---------- 帮助手册（TitleBar 📖 按需触发；实时跑 help 三通道拉全文） ----------
+// owner 2026-09-27 裁定：默认不展示子命令，点击按钮才实时执行 help 并呈现
+// CLI 原始输出的全部内容——不解析不缓存，原文即真相（再点收起，重开重拉）
+const helpManual = ref<{ key: string; loading: boolean; text: string; failed: boolean } | null>(
+  null,
+)
+
+async function toggleHelpManual() {
+  const s = selected.value
+  if (!s) return
+  if (helpManual.value?.key === s.tool.key) {
+    helpManual.value = null
+    return
+  }
+  helpManual.value = { key: s.tool.key, loading: true, text: "", failed: false }
+  try {
+    const text = await api.cliFetchHelp(s.tool.key)
+    helpManual.value = { key: s.tool.key, loading: false, text, failed: false }
+  } catch {
+    // 面板内呈现失败态（手册是显式动作，静默等于没反应）；下次点击重试
+    helpManual.value = { key: s.tool.key, loading: false, text: "", failed: true }
+  }
+}
 
 watch(selectedKey, (key) => {
   if (!key) return
   // 动作输出卡冷开补齐（本地无尾巴时拉引擎留档；有尾巴说明事件已在流）
   void store.backfillActionLog(key)
-  const entry = store.tools.find((e) => e.tool.key === key)
-  if (!entry || entry.tool.help_cmds !== undefined || helpAttempted.has(key)) return
-  helpAttempted.add(key)
-  if (!entry.tool.path) return
-  try {
-    api.cliFetchHelp(key).catch(() => {
-      /* 拉不到就不出卡（诚实），引擎侧无缓存下次打开再试 */
-    })
-  } catch {
-    /* mock 环境未实现该命令——同步抛错不拦详情打开 */
-  }
 })
 
 // ---------- 详情开合（View Transitions：锚点先落 DOM 再启动形变，见 vt.ts 契约） ----------
@@ -795,6 +804,7 @@ defineExpose({
   revealSelected,
   copySelectedPath,
   openSelectedTerminal,
+  toggleHelpManual,
 })
 </script>
 
@@ -1033,29 +1043,30 @@ defineExpose({
             </div>
           </div>
 
-          <!-- 子命令（--help 按需拉取解析；行可复制完整命令）。说明补充后是
-               清单式内容，300px 右栏装不下阅读——迁到左列表格下方全宽呈现
-               （2026-09-27）；说明自然换行不截断 -->
-          <div v-if="(selected.tool.help_cmds?.length ?? 0) > 0" class="mt-5">
-            <h3 class="mb-2 flex items-baseline justify-between text-[12px] font-semibold text-ink-muted">
-              {{ t("cli.subcommandsCard") }}
-              <span class="text-[11px] font-normal">{{ t("cli.subcommandsCount", { n: selected.tool.help_cmds?.length ?? 0 }) }}</span>
+          <!-- 帮助手册（TitleBar 📖 按需拉取）：实时执行 --help → -h → help
+               三通道，CLI 原始输出全文呈现；面板可收起，重开重拉 -->
+          <div v-if="helpManual" class="mt-5">
+            <h3 class="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.helpManual") }}
+              <Loader2 v-if="helpManual.loading" class="h-3 w-3 animate-spin" aria-hidden="true" />
+              <button
+                v-else
+                type="button"
+                class="focus-ring ml-auto shrink-0 rounded-[6px] p-0.5 text-ink-muted transition-colors hover:text-ink"
+                :title="t('common.close')"
+                :aria-label="t('common.close')"
+                tabindex="-1"
+                @click.stop="helpManual = null"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
             </h3>
-            <div class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-              <ul class="divide-y divide-[0.5px] divide-hairline">
-                <li v-for="h in selected.tool.help_cmds" :key="h.cmd" class="flex items-baseline gap-4 py-[6px] first:pt-0 last:pb-0">
-                  <CopyValue
-                    :text="`${selected.tool.name} ${h.cmd}`"
-                    class="w-[160px] shrink-0 font-mono text-[12px] text-ink"
-                  >
-                    {{ h.cmd }}
-                  </CopyValue>
-                  <span
-                    v-if="h.desc"
-                    class="min-w-0 flex-1 text-[11.5px] leading-relaxed break-words text-ink-secondary"
-                  >{{ h.desc }}</span>
-                </li>
-              </ul>
+            <div
+              class="max-h-96 overflow-y-auto rounded-[12px] border-[0.5px] border-hairline bg-panel-bg p-3.5 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-ink-secondary select-text"
+            >
+              <span v-if="helpManual.loading" class="text-ink-muted">{{ t("cli.helpFetching") }}</span>
+              <template v-else-if="helpManual.failed">{{ t("cli.helpUnavailable") }}</template>
+              <template v-else>{{ helpManual.text }}</template>
             </div>
           </div>
         </section>

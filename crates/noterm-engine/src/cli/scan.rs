@@ -40,7 +40,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::attribution::{self, Evidence, HistoryHit, NpmLogHit};
-use super::{Attribution, CliSource, CliTool, HelpCmd};
+use super::{Attribution, CliSource, CliTool};
 
 /// 发现结果（事实，未做归因合并）
 #[derive(Debug, Clone)]
@@ -301,7 +301,6 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     repository: t.repository,
                     install_cmd: t.install_cmd,
                     cask: t.cask,
-                    help_cmds: None,
                     installed_at_ms: t.installed_at_ms,
                     attribution,
                 },
@@ -1695,7 +1694,8 @@ pub(crate) async fn probe_version(
     None
 }
 
-/// 抓单个二进制的帮助输出：`--help` 失败再试 `-h`，stdout+stderr 合并
+/// 抓单个二进制的帮助全文（手册面板直供原文，不解析不缓存）：`--help` →
+/// `-h` → `help` 三通道，stdout+stderr 合并
 ///（GNU 系常把 help 打到 stderr），退出码不设门槛（git 风格 -h 退 129
 /// 但输出有效）。防护同 probe_version（[`run_child`]：进程组击杀防孤儿）；
 /// 超时放宽到 3s（help 生成偶发慢于版本打印）。给详情页"子命令"卡按需
@@ -1723,152 +1723,6 @@ pub(crate) async fn capture_help(
         }
     }
     None
-}
-
-/// 帮助输出 → 子命令列表（命令名 + 行内说明）。分区感知的宽松启发式，
-/// 按 commander（claude）/cobra（pas）/clap 三家真形校准：
-///
-/// - **分区门控**：无缩进行的短标题（"Commands:" / "Options:" / "CORE
-///   COMMANDS"，≤40 字符）切换当前分区，只有含 command/subcommand 的分区
-///   （或尚无标题的开局）才解析条目——Options/Arguments 区的行、Usage 正文
-///   不再混入（claude 的 `prompt  Your prompt` 参数行就是这么混进来的）；
-/// - **占位符剥离**：命令词后先跟 `[options]`/`<id>` 等用法占位再接描述列
-///   （`attach <id>   Open a…`）——逐个剥掉 `<…>`/`[...]` token 后才找 ≥2
-///   空白的描述列，剥过占位符本身即证明是用法列行；
-/// - **别名取首段**：`plugin|plugins`/`update|upgrade` 取 `|` 前的首名；
-/// - **折行合并**：分区内不像条目的缩进行并入上一条的说明（doctor 的两行
-///   描述接完整），孤行（无上一条）忽略；单 token 且形似命令的行按空说明
-///   条目走去重（cobra 的交叉引用裸词行）。
-///
-/// 过滤：flag 行、占位符开头的行、多词 header、常见单章节词；命令名 ≤24
-/// 字符、字母开头、仅字母数字-_; 去重保序，上限 24 条；说明截 120 字符。
-pub fn parse_help_subcommands(text: &str) -> Vec<HelpCmd> {
-    const SECTION_WORDS: &[&str] = &[
-        "usage",
-        "options",
-        "option",
-        "flags",
-        "flag",
-        "commands",
-        "command",
-        "subcommands",
-        "subcommand",
-        "examples",
-        "example",
-        "aliases",
-        "available",
-        "additional",
-        "arguments",
-        "args",
-        "description",
-        "environment",
-        "global",
-        "learn",
-        "use",
-        "more",
-        "about",
-        "getting",
-        "quick",
-        "tips",
-        "see",
-        "notes",
-    ];
-    let mut out: Vec<HelpCmd> = Vec::new();
-    // 开局默认解析：无标题的裸清单工具仍可工作；一旦出现分区标题即受门控
-    let mut in_commands = true;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let indent = line.len() - trimmed.len();
-        if indent == 0 {
-            // 无缩进的短标题才算分区头（长句是 Usage/简介正文，不动状态）
-            if trimmed.len() <= 40 {
-                let head = trimmed.trim_end_matches(':').to_lowercase();
-                // Usage 行可能恰好含 "[command]"（短命令名时 ≤40 字符）——按
-                // usage 判定优先为分区外
-                in_commands = !head.contains("usage")
-                    && (head.contains("command") || head.contains("subcommand"));
-            }
-            continue;
-        }
-        if !in_commands {
-            continue;
-        }
-        // flag / 占位符开头的行无从当命令（占位符详解续行也多以此开头）
-        if trimmed.starts_with('-') || trimmed.starts_with('<') || trimmed.starts_with('[') {
-            continue;
-        }
-        let first = trimmed.split_whitespace().next().unwrap_or("");
-        // 别名形态取首段（plugin|plugins → plugin）
-        let head_token = first.split('|').next().unwrap_or(first);
-        let bare = head_token.strip_suffix(':').unwrap_or(head_token);
-        // 用法列：剥掉命令词后的占位符 token（[options] <id> …），剩下的才
-        // 是描述列；剥过占位符本身就证明这是用法列行（分隔符成立）
-        let after_first = &trimmed[trimmed.find(first).unwrap_or(0) + first.len()..];
-        // 剥占位符 token（[options] <id> …），desc 取最终余段；分隔符判定看
-        // 命令词后的原始空白（无占位符时）——clap 的双空格列就在那里
-        let mut rest = after_first;
-        let mut had_placeholder = false;
-        loop {
-            let stripped = rest.trim_start();
-            if !(stripped.starts_with('[') || stripped.starts_with('<')) {
-                rest = stripped;
-                break;
-            }
-            had_placeholder = true;
-            match stripped.find([']', '>']) {
-                Some(end) => rest = &stripped[end + 1..],
-                None => {
-                    rest = "";
-                    break;
-                }
-            }
-        }
-        let sep_ok = head_token.ends_with(':') || after_first.starts_with("  ") || had_placeholder;
-        let shape_ok = !bare.is_empty()
-            && bare.len() <= 24
-            && bare
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            && bare.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-        let stoplisted = SECTION_WORDS.contains(&bare.to_lowercase().as_str());
-        if shape_ok && sep_ok && !stoplisted {
-            if !out.iter().any(|c| c.cmd == bare) {
-                let desc: String = rest.trim().chars().take(120).collect();
-                out.push(HelpCmd {
-                    cmd: bare.to_string(),
-                    desc,
-                });
-            }
-        } else if !trimmed.ends_with(':') {
-            // 缩进分区头（gnu "  Options:"）既非条目也不并入说明
-            if after_first.trim().is_empty() {
-                // 单裸词且形似命令：cobra 交叉引用行，按空说明条目走去重
-                if shape_ok && !stoplisted && !out.iter().any(|c| c.cmd == bare) {
-                    out.push(HelpCmd {
-                        cmd: bare.to_string(),
-                        desc: String::new(),
-                    });
-                }
-            } else if let Some(last) = out.last_mut() {
-                // 折行说明并入上一条（孤行忽略）；说明已满 120 就不再接
-                if last.desc.len() < 120 {
-                    let piece: String = trimmed.chars().take(120 - last.desc.len()).collect();
-                    let piece = piece.trim();
-                    if !piece.is_empty() {
-                        last.desc.push(' ');
-                        last.desc.push_str(piece);
-                    }
-                }
-            }
-        }
-        if out.len() >= 24 {
-            break;
-        }
-    }
-    out
 }
 
 /// 行内的全部点分版本 token（`v1.0.60 → v1.0.62` → ["1.0.60", "1.0.62"]）
@@ -2516,119 +2370,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 帮助输出 → 子命令：跨 cobra（冒号）/clap（双空格）形态，过滤
-    /// flag 行、无缩进标题行、多词章节头；去重保序、封顶 24
-    #[test]
-    fn help_subcommands_parse_cobra_clap_and_filter_noise() {
-        // pas（cobra 冒号形态）真例缩样（显式 \n 转义——字符串续行符会
-        // 剥掉下一行的前导空白，缩进就没了）
-        let pas = "Work seamlessly with Agent Squad from the command line.\n\nUSAGE\n  pas <command> <subcommand> [flags]\n\nCORE COMMANDS\n  agent:      Work with agents\n  autopilot:  Manage autopilots\n  issue:      Work with issues\n  agent\n\nFLAGS\n  -h, --help   help for pas\n  -f, --force  force\n";
-        assert_eq!(
-            parse_help_subcommands(pas),
-            vec![
-                HelpCmd {
-                    cmd: "agent".into(),
-                    desc: "Work with agents".into()
-                },
-                HelpCmd {
-                    cmd: "autopilot".into(),
-                    desc: "Manage autopilots".into()
-                },
-                HelpCmd {
-                    cmd: "issue".into(),
-                    desc: "Work with issues".into()
-                },
-            ],
-            "冒号形态 + flag 行/无缩进行滤掉 + 说明随行保留"
-        );
-        // clap（双空格形态）
-        let clap = "Usage: mytool [OPTIONS] <COMMAND>\n\nCommands:\n  install     Install packages\n  install\n  list        List packages\n  help        Print this message\n";
-        assert_eq!(
-            parse_help_subcommands(clap),
-            vec![
-                HelpCmd {
-                    cmd: "install".into(),
-                    desc: "Install packages".into()
-                },
-                HelpCmd {
-                    cmd: "list".into(),
-                    desc: "List packages".into()
-                },
-                HelpCmd {
-                    cmd: "help".into(),
-                    desc: "Print this message".into()
-                },
-            ],
-            "help/version 这类真子命令保留"
-        );
-        // 章节词（单词 header）不混入："Options:" 缩进时被 stoplist 拒
-        let gnu = "  Options:\n  verbose    be loud\n  quiet     be silent\n";
-        assert_eq!(
-            parse_help_subcommands(gnu),
-            vec![
-                HelpCmd {
-                    cmd: "verbose".into(),
-                    desc: "be loud".into()
-                },
-                HelpCmd {
-                    cmd: "quiet".into(),
-                    desc: "be silent".into()
-                },
-            ]
-        );
-        // cobra 无说明形态（冒号后空）：说明为空串，只显命令
-        let bare_cobra = "COMMANDS:\n  run:\n  stop:   Stop it\n";
-        assert_eq!(
-            parse_help_subcommands(bare_cobra),
-            vec![
-                HelpCmd {
-                    cmd: "run".into(),
-                    desc: String::new()
-                },
-                HelpCmd {
-                    cmd: "stop".into(),
-                    desc: "Stop it".into()
-                },
-            ]
-        );
-        // 无可解析内容 → 空
-        assert!(parse_help_subcommands("hello world").is_empty());
-        assert!(parse_help_subcommands("").is_empty());
-    }
-
-    /// claude（commander 形态）真例缩样：占位符用法列（`agents [options]`）、
-    /// 别名（`plugin|plugins`/`update|upgrade`）、Arguments 区混入、折行说明
-    /// ——2026-09-27 真机踩坑回归锁（此前占位符/别名命令全被丢、只剩裸词命令）
-    #[test]
-    fn help_subcommands_handle_commander_placeholders_and_aliases() {
-        let claude = "Usage: claude [options] [command] [prompt]\n\nClaude Code - starts an interactive session by default.\n\nArguments:\n  prompt                                Your prompt\n\nOptions:\n  -c, --continue                        Continue the most recent conversation\n  -h, --help                            Display help for command\n\nCommands:\n  agents [options]                      Manage background agents\n  attach <id>                           Open a background session. <id> is the short id that `claude --bg`\n                                        prints and `claude agents` lists\n  auth                                  Manage authentication\n  doctor                                Check the health. Reads settings files without a\n                                        trust prompt\n  mcp                                   Configure and manage MCP servers\n  plugin|plugins                        Manage Claude Code plugins\n  stop|kill <id>                        Stop a background session\n  update|upgrade                        Check for updates and install if available\n";
-        let cmds = parse_help_subcommands(claude);
-        let names: Vec<&str> = cmds.iter().map(|c| c.cmd.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "agents", "attach", "auth", "doctor", "mcp", "plugin", "stop", "update"
-            ],
-            "占位符/别名的命令全量收进；Arguments 区的 prompt 不混入"
-        );
-        let attach = cmds.iter().find(|c| c.cmd == "attach").unwrap();
-        assert!(
-            attach.desc.contains("prints and `claude agents` lists"),
-            "折行合并：{}",
-            attach.desc
-        );
-        let doctor = cmds.iter().find(|c| c.cmd == "doctor").unwrap();
-        assert!(
-            doctor.desc.ends_with("trust prompt"),
-            "第二条折行也并入：{}",
-            doctor.desc
-        );
-        // Usage 行虽含 "[command]" 但不构成命令分区（短命令名时 ≤40 字符的防御）
-        assert!(!names.contains(&"prompt"));
-    }
-
-    /// npx 缓存：package.json 声明的目标包才收（传递依赖滤掉）、
-    /// 同包多 hash 目录取最新、版本与 bin 从缓存 package.json 读出
     #[test]
     fn npx_cache_collects_requested_packages_only() {
         let dir = std::env::temp_dir().join(format!("nt-cli-npx-{}", std::process::id()));
