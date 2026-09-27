@@ -10,6 +10,20 @@ import type {
   ServiceState,
 } from "./types"
 
+/** 检测到的一个终端（设置页下拉选项） */
+export interface TerminalApp {
+  /** open -a 用的应用名（bundle 文件名去 .app；也是持久化存档值） */
+  id: string
+  /** 展示名 */
+  name: string
+}
+
+/** terminal_list 的返回：选项 + 当前默认 */
+export interface TerminalList {
+  current: string
+  apps: TerminalApp[]
+}
+
 /**
  * 类型化的 Tauri command 封装。
  * 命令名与 src-tauri/src/lib.rs 的 generate_handler 清单一一对应。
@@ -61,6 +75,17 @@ export const api = {
 
   /** 系统辅助功能「降低透明度」当前值（变化经 reduce-transparency 事件推送） */
   reduceTransparency: () => invoke<boolean>("reduce_transparency"),
+
+  // ---------- 终端集成（目录语义；默认终端在设置页选择） ----------
+
+  /** 检测到的终端清单 + 当前默认（设置页下拉数据源） */
+  terminalList: () => invoke<TerminalList>("terminal_list"),
+
+  /** 在默认终端中打开目录（项目工作目录 / 工具二进制目录） */
+  terminalOpen: (dir: string) => invoke<void>("terminal_open", { dir }),
+
+  /** 设置默认终端（壳层持久化，立即生效） */
+  terminalSetDefault: (terminalId: string) => invoke<void>("terminal_set_default", { terminalId }),
 
   // ---------- CLI 工具清单域 ----------
 

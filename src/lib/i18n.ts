@@ -33,6 +33,7 @@ const zh = {
     start: "启动",
     stop: "停止",
     restart: "重启",
+    openInTerminal: "在终端中打开",
     startFailedPrefix: "启动失败：{message}",
   },
   status: {
@@ -253,6 +254,8 @@ const zh = {
     snippets: "接入配置",
     copySnippet: "复制配置",
     language: "语言 / Language",
+    terminal: "终端 / Terminal",
+    terminalTip: "项目与工具的「在终端中打开」动作使用的默认终端；选项为本机检测到的已安装终端。",
     mcpExplain:
       "MCP 让 AI 助手（如 Claude Code）直接查看和启停本机服务：把下方配置复制进 AI 工具即可完成接入。",
   },
@@ -313,6 +316,8 @@ const zh = {
     relDate: "{m} 月 {d} 日",
     relDateYear: "{y} 年 {m} 月 {d} 日",
     checkUpdates: "检查更新",
+    updateTo: "更新到 {version}",
+    copyInstallCmd: "复制安装命令",
     checkAllUpdates: "检查全部更新（联网查询 npm / crates.io / Homebrew / git 仓库）",
     checkFailed: "检查更新失败",
     rescan: "重新扫描",
@@ -398,6 +403,7 @@ const en: Record<MessageKey, string> = {
   "common.start": "Start",
   "common.stop": "Stop",
   "common.restart": "Restart",
+  "common.openInTerminal": "Open in Terminal",
   "common.startFailedPrefix": "Failed to start: {message}",
   "status.starting": "Starting",
   "status.booting": "Starting",
@@ -597,6 +603,9 @@ const en: Record<MessageKey, string> = {
   "settings.snippets": "Integration",
   "settings.copySnippet": "Copy config",
   "settings.language": "语言 / Language",
+  "settings.terminal": "终端 / Terminal",
+  "settings.terminalTip":
+    'Default terminal for the "Open in Terminal" action on projects and tools; options are terminals detected on this machine.',
   "settings.mcpExplain":
     "MCP lets AI assistants (e.g. Claude Code) view and control local services. Copy the config below into your AI tool to connect.",
   "logs.all": "All",
@@ -651,6 +660,8 @@ const en: Record<MessageKey, string> = {
   "cli.relDate": "{m}/{d}",
   "cli.relDateYear": "{m}/{d}/{y}",
   "cli.checkUpdates": "Check for updates",
+  "cli.updateTo": "Update to {version}",
+  "cli.copyInstallCmd": "Copy install command",
   "cli.checkAllUpdates": "Check all updates (queries npm / crates.io / Homebrew / git repos)",
   "cli.checkFailed": "Failed to check for updates",
   "cli.rescan": "Rescan",

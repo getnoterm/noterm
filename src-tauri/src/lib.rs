@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager};
 #[macro_use]
 mod cli_commands;
 mod menu;
+mod terminal;
 mod tray;
 
 use cli_commands::{
@@ -31,6 +32,8 @@ pub struct AppState {
     pub api_port: u16,
     /// UI 语言（zh / en），托盘菜单文案跟随
     pub locale: String,
+    /// 默认终端 id（terminal 模块候选白名单内；「使用终端打开」动作用）
+    pub terminal: String,
 }
 
 fn engine_of(state: &tauri::State<'_, Mutex<AppState>>) -> Arc<Engine> {
@@ -246,6 +249,57 @@ fn set_locale(
     Ok(())
 }
 
+// ---------- 终端集成（terminal.rs；仅 GUI 入口的动作，见模块头注释） ----------
+
+/// 设置页「终端」下拉的数据源：检测到的终端 + 当前默认
+#[derive(serde::Serialize)]
+struct TerminalList {
+    current: String,
+    apps: Vec<terminal::TerminalApp>,
+}
+
+#[tauri::command]
+fn terminal_list(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> TerminalList {
+    let current = state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .terminal
+        .clone();
+    let home = app.path().home_dir().ok();
+    TerminalList {
+        current,
+        apps: terminal::detect(home.as_deref()),
+    }
+}
+
+/// 在默认终端中打开目录（项目工作目录 / 工具二进制目录，目录语义）
+#[tauri::command]
+async fn terminal_open(state: tauri::State<'_, Mutex<AppState>>, dir: String) -> CmdResult<()> {
+    // 存档里的终端可能已卸载：执行时再归一一次，未知值回落 Terminal
+    let term = terminal::normalize(&state.lock().unwrap_or_else(|e| e.into_inner()).terminal);
+    terminal::open_in(&term, std::path::Path::new(&dir)).await
+}
+
+/// 设置默认终端（持久化 app-data/terminal，立即生效；未知 id 拒绝）
+#[tauri::command]
+fn terminal_set_default(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<AppState>>,
+    terminal_id: String,
+) -> CmdResult<()> {
+    if !terminal::is_known(&terminal_id) {
+        return Err(format!("未知终端：{terminal_id}"));
+    }
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::write(data_dir.join("terminal"), &terminal_id).map_err(|e| e.to_string())?;
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .terminal
+        .clone_from(&terminal_id);
+    Ok(())
+}
+
 /// 旧 id（run.noterm.app）遗留目录的一次性迁移，见 setup 处注释。
 /// 存档（projects.json / locale / agent-token）搬进新 id 的数据目录后删除旧目录；
 /// WebKit / Caches 下的旧 id 目录是系统按 id 生成的缓存态，直接删除。
@@ -406,6 +460,12 @@ pub fn run() {
                 .map(|l| l.trim().to_string())
                 .unwrap_or_default();
             let locale = if locale == "en" { "en" } else { "zh" }.to_string();
+
+            // 默认终端：同款裸文件持久化（terminal_set_default 写）；存档里的
+            // 终端可能已卸载，读入即按候选白名单归一，未知值回落 Terminal
+            let terminal = std::fs::read_to_string(data_dir.join("terminal"))
+                .map(|t| terminal::normalize(t.trim()))
+                .unwrap_or_else(|_| "Terminal".to_string());
 
             // 退出清理与托盘事件循环仍需引用引擎：manage 前先克隆 Arc
             let engine_state = Arc::clone(&engine);
@@ -686,6 +746,7 @@ pub fn run() {
                 token_path,
                 api_port,
                 locale,
+                terminal,
             }));
 
             // 托盘（菜单栏常驻）：聚合运行状态 + 单项目启停/打开。
@@ -771,6 +832,9 @@ pub fn run() {
             path_is_dir,
             mcp_info,
             set_locale,
+            terminal_list,
+            terminal_open,
+            terminal_set_default,
             reduce_transparency,
             cli_snapshot,
             cli_rescan,
