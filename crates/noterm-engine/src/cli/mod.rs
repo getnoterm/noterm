@@ -486,8 +486,19 @@ impl CliState {
         if let Some(p) = &self.cache_path {
             match Self::parse_store::<store::CliCacheFile>(p) {
                 Ok(Some(file)) => {
-                    *self.tools.lock().unwrap_or_else(|e| e.into_inner()) =
-                        file.tools.into_iter().map(|t| (t.key.clone(), t)).collect();
+                    // 解析器版本闸：旧版解析出的子命令结果不可信，作废重拉
+                    let stale_help = file.help_v != store::HELP_PARSER_VERSION;
+                    let tools = file
+                        .tools
+                        .into_iter()
+                        .map(|mut t| {
+                            if stale_help {
+                                t.help_cmds = None;
+                            }
+                            (t.key.clone(), t)
+                        })
+                        .collect();
+                    *self.tools.lock().unwrap_or_else(|e| e.into_inner()) = tools;
                 }
                 Ok(None) => {}
                 Err(()) => store::quarantine(p),
@@ -1014,6 +1025,7 @@ impl CliState {
             .collect();
         let file = store::CliCacheFile {
             version: store::FILE_VERSION,
+            help_v: store::HELP_PARSER_VERSION,
             tools,
         };
         let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1488,6 +1500,56 @@ mod tests {
             .map(|t| t.tool.key.clone())
             .unwrap();
         assert_eq!(claimed, "bin:x:dup", "同级候选取 key 字典序最小");
+    }
+
+    /// help 解析器版本闸：旧档（help_v=0）的子命令缓存作废重拉，当前版保留
+    #[test]
+    fn stale_help_parser_cache_is_invalidated() {
+        let dir = std::env::temp_dir().join(format!("nt-helpv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("cli-cache.json");
+
+        let mut stale = tool("brew:gh:gh", "gh");
+        stale.help_cmds = Some(vec![HelpCmd {
+            cmd: "old".into(),
+            desc: String::new(),
+        }]);
+        store::write_json_atomic(
+            &cache,
+            &store::CliCacheFile {
+                version: store::FILE_VERSION,
+                help_v: 0,
+                tools: vec![stale],
+            },
+        )
+        .unwrap();
+        let state = CliState::new(Some(cache.clone()), None);
+        assert!(
+            state.snapshot().tools[0].tool.help_cmds.is_none(),
+            "旧解析结果作废重拉"
+        );
+
+        let mut fresh = tool("brew:gh:gh", "gh");
+        fresh.help_cmds = Some(vec![HelpCmd {
+            cmd: "new".into(),
+            desc: String::new(),
+        }]);
+        store::write_json_atomic(
+            &cache,
+            &store::CliCacheFile {
+                version: store::FILE_VERSION,
+                help_v: store::HELP_PARSER_VERSION,
+                tools: vec![fresh],
+            },
+        )
+        .unwrap();
+        let state = CliState::new(Some(cache), None);
+        assert!(
+            state.snapshot().tools[0].tool.help_cmds.is_some(),
+            "当前解析器版本的缓存保留"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 坏档/未知版本隔离：解析失败或 version 不认识 → 改名 .corrupt 保
