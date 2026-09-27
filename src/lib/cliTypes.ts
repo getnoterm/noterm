@@ -48,7 +48,7 @@ export interface CliTool {
   /** Homebrew cask（Caskroom 软链认定）：升级/卸载命令带 --cask */
   cask?: boolean
   /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
-  help_cmds?: string[]
+  help_cmds?: HelpCmd[]
   attribution: Attribution
 }
 
@@ -122,4 +122,10 @@ export interface CliActionLogEvent {
   text: string
   running: boolean
   ok: boolean | null
+}
+
+/** 子命令卡的一行：命令名 + help 输出里的说明（无说明为空串） */
+export interface HelpCmd {
+  cmd: string
+  desc: string
 }

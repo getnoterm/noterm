@@ -235,6 +235,16 @@ pub enum ManualAttribution {
 }
 
 /// 扫描事实（cli-cache.json 的条目；全部可再生，删档重扫即恢复）
+/// 子命令卡的一行：命令名 + help 输出里的说明（无说明为空串，只显命令）。
+/// 形态变更（2026-09-27 String→HelpCmd）：旧 cache 档解析失败走隔离重建，
+/// cache 本就可重建、user 层不受影响
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HelpCmd {
+    pub cmd: String,
+    #[serde(default)]
+    pub desc: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliTool {
     /// 身份键：`{来源}:{包名或规范名}:{bin 名}`——不用绝对路径，nvm 切版本后不失联
@@ -279,7 +289,7 @@ pub struct CliTool {
     /// `--help` 解析出的子命令列表（详情页按需拉取后缓存；重扫保留——
     /// 工具没换 help 不变；Some(空) = 拉过但无可解析内容，不再重试）
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub help_cmds: Option<Vec<String>>,
+    pub help_cmds: Option<Vec<HelpCmd>>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -737,7 +747,7 @@ impl CliState {
     /// 帮助输出解析结果的缓存写入（详情页按需拉取后调用）。
     /// Some(vec) 落盘——包括空 vec（拉过但无可解析内容，不再重试）；
     /// 值相同不广播。
-    pub fn set_help_cmds(&self, key: &str, cmds: Vec<String>) {
+    pub fn set_help_cmds(&self, key: &str, cmds: Vec<HelpCmd>) {
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let Some(t) = tools.get_mut(key) else {
             return;

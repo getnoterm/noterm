@@ -529,7 +529,10 @@ impl Engine {
     ///（防护同版本探测；不进扫描——只在用户真正打开详情时花这一次子进程）。
     /// 结果缓存进工具条目（Some(空) 也落盘：拉过没内容就不再重试），
     /// 事件回流后卡片出现。
-    pub async fn run_cli_help(self: Arc<Self>, key: &str) -> Result<Vec<String>, String> {
+    pub async fn run_cli_help(
+        self: Arc<Self>,
+        key: &str,
+    ) -> Result<Vec<crate::cli::HelpCmd>, String> {
         let tool = {
             let tools = self.cli.tools_snapshot();
             tools
