@@ -18,7 +18,7 @@ import SettingsDialog from "@/components/SettingsDialog.vue"
 import SubprojectPicker from "@/components/SubprojectPicker.vue"
 import TitleBar from "@/components/TitleBar.vue"
 import ToastHost from "@/components/ToastHost.vue"
-import type { CliSource } from "@/lib/cliTypes"
+import { CLI_SOURCE_GROUP_ORDER, cliSourceMeta } from "@/lib/cliSources"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
 import { initI18n, t } from "@/lib/i18n"
@@ -215,23 +215,12 @@ const stackCounts = computed(() => {
  *  不做点击排序（用户裁定低频无用）；行序 = 注册顺序，拖动排序留待后续 */
 const errorsOnly = ref(false)
 
-/** CLI 来源分组（侧栏展示序固定；计数来自引擎快照） */
+/** CLI 来源分组（候选序与标签统一走 cliSources.ts 权威表；计数来自引擎快照） */
 const cliSourceGroups = computed(() => {
-  const LABELS: { tag: CliSource; label: string }[] = [
-    { tag: "homebrew", label: "Homebrew" },
-    { tag: "npm", label: "npm" },
-    { tag: "pnpm", label: "pnpm" },
-    { tag: "bun", label: "Bun" },
-    { tag: "cargo", label: "Cargo" },
-    { tag: "pipx", label: "pipx" },
-    { tag: "go", label: "Go" },
-    { tag: "npx", label: "npx" },
-    { tag: "standalone", label: "独立安装" },
-  ]
   const counts = clitools.sourceCounts
-  return LABELS.map(({ tag, label }) => ({
+  return CLI_SOURCE_GROUP_ORDER.map((tag) => ({
     tag,
-    label,
+    label: t(cliSourceMeta(tag).label),
     count: counts.get(tag) ?? 0,
   }))
     .filter((g) => g.count > 0)
