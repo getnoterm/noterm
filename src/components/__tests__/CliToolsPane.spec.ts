@@ -476,7 +476,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("动作输出卡：冷开回填留档，实时事件逐块追加以供回看", async () => {
+  it("动作输出卡：执行中/失败可见，成功随 end 收起，失败可手动关闭", async () => {
     mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -484,30 +484,48 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    await flushPromises()
 
-    // 冷开回填：本地无尾巴 → 打开详情时拉引擎留档
+    // 冷开回填不对称：成功过的留档不建卡（结局由徽章位呈现）
     vi.mocked(api.cliActionLog).mockResolvedValue({
       kind: "update",
       running: false,
+      ok: true,
       text: "Upgrading demo…\nDone",
     } as CliActionLog)
-    await wrapper.find("article").trigger("click")
-    await flushPromises()
-    expect(wrapper.text()).toContain(t("cli.actionLogTitle"))
-    expect(wrapper.text()).toContain("Upgrading demo…")
+    await store.backfillActionLog("npm:demo:demo")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
 
-    // 实时事件：begin 重置 + 块追加 + end 落 running=false（右栏尾巴即时更新）
+    // 实时事件：begin 重置 + 块追加 → 执行中可见
     const emitLog = eventListeners.find((l) => l.event === "cli-action-log")?.handler
     expect(emitLog).toBeTruthy()
-    emitLog?.({ payload: { key: "npm:demo:demo", kind: "check", text: "", running: true } })
+    const key = "npm:demo:demo"
+    emitLog?.({ payload: { key, kind: "check", text: "", running: true, ok: null } })
     await new Promise((r) => setTimeout(r, 0))
-    emitLog?.({
-      payload: { key: "npm:demo:demo", kind: "check", text: "probe 1.2.3", running: true },
-    })
+    emitLog?.({ payload: { key, kind: "check", text: "probe 1.2.3", running: true, ok: null } })
     await new Promise((r) => setTimeout(r, 0))
-    emitLog?.({ payload: { key: "npm:demo:demo", kind: "check", text: "", running: false } })
-    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.actionLogTitle"))
     expect(wrapper.text()).toContain("probe 1.2.3")
+
+    // 成功 end（ok=true）：卡收起，结果交给徽章位
+    emitLog?.({ payload: { key, kind: "check", text: "", running: false, ok: true } })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
+
+    // 失败 end（ok=false）：卡长驻 + 失败标记；× 手动关闭
+    emitLog?.({ payload: { key, kind: "check", text: "", running: true, ok: null } })
+    await new Promise((r) => setTimeout(r, 0))
+    emitLog?.({ payload: { key, kind: "check", text: "boom output", running: true, ok: null } })
+    await new Promise((r) => setTimeout(r, 0))
+    emitLog?.({ payload: { key, kind: "check", text: "", running: false, ok: false } })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain("boom output")
+    expect(wrapper.text()).toContain(t("cli.actionFailed"))
+    await wrapper.find(`button[aria-label="${t("common.close")}"]`).trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
     wrapper.unmount()
   })
 

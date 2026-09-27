@@ -381,6 +381,9 @@ pub struct CliActionLog {
     pub kind: String,
     /// 仍在执行（前端尾巴卡的活动态依据）
     pub running: bool,
+    /// 结局（None = 进行中；Some(true/false) = 成功/失败——失败卡才长驻，
+    /// 成功卡随 end 收起，徽章位接棒呈现结果）
+    pub ok: Option<bool>,
     /// 合并后的输出文本（stdout+stderr 投喂序；超出上限保尾巴）
     pub text: String,
     pub updated_at_ms: u64,
@@ -396,6 +399,8 @@ pub struct CliActionLogEvent {
     pub text: String,
     /// true = 动作进行中（begin 事件 text 为空、running=true）
     pub running: bool,
+    /// 结局（仅 end 事件携带）
+    pub ok: Option<bool>,
 }
 
 /// 留档文本上限（保尾巴）：包管理器输出极少超过几 KB，32KB 给超长 brew
@@ -528,6 +533,7 @@ impl CliState {
                 CliActionLog {
                     kind: kind.to_string(),
                     running: true,
+                    ok: None,
                     text: String::new(),
                     updated_at_ms: now,
                 },
@@ -537,6 +543,7 @@ impl CliState {
             kind: kind.to_string(),
             text: String::new(),
             running: true,
+            ok: None,
         });
     }
 
@@ -555,22 +562,25 @@ impl CliState {
             kind: log.kind.clone(),
             text: text.to_string(),
             running: true,
+            ok: None,
         };
         drop(logs);
         let _ = self.log_tx.send(event);
     }
 
-    /// 动作结束：落 running=false 并广播终态标记
-    pub(crate) fn end_action_log(&self, key: &str) {
+    /// 动作结束：落 running=false + 结局（失败卡长驻，成功卡前端收起）
+    pub(crate) fn end_action_log(&self, key: &str, ok: bool) {
         let mut logs = self.last_logs.lock().unwrap_or_else(|e| e.into_inner());
         let Some(log) = logs.get_mut(key) else { return };
         log.running = false;
+        log.ok = Some(ok);
         log.updated_at_ms = crate::types::now_ms();
         let event = CliActionLogEvent {
             key: key.to_string(),
             kind: log.kind.clone(),
             text: String::new(),
             running: false,
+            ok: Some(ok),
         };
         drop(logs);
         let _ = self.log_tx.send(event);

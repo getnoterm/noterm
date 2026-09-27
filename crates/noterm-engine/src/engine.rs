@@ -488,7 +488,7 @@ impl Engine {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await;
-        self.cli.end_action_log(key);
+        self.cli.end_action_log(key, result.is_ok());
         self.cli.active_actions.remove(key);
         // 动作登记清了必须有事件兜底：重扫无变化时 apply_scan 不 bump，
         // 没有这一下 spinner 会永远挂着
@@ -589,7 +589,7 @@ impl Engine {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await;
-        self.cli.end_action_log(key);
+        self.cli.end_action_log(key, result.is_ok());
         if is_update {
             self.cli.active_actions.remove(key);
             // 动作登记清了必须有事件兜底（重扫无变化时不 bump，spinner 会挂）
@@ -1726,6 +1726,7 @@ mod tests {
         let log = engine.cli_action_log(&key).expect("动作输出留档在");
         assert_eq!(log.kind, "check");
         assert!(!log.running, "结束后 running=false");
+        assert_eq!(log.ok, Some(true), "成功结局入档");
         assert!(
             log.text.contains("l1") && log.text.contains("l2"),
             "留档含全部输出"
@@ -1747,6 +1748,25 @@ mod tests {
         assert!(saw_begin, "begin 事件（running=true 空文本）");
         assert!(saw_chunk, "输出块事件");
         assert!(saw_end, "end 事件（running=false）");
+
+        // 失败分支：非零退出 → ok=Some(false)（失败卡长驻的依据）
+        engine.cli_set_user(
+            &key,
+            crate::cli::CliUserPatch {
+                check_cmd: Some("echo boom >&2; exit 3".into()),
+                ..Default::default()
+            },
+        );
+        let err = engine
+            .clone()
+            .run_cli_user_command(&key, true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("3"), "退出码进错误消息：{err}");
+        let log = engine.cli_action_log(&key).expect("失败也留档");
+        assert_eq!(log.ok, Some(false));
+        assert!(!log.running);
+        assert!(log.text.contains("boom"), "stderr 输出进尾巴");
     }
 
     #[tokio::test]
