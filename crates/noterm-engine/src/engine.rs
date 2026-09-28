@@ -337,6 +337,7 @@ impl Engine {
                 cask: false,
                 installed_at_ms: Some(now - installed_days_ago * day),
                 agent_confidence: None,
+                agent_sniffed: None,
                 file_size: None,
                 code_signed: None,
                 description: None,
@@ -453,6 +454,7 @@ impl Engine {
             Attribution::unknown(),
         );
         askdev.agent_confidence = Some(AgentConfidence::Sniffed);
+        askdev.agent_sniffed = Some(true); // 演示形态与真实扫描管线同构
         tools.push(askdev);
         // 既有条目的 Agents 域增强：claude 也是名录成员（Known）；gh 带
         // registry 简介/License（详情行演示）；dws 换 Agent 归因（codex 详情
@@ -485,14 +487,20 @@ impl Engine {
             return;
         }
         let path = crate::shellenv::shell_path().await;
-        // 已有签名结论的身份键不重探（对齐 version 保留语义——codesign 是
-        // 子进程，独立工具多时每轮全量重跑纯属浪费）
-        let signed_known: std::collections::HashSet<String> = {
+        // 已有签名结论且文件大小未变的身份键不重探（对齐 version 保留语义
+        // ——codesign 是子进程，独立工具多时每轮全量重跑纯属浪费）；大小
+        // 变化即失效：独立工具自升级换二进制后，旧签名结论对不上新文件，
+        // 必须重探。旧条目无大小（升级前的缓存）无法证不变 → 重探一次后
+        // 快照里就有大小，后续轮次恢复快路径
+        let signed_known: std::collections::HashMap<String, u64> = {
             let tools = self.cli.tools_snapshot();
             tools
                 .values()
-                .filter(|t| t.code_signed.is_some())
-                .map(|t| t.key.clone())
+                .filter_map(|t| {
+                    t.code_signed
+                        .and(t.file_size)
+                        .map(|size| (t.key.clone(), size))
+                })
                 .collect()
         };
         let fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
@@ -1770,6 +1778,7 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
+            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -1857,6 +1866,7 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
+            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -1974,6 +1984,7 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
+            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,

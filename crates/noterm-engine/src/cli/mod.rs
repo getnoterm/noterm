@@ -283,6 +283,13 @@ pub struct CliTool {
     /// 识别器见 `agent` 模块（纯函数，只在扫描跑）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_confidence: Option<AgentConfidence>,
+    /// Agent 依赖嗅探的**本轮原始信号**（三态：None = 没读到 package.json，
+    /// Some = 读到及结论）。只参与 apply_scan 的保旧/降级裁决——None 的
+    /// fresh 结论保旧（瞬时读失败不打回），Some(false) 允许旧 Sniffed 降级；
+    /// 不序列化（缓存与前端快照里只有终局 agent_confidence，信号是轮内
+    /// 裁决用的中间量）
+    #[serde(skip)]
+    pub agent_sniffed: Option<bool>,
     /// 独立安装工具（无包管理器元数据）的文件大小（字节；discover 的
     /// fs metadata 顺手取）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -861,6 +868,7 @@ impl CliState {
             installed_at_ms: None,
             cask: false,
             agent_confidence: None,
+            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -948,10 +956,18 @@ impl CliState {
                 if new_tool.license.is_none() {
                     new_tool.license = old.license.clone();
                 }
-                // Agent 识别与签名结论同理保旧：嗅探读 package.json、签名跑
-                // 子进程，瞬时失败不该把已知结论打回 None（成功识别永远覆盖）
+                // Agent 识别保旧/降级（2026-09-28 评审 P1-3）：嗅探三态信号
+                // 决定 None 结论的含义——信号 None（本轮没读到 package.json：
+                // 读失败或来源无此语义）时旧结论保住，瞬时失败不打回；信号
+                // Some(false)（读到且依赖干净）是干净的否定，允许旧 Sniffed
+                // 降级为 None。Known（名录证据）与人工 Manual（不在本层）
+                // 不受嗅探影响——依赖干净推翻不了名录命中
                 if new_tool.agent_confidence.is_none() {
-                    new_tool.agent_confidence = old.agent_confidence;
+                    let sniff_vanished = old.agent_confidence == Some(AgentConfidence::Sniffed)
+                        && new_tool.agent_sniffed == Some(false);
+                    if !sniff_vanished {
+                        new_tool.agent_confidence = old.agent_confidence;
+                    }
                 }
                 if new_tool.file_size.is_none() {
                     new_tool.file_size = old.file_size;
@@ -1152,6 +1168,7 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
+            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -1898,6 +1915,69 @@ mod tests {
         let snap = state.snapshot();
         assert_eq!(snap.tools[0].tool.latest, None);
         assert!(snap.tools[0].tool.description.is_some());
+    }
+
+    /// 嗅探信号的保旧/降级矩阵（2026-09-28 评审 P1-3）：package.json 读到
+    /// 且依赖已移除（Some(false)）→ 旧 Sniffed 降级为 None（否定性结论要
+    /// 落地）；读不到（None，npm 瞬时失败/来源无此语义）→ 保旧不打回；
+    /// Known 是名录证据，不因依赖干净而降级
+    #[test]
+    fn apply_scan_sniff_signal_downgrade_and_keep() {
+        let mk = |confidence, sniff| {
+            let mut t = tool("npm:askdev:askdev", "askdev");
+            t.source = CliSource::Npm;
+            t.package = Some("askdev".into());
+            t.agent_confidence = confidence;
+            t.agent_sniffed = sniff;
+            t
+        };
+        // 起点：嗅探命中（读到且依赖在场）
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(Some(AgentConfidence::Sniffed), Some(true)),
+        )]));
+
+        // 依赖已移除（读到且干净）：Sniffed 降级为 None——否定性结论落地
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(None, Some(false)),
+        )]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.agent_confidence,
+            None,
+            "嗅探消失后 Sniffed 降级，不赖在 Agent 清单里"
+        );
+
+        // 读失败（信号 None）：瞬时失败保旧——用重新建立的 Sniffed 验证
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(Some(AgentConfidence::Sniffed), Some(true)),
+        )]));
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(None, None),
+        )]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Sniffed),
+            "package.json 读不到时旧嗅探结论保住"
+        );
+
+        // Known 不受嗅探影响：依赖干净也降不了名录命中
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(Some(AgentConfidence::Known), None),
+        )]));
+        state.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(None, Some(false)),
+        )]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Known),
+            "名录证据不因依赖干净降级"
+        );
     }
 
     /// serde 旧缓存兼容：无新字段（agent_confidence/file_size/code_signed/
