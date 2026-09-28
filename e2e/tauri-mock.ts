@@ -145,6 +145,21 @@ export function installTauriMock(state: MockState): void {
         if (patch.ignored !== undefined) {
           entry.status = patch.ignored ? "ignored" : "not_checked"
         }
+        // Agent 识别的人工兜底：镜像引擎快照合并（kind=agent → manual；
+        // kind=tool → 一票否决为 undefined；clear → 回退自动结论）。自动结论
+        // 备份挂在条目的 _autoAgent（协议形状外的私有字段，structuredClone
+        // 原样带上，不进 UI 渲染）
+        const hidden = entry as { _autoAgent?: string | null }
+        if (patch.kind === "agent" || patch.kind === "tool") {
+          if (hidden._autoAgent === undefined) {
+            hidden._autoAgent = entry.tool.agent_confidence ?? null
+          }
+          entry.kind = patch.kind
+          entry.tool.agent_confidence = patch.kind === "agent" ? "manual" : undefined
+        } else if (patch.clear_kind === true) {
+          entry.kind = undefined
+          entry.tool.agent_confidence = hidden._autoAgent ?? undefined
+        }
         mock.emit("cli-event", { seq: ++cliSeq })
         return null
       }

@@ -170,6 +170,98 @@ test.describe("CLI 工具域", () => {
   })
 })
 
+test.describe("Agents 域", () => {
+  test.beforeEach(async ({ app }) => {
+    await app.page.getByRole("button", { name: "Agent", exact: true }).click()
+    await expect(app.page.getByText("全部 Agent")).toBeVisible()
+  })
+
+  test("清单只渲染识别出的 Agent；侧栏单域可见", async ({ app }) => {
+    const { page } = app
+    await expect(page.getByText("codex", { exact: true }).first()).toBeVisible()
+    await expect(page.getByText("askdev", { exact: true })).toBeVisible()
+    await expect(page.getByText("claude", { exact: true }).first()).toBeVisible()
+    // 普通工具不进 Agent 清单（gh 是 Claude Code 装的，但不是 Agent）
+    await expect(page.locator("article", { hasText: "gh" })).toHaveCount(0)
+    // 侧栏只渲染激活域的分组（单域可见 = 无双激活）
+    await expect(page.getByText("全部工具")).toHaveCount(0)
+    await expect(page).toHaveScreenshot("agents-gallery-card.png")
+  })
+
+  test("Agent 详情：反向索引行，点击跨域跳到工具详情", async ({ app }) => {
+    const { page } = app
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("codex", { exact: true }) })
+      .click()
+    await expect(page.getByText("由此 Agent 安装的工具")).toBeVisible()
+    // dws 归因 Codex（上报名互含匹配）→ 反向索引行在场
+    await expect(page.locator('button[title="dws"]')).toBeVisible()
+    await expect(page).toHaveScreenshot("agents-detail.png")
+    // 行点击 → 跳到工具域的 dws 详情（详情→详情，域随跳转切换）
+    await page.locator('button[title="dws"]').click()
+    await expect(page.getByText("可执行文件")).toBeVisible()
+    await expect(page.getByText("由此 Agent 安装的工具")).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    // 返回清单落在工具域（侧栏分组随域）
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await expect(page.getByText("全部工具")).toBeVisible()
+  })
+
+  test("空 Agent 详情的反向索引诚实陈述空态", async ({ app }) => {
+    const { page } = app
+    // askdev（嗅探命中）没有归因到它的工具
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("askdev", { exact: true }) })
+      .click()
+    await expect(page.getByText("还没有工具归因到这个 Agent")).toBeVisible()
+  })
+})
+
+test.describe("工具详情增强（registry 元数据与文件事实）", () => {
+  test.beforeEach(async ({ app }) => {
+    await app.page.getByRole("button", { name: "工具", exact: true }).click()
+    await app.page.getByText("全部工具").click()
+  })
+
+  test("简介行与 License 行：有值渲染（registry 查回的数据）", async ({ app }) => {
+    const { page } = app
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    // 页头名称下的简介行
+    await expect(page.getByText("GitHub 官方命令行工具")).toBeVisible()
+    // 信息表的 License 行（有值才渲染）
+    await expect(page.getByText("许可证")).toBeVisible()
+    await expect(page.getByText("MIT")).toBeVisible()
+    // 无 registry 元数据的工具不渲染这两行
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("rg", { exact: true }) })
+      .click()
+    await expect(page.getByText("许可证")).toHaveCount(0)
+  })
+
+  test("独立安装工具：文件大小 + 代码签名（未签名=警告点+文字）", async ({ app }) => {
+    const { page } = app
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("dws", { exact: true }) })
+      .click()
+    await expect(page.getByText("文件大小")).toBeVisible()
+    await expect(page.getByText("18 MB")).toBeVisible()
+    await expect(page.getByText("代码签名")).toBeVisible()
+    await expect(page.getByText("未签名", { exact: true })).toBeVisible()
+    await expect(page).toHaveScreenshot("cli-detail-standalone-facts.png")
+  })
+})
+
 test.describe("设置：默认终端", () => {
   test("终端 section：下拉切换默认终端（检测清单来自壳层）", async ({ app }) => {
     const { page } = app
