@@ -63,9 +63,10 @@ pub struct RawTool {
     pub install_cmd: Option<String>,
     /// Homebrew cask（Caskroom 软链认定；见 CliTool::cask）
     pub cask: bool,
-    /// package.json 依赖嗅探命中 LLM/MCP SDK（agent.rs 中置信信号；名录
-    /// 判定在 detect 阶段统一跑，这里只记原始信号）
-    pub agent_sniffed: bool,
+    /// package.json 依赖嗅探的三态信号：Some(bool) = 本轮读到了清单及
+    /// 结论（命中/干净）；None = 没读到（读失败/来源无此语义），保旧裁决
+    /// 归快照合并层。名录判定在 detect 阶段统一跑，这里只记原始信号
+    pub agent_sniffed: Option<bool>,
     /// Agent 识别结论（detect 阶段填充：名录 Known / 嗅探 Sniffed）
     pub agent_confidence: Option<AgentConfidence>,
     /// 独立安装工具的文件大小（字节；discover 的 fs metadata 顺手取）
@@ -161,11 +162,12 @@ pub fn stub_key(name: &str, package: Option<&str>) -> String {
 
 /// 一次完整扫描：发现 → 元数据补齐 → 时间戳 → 取证归因 → Agent 识别 →
 /// 独立工具取证（签名）。全程只读文件系统与本机子进程，无网络。
-/// `signed_known`：已有签名结论的身份键（引擎侧传入，跳过重探——对齐
-/// version 保留语义，codesign 是子进程不值得每轮全量重跑）。
+/// `signed_known`：已有签名结论且**文件大小未变**的身份键 → 字节大小
+/// （引擎侧传入，跳过重探——codesign 是子进程不值得每轮全量重跑；独立
+/// 工具自升级换二进制后大小变化即失效重探，旧结论对不上新二进制）。
 pub async fn full_scan(
     shell_path: &str,
-    signed_known: &std::collections::HashSet<String>,
+    signed_known: &std::collections::HashMap<String, u64>,
 ) -> HashMap<String, CliTool> {
     let home = std::env::var("HOME").unwrap_or_default();
     let cargo_bin = std::env::var("CARGO_HOME")
@@ -210,9 +212,8 @@ pub async fn full_scan(
                     if t.version.is_none() {
                         t.version = Some(entry.version.clone());
                     }
-                    if entry.agent_sniffed {
-                        t.agent_sniffed = true;
-                    }
+                    // 清单条目只在 package.json 读到时存在：嗅探信号是确定值
+                    t.agent_sniffed = Some(entry.agent_sniffed);
                 }
             }
             CliSource::Cargo => {
@@ -302,6 +303,7 @@ pub async fn full_scan(
     probe_missing_versions(&mut raw, shell_path).await;
 
     // Agent 识别（纯函数，见 agent.rs）：名录（Known）压过嗅探（Sniffed）；
+    // 嗅探三态信号（None=没读到）与保旧/降级裁决见 apply_scan；
     // 人工层 kind 在快照合并时终局覆盖，不经过这里
     for t in &mut raw {
         t.agent_confidence = agent::detect(&t.name, t.package.as_deref(), t.agent_sniffed);
@@ -332,6 +334,7 @@ pub async fn full_scan(
                     cask: t.cask,
                     installed_at_ms: t.installed_at_ms,
                     agent_confidence: t.agent_confidence,
+                    agent_sniffed: t.agent_sniffed,
                     file_size: t.file_size,
                     code_signed: t.code_signed,
                     description: None,
@@ -437,7 +440,7 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: false,
+                        agent_sniffed: None,
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -464,7 +467,7 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: true,
-                    agent_sniffed: false,
+                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -489,7 +492,7 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed: false,
+                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -515,7 +518,7 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed,
+                    agent_sniffed, // bun：包目录 package.json 读到即确定值
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -541,7 +544,7 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed: false,
+                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -565,7 +568,7 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: false,
+                        agent_sniffed: None,
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -589,7 +592,7 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: entry.agent_sniffed,
+                        agent_sniffed: Some(entry.agent_sniffed),
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -617,7 +620,7 @@ fn discover(
                 repository: None,
                 install_cmd: None,
                 cask: false,
-                agent_sniffed: false,
+                agent_sniffed: None,
                 agent_confidence: None,
                 file_size,
                 code_signed: None,
@@ -715,29 +718,32 @@ fn parse_bun_link(resolved: &str) -> Option<String> {
 }
 
 /// bun 包目录（软链目标剥到包名层）里的 package.json 元数据：
-/// (版本, Agent 依赖嗅探)
-fn bun_package_meta(resolved: &str) -> (Option<String>, bool) {
+/// (版本, Agent 依赖嗅探)——两路独立产出，读不到清单才双双缺席
+fn bun_package_meta(resolved: &str) -> (Option<String>, Option<bool>) {
     let Some(pkg) = parse_bun_link(resolved) else {
-        return (None, false);
+        return (None, None);
     };
     let marker = "/install/global/node_modules/";
     let Some(idx) = resolved.find(marker) else {
-        return (None, false);
+        return (None, None);
     };
     let dir = Path::new(&resolved[..idx + marker.len()]).join(&pkg);
-    match read_package_json_meta(&dir) {
-        Some((version, sniffed)) => (Some(version), sniffed),
-        None => (None, false),
-    }
+    read_package_json_meta(&dir)
 }
 
-/// `<dir>/package.json` 的 (version, Agent 依赖嗅探)。版本缺失（无
-/// version 字段/读不了）返回 None——嗅探结论只在读得到整份清单时有效。
-fn read_package_json_meta(dir: &Path) -> Option<(String, bool)> {
-    let json = std::fs::read_to_string(dir.join("package.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
-    let version = v["version"].as_str()?.to_string();
-    Some((version, agent::package_json_sniffed(&v)))
+/// `<dir>/package.json` 的 (version, Agent 依赖嗅探)。两路结论**独立产出**：
+/// 读失败/解析失败才双双缺席；读到清单后 version 字段缺失只是版本未知，
+/// 嗅探照常（依赖段与 version 字段互不相干——2026-09-28 评审 P2-7：
+/// version 缺失曾把整组结论拖成 None，嗅探信号随之被丢）。
+fn read_package_json_meta(dir: &Path) -> (Option<String>, Option<bool>) {
+    let Ok(json) = std::fs::read_to_string(dir.join("package.json")) else {
+        return (None, None);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return (None, None);
+    };
+    let version = v["version"].as_str().map(str::to_string);
+    (version, Some(agent::package_json_sniffed(&v)))
 }
 
 /// pipx venv 软链目标 → venv 目录（`…/pipx/venvs/<name>` 整段）
@@ -1026,8 +1032,8 @@ fn npx_collect_package(
         repository: None,
         install_cmd: None,
         cask: false,
-        // package.json 整份在手，顺手做依赖嗅探（agent.rs 中置信信号）
-        agent_sniffed: agent::package_json_sniffed(&v),
+        // package.json 整份在手（读不到的目录上面已跳过），顺手做依赖嗅探
+        agent_sniffed: Some(agent::package_json_sniffed(&v)),
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -1308,7 +1314,7 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
         bins: Vec<String>,
         installed_at_ms: Option<u64>,
         attribution: Option<Attribution>,
-        agent_sniffed: bool,
+        agent_sniffed: Option<bool>,
     }
     let mut merges: HashMap<usize, Merge> = HashMap::new();
     let mut absorbed: HashSet<usize> = HashSet::new();
@@ -1326,7 +1332,7 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             bins: Vec::new(),
             installed_at_ms: None,
             attribution: None,
-            agent_sniffed: false,
+            agent_sniffed: None,
         };
         for &j in members {
             if j == lead {
@@ -1338,8 +1344,9 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if m.attribution.is_none() {
                 m.attribution = raw[j].attribution.clone();
             }
-            // 任一 bin 的包依赖嗅探命中都算包级信号（detect 阶段取高）
-            m.agent_sniffed |= raw[j].agent_sniffed;
+            // 任一 bin 的包依赖嗅探命中都算包级信号（detect 阶段取高）；
+            // 三态按"有确定值优先、真值压过假值"折叠
+            m.agent_sniffed = or_sniff(m.agent_sniffed, raw[j].agent_sniffed);
         }
         merges.insert(lead, m);
     }
@@ -1355,12 +1362,22 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if t.attribution.is_none() {
                 t.attribution = m.attribution;
             }
-            t.agent_sniffed |= m.agent_sniffed;
+            t.agent_sniffed = or_sniff(t.agent_sniffed, m.agent_sniffed);
             t.bins = Some(m.bins);
         }
         out.push(t);
     }
     out
+}
+
+/// 嗅探三态的 OR 折叠：None（没读到）遇上确定值让位给确定值；
+/// 双确定值取真（任一 bin 命中即包级信号）
+fn or_sniff(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a || b),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
 }
 
 fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -1590,7 +1607,7 @@ fn aggregate_packages_merges_multibin() {
         repository: None,
         install_cmd: None,
         cask: false,
-        agent_sniffed: false,
+        agent_sniffed: None,
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -1627,7 +1644,7 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         repository: None,
         install_cmd: None,
         cask: false,
-        agent_sniffed: false,
+        agent_sniffed: None,
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -1684,12 +1701,15 @@ pub(crate) const PROBE_TIMEOUT: u64 = 2;
 const PROBE_CONCURRENCY: usize = 8;
 
 /// 独立安装工具（无包管理器元数据）的代码签名补齐：只探 Standalone/Unknown
-/// 且无包名的条目；已有结论的身份键（signed_known，引擎侧从旧缓存传入）
-/// 不重探——对齐 version 保留语义，codesign 是子进程不值得每轮全量重跑。
+/// 且无包名的条目；`signed_known`（身份键 → 字节大小）里**大小一致**的跳过
+/// 重探——codesign 是子进程不值得每轮全量重跑；但独立工具自升级换二进制后
+/// 大小变了，旧签名结论对不上新二进制，必须重探（大小在同轮 discover 的
+/// fs metadata 里天然可得，零额外开销）。旧条目无大小（升级前的缓存）时
+/// 无法证不变，重探一次后快照里就有大小了，后续轮次恢复快路径。
 /// 有界并发同 [`probe_missing_versions`]。
 async fn probe_standalone_signatures(
     raw: &mut [RawTool],
-    signed_known: &std::collections::HashSet<String>,
+    signed_known: &std::collections::HashMap<String, u64>,
 ) {
     let targets: Vec<(usize, String)> = raw
         .iter()
@@ -1699,7 +1719,9 @@ async fn probe_standalone_signatures(
                 && t.package.is_none()
                 && !t.path.is_empty()
                 && t.code_signed.is_none()
-                && !signed_known.contains(&identity_key(t.source, None, &t.name, &t.path))
+                && !t.file_size.is_some_and(|size| {
+                    signed_known.get(&identity_key(t.source, None, &t.name, &t.path)) == Some(&size)
+                })
         })
         .map(|(i, t)| (i, t.path.clone()))
         .collect();
@@ -2477,11 +2499,25 @@ mod tests {
         .unwrap();
         let target = pkg.join("bin/prettier.cjs").to_string_lossy().to_string();
         assert_eq!(parse_bun_link(&target), Some("prettier".into()));
-        // (版本, 嗅探)：无 SDK 依赖 → false
+        // (版本, 嗅探)：无 SDK 依赖 → 读到且干净（Some(false)）
         assert_eq!(
             bun_package_meta(&target),
-            (Some("3.6.2".into()), false),
+            (Some("3.6.2".into()), Some(false)),
             "bun 包目录的 package.json 元数据（版本 + 嗅探）"
+        );
+        // P2-7：version 字段缺失只影响版本，嗅探照常产出——两路独立
+        let sniffish = dir.join("install/global/node_modules/sniffish");
+        std::fs::create_dir_all(&sniffish).unwrap();
+        std::fs::write(
+            sniffish.join("package.json"),
+            r#"{"name":"sniffish","dependencies":{"openai":"^4.0.0"}}"#,
+        )
+        .unwrap();
+        let sniff_target = sniffish.join("bin/x.js").to_string_lossy().to_string();
+        assert_eq!(
+            bun_package_meta(&sniff_target),
+            (None, Some(true)),
+            "version 缺失不再把嗅探结论拖成 None"
         );
         // scoped 包两段
         let scoped = dir
@@ -2763,7 +2799,7 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
-            agent_sniffed: false,
+            agent_sniffed: None,
             agent_confidence: None,
             file_size: None,
             code_signed: None,
@@ -2879,7 +2915,7 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
-            agent_sniffed: false,
+            agent_sniffed: None,
             agent_confidence: None,
             file_size: None,
             code_signed: None,
