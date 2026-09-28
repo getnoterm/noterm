@@ -104,7 +104,11 @@ beforeEach(() => {
   eventListeners.length = 0
 })
 
-async function mountAgents(tools: CliEntry[], filter = "all"): Promise<ReturnType<typeof mount>> {
+async function mountAgents(
+  tools: CliEntry[],
+  filter = "all",
+  domain: "tools" | "agents" = "agents",
+): Promise<ReturnType<typeof mount>> {
   // 每次挂载用全新 pinia：同测试内多次挂载共享 store 会让 init() 早退、
   // 上一份快照残留（工具详情增强行用例实测踩过）
   setActivePinia(createPinia())
@@ -112,7 +116,7 @@ async function mountAgents(tools: CliEntry[], filter = "all"): Promise<ReturnTyp
   const store = useCliToolsStore()
   await store.init()
   const wrapper = mount(CliToolsPane, {
-    props: { search: "", filter, viewForm: "card", domain: "agents" },
+    props: { search: "", filter, viewForm: "card", domain },
     attachTo: document.body,
   })
   await new Promise((r) => setTimeout(r, 0))
@@ -208,14 +212,17 @@ describe("Agents 域清单（CliToolsPane domain=agents）", () => {
   it("详情反向索引：归因为该 Agent 的工具成行，行点击 emit open-tool 跳工具详情", async () => {
     const wrapper = await mountAgents([
       agentEntry(),
-      toolEntry(), // attribution agent "Codex" —— 命中 codex
+      toolEntry(), // attribution agent "Codex" —— 整词命中 codex
       toolEntry({
         status: "up_to_date",
         tool: {
           key: "npm:chalk:chalk",
           name: "chalk",
           package: "chalk",
-          attribution: { kind: "agent", agent: "OpenAI Codex" }, // 互含也命中
+          // 词边界感知的前缀匹配（2026-09-28 评审 P2-4）：品牌词开头命中。
+          // 注意旧"互含"形态 "OpenAI Codex" 已不再命中（品牌不在句首，
+          // 跨位认领是误配源——见下方反向断言与 lib/agentMatch.ts）
+          attribution: { kind: "agent", agent: "Codex CLI" },
         },
       }),
       toolEntry({
@@ -223,6 +230,15 @@ describe("Agents 域清单（CliToolsPane domain=agents）", () => {
           key: "npm:other:other",
           name: "other",
           attribution: { kind: "agent", agent: "Claude Code" }, // 别家 Agent，不进清单
+        },
+      }),
+      toolEntry({
+        tool: {
+          key: "npm:brandless:brandless",
+          name: "brandless",
+          // 非品牌词开头的上报名不认领（评审点名收紧："code"⊄"Claude Code"
+          // 同构——词形相等但不在开头，不足以跨位认领）
+          attribution: { kind: "agent", agent: "OpenAI Codex" },
         },
       }),
       toolEntry({
@@ -236,13 +252,14 @@ describe("Agents 域清单（CliToolsPane domain=agents）", () => {
     await wrapper.find("article").trigger("click")
     expect(wrapper.text()).toContain(t("agents.installedBy"))
 
-    // 反向索引行：gh + chalk（Codex / OpenAI Codex 命中），无 other/mine
+    // 反向索引行：gh + chalk（Codex / Codex CLI 命中），无 other/brandless/mine
     const section = wrapper.findAll("h3").find((h) => h.text() === t("agents.installedBy"))
     expect(section).toBeTruthy()
     const list = section?.element.parentElement
     expect(list?.textContent).toContain("gh")
     expect(list?.textContent).toContain("chalk")
     expect(list?.textContent).not.toContain("other")
+    expect(list?.textContent).not.toContain("brandless")
     expect(list?.textContent).not.toContain("mine")
 
     // 行可点：跳工具详情（emit open-tool，App 侧切域 + openToolDetail）
@@ -433,5 +450,88 @@ describe("侧栏 Agents 域分组", () => {
     events = wrapper.emitted("selectAgents")
     expect(events?.at(-1)?.[0]).toBe("all")
     wrapper.unmount()
+  })
+})
+
+describe("详情态 ⋯ 菜单的 Agent 标记（2026-09-28 评审 P1-2）", () => {
+  async function openCodexDetail(entry: CliEntry) {
+    const wrapper = await mountAgents([entry])
+    await wrapper.find("article").trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    return wrapper
+  }
+
+  it("detail-change 携带 agentState 三态：none / auto / manual（TitleBar ⋯ 菜单据此出项）", async () => {
+    // auto：名录识别、无人工标记
+    const auto = await openCodexDetail(agentEntry())
+    const autoCtx = wrapperCtx(auto)
+    expect(autoCtx.agentState).toBe("auto")
+    auto.unmount()
+
+    // none：无识别、无标记——这种条目不在 Agent 清单里（kind=tool 一票
+    // 否决后已离开 agents 子集），在工具域打开详情验证
+    const none = await mountAgents(
+      [toolEntry({ tool: { agent_confidence: undefined } })],
+      "all",
+      "tools",
+    )
+    await none.find("article").trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapperCtx(none).agentState).toBe("none")
+    none.unmount()
+
+    // manual：人工标记在场（kind 有值即 manual，无论方向）
+    const manual = await openCodexDetail(agentEntry({ kind: "agent" }))
+    expect(wrapperCtx(manual).agentState).toBe("manual")
+    manual.unmount()
+  })
+
+  it("暴露的详情标记方法走同一写入口（kind / clear_kind）", async () => {
+    const wrapper = await openCodexDetail(agentEntry())
+    const vm = wrapper.vm as unknown as {
+      markAgentSelected: () => void
+      markToolSelected: () => void
+      clearKindSelected: () => void
+    }
+    vm.markAgentSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliSetUser).toHaveBeenCalledWith("npm:@openai/codex:codex", { kind: "agent" })
+    vm.markToolSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliSetUser).toHaveBeenCalledWith("npm:@openai/codex:codex", { kind: "tool" })
+    vm.clearKindSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliSetUser).toHaveBeenCalledWith("npm:@openai/codex:codex", { clear_kind: true })
+    wrapper.unmount()
+  })
+
+  function wrapperCtx(wrapper: ReturnType<typeof mount>) {
+    return wrapper.emitted("detail-change")?.at(-1)?.[0] as { agentState: string }
+  }
+})
+
+describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
+  it("agent_confidence 有值渲染对应文案；None 不渲染（未知留尊严）", async () => {
+    for (const [confidence, label] of [
+      ["manual", t("cli.agentConfManual")],
+      ["known", t("cli.agentConfKnown")],
+      ["sniffed", t("cli.agentConfSniffed")],
+    ] as const) {
+      const wrapper = await mountAgents([agentEntry({ tool: { agent_confidence: confidence } })])
+      await wrapper.find("article").trigger("click")
+      expect(wrapper.text()).toContain(t("cli.infoAgentConfidence"))
+      expect(wrapper.text()).toContain(label)
+      wrapper.unmount()
+    }
+
+    // None：不渲染（未知留尊严）——非 Agent 条目在工具域打开详情
+    const bare = await mountAgents(
+      [toolEntry({ tool: { agent_confidence: undefined } })],
+      "all",
+      "tools",
+    )
+    await bare.find("article").trigger("click")
+    expect(bare.text()).not.toContain(t("cli.infoAgentConfidence"))
+    bare.unmount()
   })
 })
