@@ -1,16 +1,16 @@
 //! crates.io 适配器：`GET {base}/<crate>` →
-//! `{"crate": {"max_stable_version": "…", "newest_version": "…"}}`。
+//! `{"crate": {"max_stable_version": "…", "description": "…", "license": "…"}}`。
 //! crates.io 政策要求请求带 User-Agent（Registry 构造 client 时已统一设置）。
 
 use std::collections::HashMap;
 
-use super::{bounded_fetch, read_body_capped};
+use super::{PackageMeta, bounded_fetch, read_body_capped};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
     base: &str,
     packages: &[String],
-) -> HashMap<String, Option<String>> {
+) -> HashMap<String, Option<PackageMeta>> {
     let http = http.clone();
     let base = base.to_string();
     bounded_fetch(packages, move |pkg| {
@@ -30,11 +30,15 @@ pub(crate) async fn fetch(
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             let class = &body["crate"];
             // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
-            class["max_stable_version"]
+            let version = class["max_stable_version"]
                 .as_str()
-                .or_else(|| class["newest_version"].as_str())
-                .map(str::to_string)
-                .map(Some)
+                .or_else(|| class["newest_version"].as_str())?
+                .to_string();
+            Some(Some(PackageMeta {
+                version,
+                description: class["description"].as_str().map(str::to_string),
+                license: class["license"].as_str().map(str::to_string),
+            }))
         }
     })
     .await

@@ -1,15 +1,18 @@
-//! npm registry 适配器：`GET {base}/<pkg>/latest` → `{"version": "…"}`。
-//! scoped 包的 `/` 需编码为 `%2F`（实测确认）。
+//! npm registry 适配器：`GET {base}/<pkg>/latest` →
+//! `{"version": "…", "description": "…", "license": "…"}`。
+//! scoped 包的 `/` 需编码为 `%2F`（实测确认）。description/license 是
+//! `/latest` 缩略文档的固有字段（Agents 模块 P0 起解析）；缺失/非字符串
+//! 形态（license 曾有对象形态）按 None 处理——引擎侧保旧值。
 
 use std::collections::HashMap;
 
-use super::{bounded_fetch, read_body_capped};
+use super::{PackageMeta, bounded_fetch, read_body_capped};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
     base: &str,
     packages: &[String],
-) -> HashMap<String, Option<String>> {
+) -> HashMap<String, Option<PackageMeta>> {
     let http = http.clone();
     let base = base.to_string();
     bounded_fetch(packages, move |pkg| {
@@ -29,7 +32,11 @@ pub(crate) async fn fetch(
             let bytes = read_body_capped(resp).await?;
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             // 200 却没有 version 字段属异常应答 → 失败（不当作"确认不存在"）
-            body["version"].as_str().map(str::to_string).map(Some)
+            Some(Some(PackageMeta {
+                version: body["version"].as_str()?.to_string(),
+                description: body["description"].as_str().map(str::to_string),
+                license: body["license"].as_str().map(str::to_string),
+            }))
         }
     })
     .await
