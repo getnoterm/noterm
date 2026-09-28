@@ -39,8 +39,9 @@ use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use super::agent;
 use super::attribution::{self, Evidence, HistoryHit, NpmLogHit};
-use super::{Attribution, CliSource, CliTool};
+use super::{AgentConfidence, Attribution, CliSource, CliTool};
 
 /// 发现结果（事实，未做归因合并）
 #[derive(Debug, Clone)]
@@ -62,6 +63,15 @@ pub struct RawTool {
     pub install_cmd: Option<String>,
     /// Homebrew cask（Caskroom 软链认定；见 CliTool::cask）
     pub cask: bool,
+    /// package.json 依赖嗅探命中 LLM/MCP SDK（agent.rs 中置信信号；名录
+    /// 判定在 detect 阶段统一跑，这里只记原始信号）
+    pub agent_sniffed: bool,
+    /// Agent 识别结论（detect 阶段填充：名录 Known / 嗅探 Sniffed）
+    pub agent_confidence: Option<AgentConfidence>,
+    /// 独立安装工具的文件大小（字节；discover 的 fs metadata 顺手取）
+    pub file_size: Option<u64>,
+    /// 独立安装工具的代码签名（codesign 探测阶段填充；None = 不可判定/未探）
+    pub code_signed: Option<bool>,
 }
 
 /// 系统目录前缀：这些目录里的二进制是操作系统的一部分，不属于"用户装的 CLI"
@@ -149,9 +159,14 @@ pub fn stub_key(name: &str, package: Option<&str>) -> String {
     format!("pending:{}:{}", name, package.unwrap_or(""))
 }
 
-/// 一次完整扫描：发现 → 元数据补齐 → 时间戳 → 取证归因。
-/// 全程只读文件系统与本机子进程，无网络。
-pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
+/// 一次完整扫描：发现 → 元数据补齐 → 时间戳 → 取证归因 → Agent 识别 →
+/// 独立工具取证（签名）。全程只读文件系统与本机子进程，无网络。
+/// `signed_known`：已有签名结论的身份键（引擎侧传入，跳过重探——对齐
+/// version 保留语义，codesign 是子进程不值得每轮全量重跑）。
+pub async fn full_scan(
+    shell_path: &str,
+    signed_known: &std::collections::HashSet<String>,
+) -> HashMap<String, CliTool> {
     let home = std::env::var("HOME").unwrap_or_default();
     let cargo_bin = std::env::var("CARGO_HOME")
         .map(|h| PathBuf::from(h).join("bin"))
@@ -185,14 +200,18 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     // PATH 之外的第四路：npx 缓存（服务经 npx 拉起的版本事实源）
     let mut raw = raw;
     raw.extend(npx_extra);
-    // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
+    // 元数据补齐：npm/cargo 的包名与版本对到 bin 上（npm 系顺带收下依赖
+    // 嗅探信号——package.json 本来就整份读过了）
     for t in &mut raw {
         match t.source {
             CliSource::Npm => {
-                if let Some((pkg, ver)) = npm_map.get(&t.name) {
-                    t.package = Some(pkg.clone());
+                if let Some(entry) = npm_map.get(&t.name) {
+                    t.package = Some(entry.package.clone());
                     if t.version.is_none() {
-                        t.version = Some(ver.clone());
+                        t.version = Some(entry.version.clone());
+                    }
+                    if entry.agent_sniffed {
+                        t.agent_sniffed = true;
                     }
                 }
             }
@@ -282,6 +301,16 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
     // 每轮扫描都重探——这类工具的版本只能来自探测，重扫即保鲜
     probe_missing_versions(&mut raw, shell_path).await;
 
+    // Agent 识别（纯函数，见 agent.rs）：名录（Known）压过嗅探（Sniffed）；
+    // 人工层 kind 在快照合并时终局覆盖，不经过这里
+    for t in &mut raw {
+        t.agent_confidence = agent::detect(&t.name, t.package.as_deref(), t.agent_sniffed);
+    }
+
+    // 独立安装工具的代码签名（仅无包管理器元数据者；已有结论的身份键
+    // 不重探——signed_known 由引擎侧传入）
+    probe_standalone_signatures(&mut raw, signed_known).await;
+
     raw.into_iter()
         .map(|t| {
             let key = identity_key(t.source, t.package.as_deref(), &t.name, &t.path);
@@ -302,6 +331,11 @@ pub async fn full_scan(shell_path: &str) -> HashMap<String, CliTool> {
                     install_cmd: t.install_cmd,
                     cask: t.cask,
                     installed_at_ms: t.installed_at_ms,
+                    agent_confidence: t.agent_confidence,
+                    file_size: t.file_size,
+                    code_signed: t.code_signed,
+                    description: None,
+                    license: None,
                     attribution,
                 },
             )
@@ -331,7 +365,7 @@ fn script_matches_tool(hit: &HistoryHit, tool: &RawTool) -> bool {
 fn discover(
     path_env: &str,
     npm_bin_dir: Option<&Path>,
-    npm_map: &HashMap<String, (String, String)>,
+    npm_map: &HashMap<String, NpmGlobalEntry>,
     cargo_bin: &Path,
     cargo_map: &HashMap<String, (String, String)>,
     home: &str,
@@ -403,6 +437,10 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
+                        agent_sniffed: false,
+                        agent_confidence: None,
+                        file_size: None,
+                        code_signed: None,
                     });
                 }
                 continue;
@@ -426,6 +464,10 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: true,
+                    agent_sniffed: false,
+                    agent_confidence: None,
+                    file_size: None,
+                    code_signed: None,
                 });
                 continue;
             }
@@ -447,6 +489,10 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
+                    agent_sniffed: false,
+                    agent_confidence: None,
+                    file_size: None,
+                    code_signed: None,
                 });
                 continue;
             }
@@ -455,18 +501,24 @@ fn discover(
             if let Some(resolved) = &link_target
                 && let Some(pkg) = parse_bun_link(resolved)
             {
+                // 包目录里的 package.json 整份读：版本 + Agent 依赖嗅探
+                let (version, agent_sniffed) = bun_package_meta(resolved);
                 out.push(RawTool {
                     name: name.clone(),
                     path: path_str,
                     source: CliSource::Bun,
-                    package: Some(pkg.clone()),
+                    package: Some(pkg),
                     bins: None,
-                    version: bun_package_version(resolved),
+                    version,
                     installed_at_ms,
                     attribution: None,
                     repository: None,
                     install_cmd: None,
                     cask: false,
+                    agent_sniffed,
+                    agent_confidence: None,
+                    file_size: None,
+                    code_signed: None,
                 });
                 continue;
             }
@@ -489,6 +541,10 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
+                    agent_sniffed: false,
+                    agent_confidence: None,
+                    file_size: None,
+                    code_signed: None,
                 });
                 continue;
             }
@@ -509,6 +565,10 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
+                        agent_sniffed: false,
+                        agent_confidence: None,
+                        file_size: None,
+                        code_signed: None,
                     });
                 }
                 continue;
@@ -516,25 +576,35 @@ fn discover(
 
             // npm 全局 bin：清单命中才收（node/npm/npx/corepack 不在清单里）
             if is_npm_bin && !npm_map.is_empty() {
-                if let Some((pkg, ver)) = npm_map.get(&name) {
+                if let Some(entry) = npm_map.get(&name) {
                     out.push(RawTool {
                         name: name.clone(),
                         path: path_str,
                         source: CliSource::Npm,
-                        package: Some(pkg.clone()),
+                        package: Some(entry.package.clone()),
                         bins: None,
-                        version: Some(ver.clone()),
+                        version: Some(entry.version.clone()),
                         installed_at_ms,
                         attribution: None,
                         repository: None,
                         install_cmd: None,
                         cask: false,
+                        agent_sniffed: entry.agent_sniffed,
+                        agent_confidence: None,
+                        file_size: None,
+                        code_signed: None,
                     });
                 }
                 continue;
             }
 
             let source = classify_dir(dir_str, npm_bin_dir, cargo_bin, home);
+            // 独立安装（无包管理器元数据）顺手取文件大小——fs metadata 已在
+            // 手上；代码签名是子进程，探测阶段统一跑
+            let file_size = match source {
+                CliSource::Standalone | CliSource::Unknown => Some(meta.len()),
+                _ => None,
+            };
             out.push(RawTool {
                 name: name.clone(),
                 path: path_str,
@@ -547,6 +617,10 @@ fn discover(
                 repository: None,
                 install_cmd: None,
                 cask: false,
+                agent_sniffed: false,
+                agent_confidence: None,
+                file_size,
+                code_signed: None,
             });
         }
     }
@@ -640,20 +714,30 @@ fn parse_bun_link(resolved: &str) -> Option<String> {
     }
 }
 
-/// bun 包目录（软链目标剥到包名层）里的 package.json 版本
-fn bun_package_version(resolved: &str) -> Option<String> {
-    let pkg = parse_bun_link(resolved)?;
+/// bun 包目录（软链目标剥到包名层）里的 package.json 元数据：
+/// (版本, Agent 依赖嗅探)
+fn bun_package_meta(resolved: &str) -> (Option<String>, bool) {
+    let Some(pkg) = parse_bun_link(resolved) else {
+        return (None, false);
+    };
     let marker = "/install/global/node_modules/";
-    let idx = resolved.find(marker)? + marker.len();
-    let dir = Path::new(&resolved[..idx]).join(&pkg);
-    read_package_json_version(&dir)
+    let Some(idx) = resolved.find(marker) else {
+        return (None, false);
+    };
+    let dir = Path::new(&resolved[..idx + marker.len()]).join(&pkg);
+    match read_package_json_meta(&dir) {
+        Some((version, sniffed)) => (Some(version), sniffed),
+        None => (None, false),
+    }
 }
 
-/// `<dir>/package.json` 的 version 字段
-fn read_package_json_version(dir: &Path) -> Option<String> {
+/// `<dir>/package.json` 的 (version, Agent 依赖嗅探)。版本缺失（无
+/// version 字段/读不了）返回 None——嗅探结论只在读得到整份清单时有效。
+fn read_package_json_meta(dir: &Path) -> Option<(String, bool)> {
     let json = std::fs::read_to_string(dir.join("package.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&json).ok()?;
-    v["version"].as_str().map(str::to_string)
+    let version = v["version"].as_str()?.to_string();
+    Some((version, agent::package_json_sniffed(&v)))
 }
 
 /// pipx venv 软链目标 → venv 目录（`…/pipx/venvs/<name>` 整段）
@@ -942,6 +1026,11 @@ fn npx_collect_package(
         repository: None,
         install_cmd: None,
         cask: false,
+        // package.json 整份在手，顺手做依赖嗅探（agent.rs 中置信信号）
+        agent_sniffed: agent::package_json_sniffed(&v),
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
     });
 }
 
@@ -986,9 +1075,19 @@ fn npm_bin_dir_of(root: &Path) -> Option<PathBuf> {
     root.ancestors().nth(2).map(|prefix| prefix.join("bin"))
 }
 
+/// npm 全局清单条目（`read_npm_global_map` 的值；bin 名 → 包身份）
+#[derive(Debug, Clone)]
+pub(crate) struct NpmGlobalEntry {
+    pub package: String,
+    pub version: String,
+    /// package.json 依赖嗅探命中 LLM/MCP SDK（agent.rs 中置信信号；
+    /// 名录判定在 full_scan 的 detect 阶段统一跑，与嗅探信号取高）
+    pub agent_sniffed: bool,
+}
+
 /// npm 全局清单（纯 fs 读 `<npm root -g>` 下的 package.json，比解析
-/// `npm ls` 输出稳，且拿到 bin 名 ↔ 包名映射）。返回 bin 名 → (包名, 版本)。
-fn read_npm_global_map(root: &Path) -> HashMap<String, (String, String)> {
+/// `npm ls` 输出稳，且拿到 bin 名 ↔ 包名映射）。返回 bin 名 → 包条目。
+fn read_npm_global_map(root: &Path) -> HashMap<String, NpmGlobalEntry> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir(root) else {
         return map;
@@ -1016,7 +1115,7 @@ fn read_npm_global_map(root: &Path) -> HashMap<String, (String, String)> {
     map
 }
 
-fn collect_npm_package(dir: &Path, map: &mut HashMap<String, (String, String)>) {
+fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
     let Ok(json) = std::fs::read_to_string(dir.join("package.json")) else {
         return;
     };
@@ -1034,10 +1133,19 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, (String, String)>) 
     if name == "npm" || name == "corepack" {
         return;
     }
+    // package.json 整份在手，顺手做依赖嗅探（agent.rs 中置信信号）
+    let agent_sniffed = agent::package_json_sniffed(&pkg);
     let mut push_bin = |bin: &str| {
         let bin = bin.trim();
         if !bin.is_empty() {
-            map.insert(bin.to_string(), (name.clone(), version.clone()));
+            map.insert(
+                bin.to_string(),
+                NpmGlobalEntry {
+                    package: name.clone(),
+                    version: version.clone(),
+                    agent_sniffed,
+                },
+            );
         }
     };
     match &pkg["bin"] {
@@ -1200,6 +1308,7 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
         bins: Vec<String>,
         installed_at_ms: Option<u64>,
         attribution: Option<Attribution>,
+        agent_sniffed: bool,
     }
     let mut merges: HashMap<usize, Merge> = HashMap::new();
     let mut absorbed: HashSet<usize> = HashSet::new();
@@ -1217,6 +1326,7 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             bins: Vec::new(),
             installed_at_ms: None,
             attribution: None,
+            agent_sniffed: false,
         };
         for &j in members {
             if j == lead {
@@ -1228,6 +1338,8 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if m.attribution.is_none() {
                 m.attribution = raw[j].attribution.clone();
             }
+            // 任一 bin 的包依赖嗅探命中都算包级信号（detect 阶段取高）
+            m.agent_sniffed |= raw[j].agent_sniffed;
         }
         merges.insert(lead, m);
     }
@@ -1243,6 +1355,7 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if t.attribution.is_none() {
                 t.attribution = m.attribution;
             }
+            t.agent_sniffed |= m.agent_sniffed;
             t.bins = Some(m.bins);
         }
         out.push(t);
@@ -1307,6 +1420,92 @@ fn parse_latest_version_prefers_keyword_then_max() {
     assert_eq!(parse_latest_version("2.5.0\n").as_deref(), Some("2.5.0"));
     // 解析不出 → None
     assert_eq!(parse_latest_version("all good\n"), None);
+}
+
+/// codesign 输出解析（fixtures 真实形态）
+#[test]
+fn parse_codesign_output_matrix() {
+    // 系统签名（证书链）：Authority= 行存在 → true
+    let signed = "Executable=/bin/ls\nIdentifier=com.apple.ls\nFormat=Mach-O thin (arm64)\n\
+                  CodeDirectory v=20400 size=582 flags=0x0(none)\n\
+                  Authority=Software Signing\n\
+                  Authority=Apple Code Signing Certification Authority\n\
+                  Authority=Apple Root CA\n";
+    assert_eq!(parse_codesign_output(signed), Some(true));
+    // Developer ID 签名（第三方工具的常态）
+    let dev_id = "Executable=/usr/local/bin/tool\nIdentifier=dev.tool\n\
+                  Authority=Developer ID Application: Acme Inc. (ABCD1234)\n\
+                  Authority=Developer ID Certification Authority\n";
+    assert_eq!(parse_codesign_output(dev_id), Some(true));
+    // 未签名（Mach-O）：确定性否定 → false
+    assert_eq!(
+        parse_codesign_output("tool: code object is not signed at all\n"),
+        Some(false)
+    );
+    // ad-hoc 签名（curl|sh 装的工具常见）：无可验证身份 → false
+    assert_eq!(
+        parse_codesign_output("Executable=/x/dws\nIdentifier=dws\nSignature=adhoc\n"),
+        Some(false)
+    );
+    // 其余异常形态 → None（不可判定，不渲染）
+    assert_eq!(
+        parse_codesign_output("codesign: some unexpected error\n"),
+        None
+    );
+    assert_eq!(parse_codesign_output(""), None);
+}
+
+/// 签名探测的真机行为（macOS 上 /bin/ls 恒为系统签名；脚本不是 Mach-O）
+#[tokio::test]
+async fn probe_code_signature_on_real_files() {
+    // 系统二进制：带证书链 → Some(true)
+    assert_eq!(
+        probe_code_signature("/bin/ls", PROBE_TIMEOUT).await,
+        Some(true)
+    );
+    // 非 Mach-O（脚本）→ None（不可判定）
+    let dir = std::env::temp_dir().join(format!("nt-cli-sign-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("tool.sh");
+    std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+    assert_eq!(
+        probe_code_signature(script.to_string_lossy().as_ref(), PROBE_TIMEOUT).await,
+        None,
+        "脚本不是 Mach-O，签名不可判定"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Mach-O 魔数判定：64 位/32 位/fat、大小端两种序都认；非二进制不认
+#[test]
+fn macho_magic_detection() {
+    let dir = std::env::temp_dir().join(format!("nt-cli-macho-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, bytes: &[u8]| {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p.to_string_lossy().to_string()
+    };
+    // 0xFEEDFACF / 0xFEEDFACE（be）、0xCFFAEDFE（le 的 64 位）、fat（CAFE BABE）
+    assert!(is_macho_file(&mk(
+        "m64",
+        &[0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 1]
+    )));
+    assert!(is_macho_file(&mk(
+        "m64be",
+        &[0xFE, 0xED, 0xFA, 0xCF, 0, 0, 0, 1]
+    )));
+    assert!(is_macho_file(&mk(
+        "m32",
+        &[0xCE, 0xFA, 0xED, 0xFE, 0, 0, 0, 1]
+    )));
+    assert!(is_macho_file(&mk(
+        "fat",
+        &[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2]
+    )));
+    assert!(!is_macho_file(&mk("script", b"#!/bin/sh\n")));
+    assert!(!is_macho_file(&mk("empty", b"")));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1391,6 +1590,10 @@ fn aggregate_packages_merges_multibin() {
         repository: None,
         install_cmd: None,
         cask: false,
+        agent_sniffed: false,
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
     };
     // PATH 顺序：ffprobe 先出现，但主命令应是同名包名的 ffmpeg
     let raw = vec![
@@ -1424,6 +1627,10 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         repository: None,
         install_cmd: None,
         cask: false,
+        agent_sniffed: false,
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
     };
     // 包名与 bin 名不同（ripgrep→rg）：无同名 bin，PATH 首个当主命令
     let rg = mk("rg", Some("ripgrep"));
@@ -1475,6 +1682,102 @@ async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
 /// 单条超时；测试用更短值。引擎侧升级后即时回填也复用
 pub(crate) const PROBE_TIMEOUT: u64 = 2;
 const PROBE_CONCURRENCY: usize = 8;
+
+/// 独立安装工具（无包管理器元数据）的代码签名补齐：只探 Standalone/Unknown
+/// 且无包名的条目；已有结论的身份键（signed_known，引擎侧从旧缓存传入）
+/// 不重探——对齐 version 保留语义，codesign 是子进程不值得每轮全量重跑。
+/// 有界并发同 [`probe_missing_versions`]。
+async fn probe_standalone_signatures(
+    raw: &mut [RawTool],
+    signed_known: &std::collections::HashSet<String>,
+) {
+    let targets: Vec<(usize, String)> = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            matches!(t.source, CliSource::Standalone | CliSource::Unknown)
+                && t.package.is_none()
+                && !t.path.is_empty()
+                && t.code_signed.is_none()
+                && !signed_known.contains(&identity_key(t.source, None, &t.name, &t.path))
+        })
+        .map(|(i, t)| (i, t.path.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (i, path) in targets {
+        set.spawn(async move { (i, probe_code_signature(&path, PROBE_TIMEOUT).await) });
+        while set.len() >= PROBE_CONCURRENCY {
+            if let Some(Ok((i, v))) = set.join_next().await
+                && let Some(v) = v
+            {
+                raw[i].code_signed = Some(v);
+            }
+        }
+    }
+    while let Some(Ok((i, v))) = set.join_next().await
+        && let Some(v) = v
+    {
+        raw[i].code_signed = Some(v);
+    }
+}
+
+/// 查询可执行文件的代码签名：`codesign -dv --verbose=2`（只读查询，与
+/// `--version` 探测不同类、无 GUI 副作用；防护模式照套——run_child 的
+/// 2s 超时 + kill_on_drop + 进程组击杀 + stdin null）。
+/// 非 Mach-O（脚本等）/命令缺席/超时 → None（不可判定，UI 不渲染）；
+/// 输出含 `Authority=` → Some(true)（带证书链的签名）；未签名/ad-hoc →
+/// Some(false)——ad-hoc 没有可验证身份，按未签名呈现。
+pub(crate) async fn probe_code_signature(path: &str, timeout_secs: u64) -> Option<bool> {
+    if !is_macho_file(path) {
+        return None;
+    }
+    let mut cmd = tokio::process::Command::new("codesign");
+    cmd.args(["-dv", "--verbose=2", path]);
+    match run_child(cmd, timeout_secs).await {
+        ChildRun::Done(out) => {
+            // codesign 的 -dv 信息走 stderr；合并两路一起解析
+            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            parse_codesign_output(&text)
+        }
+        // 超时/起不来（codesign 缺席的系统）：不可判定
+        ChildRun::Timeout | ChildRun::SpawnFailed(_) => None,
+    }
+}
+
+/// `codesign -dv --verbose=2` 输出解析（fixtures 单测见下）：
+/// - 含 `Authority=` → Some(true)；
+/// - "code object is not signed at all" / `Signature=adhoc` → Some(false)；
+/// - 其余异常形态 → None（不可判定）。
+pub(crate) fn parse_codesign_output(text: &str) -> Option<bool> {
+    if text.contains("Authority=") {
+        return Some(true);
+    }
+    if text.contains("code object is not signed at all") || text.contains("Signature=adhoc") {
+        return Some(false);
+    }
+    None
+}
+
+/// Mach-O 魔数判定（含 fat/通用二进制；大小端两种字节序都收）。
+/// 签名查询只对真实 Mach-O 有意义，脚本/数据文件直接判不可判定。
+fn is_macho_file(path: &str) -> bool {
+    use std::io::Read as _;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if f.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    matches!(
+        u32::from_be_bytes(magic),
+        0xFEED_FACE | 0xFEED_FACF | 0xCAFE_BABE | 0xCEFA_EDFE | 0xCFFA_EDFE | 0xBEBA_FECA
+    )
+}
 
 /// 子进程跑完后的输出（stdout/stderr 原始字节 + 退出状态）
 pub(crate) struct ChildOutput {
@@ -1860,8 +2163,16 @@ mod tests {
             cargo.display(),
             custom.display()
         );
-        let empty = HashMap::new();
-        let raw = discover(&path_env, None, &empty, &cargo, &empty, "/nonexistent-home");
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty_npm,
+            &cargo,
+            &empty,
+            "/nonexistent-home",
+        );
         // /usr/bin 被排除（系统目录）；其余三个都在
         assert_eq!(raw.len(), 3);
         let gh = raw.iter().find(|t| t.name == "gh").unwrap();
@@ -1918,11 +2229,12 @@ mod tests {
         .unwrap();
 
         let path_env = format!("{}", bin.display());
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -1964,11 +2276,12 @@ mod tests {
         .unwrap();
 
         let path_env = format!("{}", bin.display());
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -2021,11 +2334,12 @@ mod tests {
             herd.display(),
             mine.display()
         );
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -2052,11 +2366,12 @@ mod tests {
         write_exec(&mine, "mytool");
 
         let path_env = format!("{}:{}:{}", nm.display(), venv.display(), mine.display());
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -2090,7 +2405,11 @@ mod tests {
         )]);
         let npm_map = HashMap::from([(
             "claude".to_string(),
-            ("@scope/claude-code".to_string(), "2.1.0".to_string()),
+            NpmGlobalEntry {
+                package: "@scope/claude-code".to_string(),
+                version: "2.1.0".to_string(),
+                agent_sniffed: false,
+            },
         )]);
         let path_env = format!("{}:{}", cargo.display(), npm.display());
         let raw = discover(&path_env, Some(&npm), &npm_map, &cargo, &cargo_map, "/h");
@@ -2158,7 +2477,12 @@ mod tests {
         .unwrap();
         let target = pkg.join("bin/prettier.cjs").to_string_lossy().to_string();
         assert_eq!(parse_bun_link(&target), Some("prettier".into()));
-        assert_eq!(bun_package_version(&target), Some("3.6.2".into()));
+        // (版本, 嗅探)：无 SDK 依赖 → false
+        assert_eq!(
+            bun_package_meta(&target),
+            (Some("3.6.2".into()), false),
+            "bun 包目录的 package.json 元数据（版本 + 嗅探）"
+        );
         // scoped 包两段
         let scoped = dir
             .join("install/global/node_modules/@scope/cli/bin/x.js")
@@ -2190,11 +2514,12 @@ mod tests {
         write_exec(&bin, "mytool");
 
         let path_env = format!("{}", bin.display());
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -2254,11 +2579,12 @@ mod tests {
         .unwrap();
 
         let path_env = format!("{}:{}", pnpm_bin.display(), bun_bin.display());
-        let empty = HashMap::new();
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
         let raw = discover(
             &path_env,
             None,
-            &empty,
+            &empty_npm,
             Path::new("/nonexistent"),
             &empty,
             "/h",
@@ -2437,6 +2763,10 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
+            agent_sniffed: false,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
         };
         let hit = |url: &str, at: Option<u64>| HistoryHit {
             target: String::new(),
@@ -2485,11 +2815,24 @@ mod tests {
         .unwrap();
         let mut map = HashMap::new();
         collect_npm_package(&pkg_dir, &mut map);
-        assert_eq!(
-            map.get("claude").unwrap(),
-            &("@scope/claude-code".to_string(), "2.1.263".to_string())
-        );
+        let entry = map.get("claude").unwrap();
+        assert_eq!(entry.package, "@scope/claude-code");
+        assert_eq!(entry.version, "2.1.263");
+        assert!(!entry.agent_sniffed, "无 SDK 依赖的包不嗅中");
         assert!(map.contains_key("claude-alt"));
+        // 依赖嗅探顺手收下：dependencies 出现 openai SDK → agent_sniffed
+        let agentish = dir.join("agentish");
+        std::fs::create_dir_all(&agentish).unwrap();
+        std::fs::write(
+            agentish.join("package.json"),
+            r#"{"name":"agentish","version":"0.1.0","bin":{"agentish":"x.js"},"dependencies":{"openai":"^4.0.0"}}"#,
+        )
+        .unwrap();
+        collect_npm_package(&agentish, &mut map);
+        assert!(
+            map.get("agentish").unwrap().agent_sniffed,
+            "SDK 依赖命中嗅探特征表"
+        );
         // Node 发行版自带（npm/corepack 及其借名 bin）不进清单
         for builtin in ["npm", "corepack"] {
             let d = dir.join(builtin);
@@ -2536,6 +2879,10 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
+            agent_sniffed: false,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
         };
         let history = vec![HistoryHit {
             target: "agentsmesh".into(),
