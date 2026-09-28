@@ -19,6 +19,12 @@ export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ign
 
 export type AttributionKind = "manual" | "manual_ai" | "agent" | "inferred" | "unknown"
 
+/** Agent 识别置信度（引擎扫描产出；manual = 人工标记终局） */
+export type AgentConfidence = "manual" | "known" | "sniffed"
+
+/** 人工层条目类别（Agent 识别兜底；undefined = 自动识别） */
+export type CliKind = "agent" | "tool"
+
 /** 安装归因（人工修正在快照层已覆盖为 manual） */
 export interface Attribution {
   kind: AttributionKind
@@ -47,6 +53,16 @@ export interface CliTool {
   installed_at_ms?: number
   /** Homebrew cask（Caskroom 软链认定）：升级/卸载命令带 --cask */
   cask?: boolean
+  /** Agent 识别结论（undefined = 不是 Agent / 人工否决）；引擎快照单点判定 */
+  agent_confidence?: AgentConfidence
+  /** 独立安装工具的文件大小（字节；undefined = 非独立安装/不可得） */
+  file_size?: number
+  /** 独立安装工具的代码签名（undefined = 不可判定，不渲染） */
+  code_signed?: boolean
+  /** 注册表简介（server 查回后写入；undefined = 未查到） */
+  description?: string
+  /** 注册表许可证（同上） */
+  license?: string
   /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
   attribution: Attribution
 }
@@ -65,6 +81,8 @@ export interface CliEntry {
   /** 人工层自定义命令（独立工具的自检/自升级通道） */
   check_cmd?: string
   update_cmd?: string
+  /** 人工层 Agent 标记（undefined = 自动识别；Some 时 agent_confidence 为终局值） */
+  kind?: CliKind
 }
 
 export interface CliSnapshot {
@@ -100,8 +118,12 @@ export interface CliUserPatch {
   /** 自定义检查/升级命令；空串 = 清除 */
   check_cmd?: string
   update_cmd?: string
-  /** 版本来源仓库（github.com/o/r 等，可缺 scheme）；空串 = 清除（回退自动层） */
+  /** 版本来源仓库（github.com/o/r 等，可缺 scheme）；空串 = 清除（回退自动层推断） */
   repo_url?: string
+  /** 人工 Agent 标记（agent/tool）；清除走 clear_kind */
+  kind?: CliKind
+  /** true = 清除人工 Agent 标记（回退自动识别） */
+  clear_kind?: boolean
 }
 
 /** 某工具最近一次动作的输出留档（引擎内存尾巴） */
