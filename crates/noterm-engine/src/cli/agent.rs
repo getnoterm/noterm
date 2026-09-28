@@ -40,18 +40,27 @@ pub enum CliKind {
 
 /// 内置已知 Agent 名录（高置信识别）。来源：NoTerm 产品维护的内置名录，
 /// 非用户数据——收录标准是"这个包本身就是编程 Agent"，给 Agent 提供插件的
-/// SDK/运行时不收。同时收录**包名**（package，注册表键）与**独立安装形态
-/// 的 bin 名**（curl|sh 落下的可执行文件名是唯一身份线索）。
+/// SDK/运行时不收。同时收录三种安装形态的身份 token：
+/// 1. **npm 包名**（package，注册表键）；
+/// 2. **brew formula/cask token**（brew 形态下 package-first 匹配用的是
+///    formula token 而非 bin 名——token 不进名录就永远漏识别，2026-09-28
+///    评审 P1-1；本机 brew 核实：gemini-cli/qwen-code 是 formula，
+///    claude-code/cursor-cli 是 cask，codex/opencode 与 bin 名同名已覆盖）；
+/// 3. **独立安装形态的 bin 名**（curl|sh 落下的可执行文件名是唯一身份线索）。
 pub(crate) const KNOWN_AGENT_IDENTS: &[&str] = &[
     "@openai/codex",             // Codex CLI（npm；bin: codex）
     "@anthropic-ai/claude-code", // Claude Code（npm；bin: claude）
     "@google/gemini-cli",        // Gemini CLI（npm；bin: gemini）
     "@qwen-code/qwen-code",      // Qwen Code（npm；bin: qwen）
     "@cursor/cli",               // Cursor CLI（npm；bin: cursor-agent）
+    "claude-code",               // Claude Code（brew cask token；bin: claude）
+    "gemini-cli",                // Gemini CLI（brew formula；bin: gemini）
+    "qwen-code",                 // Qwen Code（brew formula；bin: qwen）
+    "cursor-cli",                // Cursor CLI（brew cask token；bin: cursor-agent）
     "opencode-ai",               // opencode（npm 包名）
-    "opencode",                  // opencode（独立安装 / brew 的 bin 名）
+    "opencode",                  // opencode（独立安装 / brew formula 同名）
     "claude",                    // Claude Code 官方安装器落下的 bin 名（独立安装）
-    "codex",                     // Codex 独立安装形态的 bin 名
+    "codex",                     // Codex 独立安装 / brew cask 同名
     "aider-chat",                // aider（PyPI / pipx）
     "github.com/block/goose",    // goose（go install 的 module path）
     "goose",                     // goose（独立安装 / brew 的 bin 名）
@@ -97,11 +106,14 @@ fn deps_sniffed(deps: &serde_json::Map<String, serde_json::Value>) -> bool {
 }
 
 /// Agent 识别（纯函数，扫描管线专用）：名录命中（Known）压过嗅探
-/// （Sniffed）；都不中 → None。人工层 kind 在快照合并时终局覆盖，不经过这里。
-pub fn detect(name: &str, package: Option<&str>, sniffed: bool) -> Option<AgentConfidence> {
+/// （Sniffed）；`sniffed` 是**本轮是否读到了 package.json 及其结论**的三态
+/// 信号——None（读不到/来源无此语义）不出 Sniffed，由快照合并层保旧；
+/// Some(false)（读到且依赖干净）是干净的否定结论，允许旧 Sniffed 降级。
+/// 人工层 kind 在快照合并时终局覆盖，不经过这里。
+pub fn detect(name: &str, package: Option<&str>, sniffed: Option<bool>) -> Option<AgentConfidence> {
     if is_known_agent(name, package) {
         Some(AgentConfidence::Known)
-    } else if sniffed {
+    } else if sniffed == Some(true) {
         Some(AgentConfidence::Sniffed)
     } else {
         None
@@ -117,32 +129,53 @@ mod tests {
     fn detect_matrix() {
         // 名录命中（包名，scoped）
         assert_eq!(
-            detect("claude", Some("@anthropic-ai/claude-code"), false),
+            detect("claude", Some("@anthropic-ai/claude-code"), None),
             Some(AgentConfidence::Known)
         );
         // 名录命中（命令名，独立安装形态）
+        assert_eq!(detect("opencode", None, None), Some(AgentConfidence::Known));
         assert_eq!(
-            detect("opencode", None, false),
-            Some(AgentConfidence::Known)
-        );
-        assert_eq!(
-            detect("goose", Some("github.com/block/goose"), false),
+            detect("goose", Some("github.com/block/goose"), None),
             Some(AgentConfidence::Known)
         );
         // 嗅探命中（中置信）
         assert_eq!(
-            detect("my-runner", Some("my-runner"), true),
+            detect("my-runner", Some("my-runner"), Some(true)),
             Some(AgentConfidence::Sniffed)
         );
+        // 读到且干净（Some(false)）：不是 Agent 的干净否定
+        assert_eq!(detect("my-runner", Some("my-runner"), Some(false)), None);
         // 双命中取高：名录压过嗅探
         assert_eq!(
-            detect("codex", Some("@openai/codex"), true),
+            detect("codex", Some("@openai/codex"), Some(true)),
             Some(AgentConfidence::Known)
         );
         // 都不中 → None
-        assert_eq!(detect("ripgrep", Some("ripgrep"), false), None);
+        assert_eq!(detect("ripgrep", Some("ripgrep"), None), None);
         // 名录大小写敏感：注册表键没有第二拼法，宽容匹配只会收进杂音
-        assert_eq!(detect("Claude", None, false), None);
+        assert_eq!(detect("Claude", None, None), None);
+    }
+
+    /// brew 形态的名录命中（2026-09-28 评审 P1-1）：package-first 匹配用的
+    /// 是 formula/cask token（与 bin 名不同），token 不进名录就漏识别
+    #[test]
+    fn known_list_covers_brew_tokens() {
+        // brew formula（本机 brew 核实）
+        assert!(is_known_agent("gemini", Some("gemini-cli")));
+        assert!(is_known_agent("qwen", Some("qwen-code")));
+        // brew cask token（claude-code / cursor-cli 官方走 cask 分发）
+        assert!(is_known_agent("claude", Some("claude-code")));
+        assert!(is_known_agent("cursor-agent", Some("cursor-cli")));
+        // 与 bin 名同名的 brew 形态（opencode formula / codex cask）
+        assert!(is_known_agent("opencode", Some("opencode")));
+        assert!(is_known_agent("codex", Some("codex")));
+        // 端到端：brew 形态走 Known，且嗅探信号是干净否定也不影响名录结论
+        assert_eq!(
+            detect("claude", Some("claude-code"), Some(false)),
+            Some(AgentConfidence::Known)
+        );
+        // token 相邻的撞名不误收
+        assert!(!is_known_agent("claude", Some("claude-code-web")));
     }
 
     /// 名录边界：同名包但 scope 不同（@scope/claude-code）不算命中——
