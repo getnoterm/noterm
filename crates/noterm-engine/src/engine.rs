@@ -304,10 +304,12 @@ impl Engine {
     }
 
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
-    /// 覆盖全部来源/状态/多 bin 包/归因形态，供 UI 验收与二期动作联调——
-    /// 不动真实扫描结果、不写人工层。幂等：重复调用不产生重复条目。
+    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（两个名录
+    /// 命中的 Agent、一个嗅探命中、反向索引、独立安装的文件大小/签名），
+    /// 供 UI 验收与二期动作联调——不动真实扫描结果、不写人工层。
+    /// 幂等：重复调用不产生重复条目。
     pub fn seed_cli_demo(&self) {
-        use crate::cli::{Attribution, AttributionKind, CliSource, CliTool};
+        use crate::cli::{AgentConfidence, Attribution, AttributionKind, CliSource, CliTool};
         let now = crate::types::now_ms();
         let day = 24 * 3600 * 1000u64;
         let mk = |key: &str,
@@ -348,7 +350,7 @@ impl Engine {
             evidence: None,
             at_ms: Some(now - days * day),
         };
-        let tools = vec![
+        let mut tools = vec![
             // 有新版本（accent）+ Agent 归因
             mk(
                 "brew:gh:gh",
@@ -408,7 +410,7 @@ impl Engine {
                     ..Default::default()
                 },
             ),
-            // 独立二进制 + 版本未知
+            // 独立二进制 + 版本未知（文件大小/签名/Agent 归因在下方补齐）
             mk(
                 "bin:dws:/Users/demo/.local/bin",
                 "dws",
@@ -422,6 +424,54 @@ impl Engine {
                 Attribution::unknown(),
             ),
         ];
+        // 演示 Agent（名录命中形态）：codex——@openai/codex 是内置名录成员
+        let mut codex = mk(
+            "npm:@openai/codex:codex",
+            "codex",
+            "/opt/homebrew/bin/codex",
+            CliSource::Npm,
+            Some("@openai/codex"),
+            None,
+            Some("0.50.0"),
+            Some("0.50.0"),
+            20,
+            Attribution::unknown(),
+        );
+        codex.agent_confidence = Some(AgentConfidence::Known);
+        tools.push(codex);
+        // 演示 Agent（嗅探命中形态）：包依赖里带 LLM SDK 的内部 CLI
+        let mut askdev = mk(
+            "npm:askdev:askdev",
+            "askdev",
+            "/opt/homebrew/bin/askdev",
+            CliSource::Npm,
+            Some("askdev"),
+            None,
+            Some("0.3.2"),
+            None,
+            5,
+            Attribution::unknown(),
+        );
+        askdev.agent_confidence = Some(AgentConfidence::Sniffed);
+        tools.push(askdev);
+        // 既有条目的 Agents 域增强：claude 也是名录成员（Known）；gh 带
+        // registry 简介/License（详情行演示）；dws 换 Agent 归因（codex 详情
+        // 的反向索引行）+ 独立安装的文件大小与未签名结论（警告点演示）
+        for t in &mut tools {
+            match t.name.as_str() {
+                "claude" => t.agent_confidence = Some(AgentConfidence::Known),
+                "gh" => {
+                    t.description = Some("GitHub 官方命令行工具".into());
+                    t.license = Some("MIT".into());
+                }
+                "dws" => {
+                    t.attribution = agent("Codex", 150);
+                    t.file_size = Some(18_874_368);
+                    t.code_signed = Some(false);
+                }
+                _ => {}
+            }
+        }
         self.cli
             .apply_scan(tools.into_iter().map(|t| (t.key.clone(), t)).collect());
     }
@@ -1948,10 +1998,15 @@ mod tests {
 
     #[test]
     fn seed_cli_demo_covers_sources_statuses_and_multibin() {
+        use crate::cli::AgentConfidence;
         let engine = Engine::new(None);
         engine.seed_cli_demo();
         let snap = engine.cli_snapshot();
-        assert_eq!(snap.tools.len(), 5, "五件套：gh/claude/ffmpeg/rg/dws");
+        assert_eq!(
+            snap.tools.len(),
+            7,
+            "七件套：gh/claude/ffmpeg/rg/dws + codex/askdev"
+        );
         let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpdateAvailable)));
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpToDate)));
@@ -1961,5 +2016,43 @@ mod tests {
         assert!(ffmpeg.tool.bins.as_deref().is_some_and(|b| b.len() == 3));
         // 全部条目都以 demo: 键持有（apply_scan 保留依据）
         assert!(snap.tools.iter().all(|e| e.tool.key.starts_with("demo:")));
+
+        // Agents 域演示形态：两个名录命中（claude/codex）+ 一个嗅探命中
+        let agents: Vec<_> = snap
+            .tools
+            .iter()
+            .filter(|e| e.tool.agent_confidence.is_some())
+            .collect();
+        assert_eq!(agents.len(), 3);
+        let by_name = |n: &str| snap.tools.iter().find(|e| e.tool.name == n).unwrap();
+        assert_eq!(
+            by_name("claude").tool.agent_confidence,
+            Some(AgentConfidence::Known)
+        );
+        assert_eq!(
+            by_name("codex").tool.agent_confidence,
+            Some(AgentConfidence::Known)
+        );
+        assert_eq!(
+            by_name("askdev").tool.agent_confidence,
+            Some(AgentConfidence::Sniffed)
+        );
+        // 反向索引数据在位：gh 归因 Claude Code、dws 归因 Codex（上报名互含
+        // 匹配的前端查询侧呈现）；dws 带独立安装的文件大小与未签名结论
+        assert_eq!(
+            by_name("gh").tool.attribution.agent.as_deref(),
+            Some("Claude Code")
+        );
+        let dws = by_name("dws");
+        assert_eq!(dws.tool.attribution.agent.as_deref(), Some("Codex"));
+        assert_eq!(
+            dws.tool.attribution.kind,
+            crate::cli::AttributionKind::Agent
+        );
+        assert_eq!(dws.tool.file_size, Some(18_874_368));
+        assert_eq!(dws.tool.code_signed, Some(false));
+        // registry 元数据演示（详情简介行/License 行）
+        assert!(by_name("gh").tool.description.is_some());
+        assert_eq!(by_name("gh").tool.license.as_deref(), Some("MIT"));
     }
 }
