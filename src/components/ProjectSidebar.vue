@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ArrowDownToLine, Folder, LayoutGrid, Sparkles, SquareArrowOutUpRight } from "@lucide/vue"
+import {
+  ArrowDownToLine,
+  Cpu,
+  Folder,
+  LayoutGrid,
+  Sparkles,
+  SquareArrowOutUpRight,
+} from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
@@ -12,7 +19,7 @@ import { stackColor } from "@/lib/stacks"
  */
 
 export type SidebarFilter = { group: "all" | "tag" | "stack"; value: string }
-export type SidebarDomain = "projects" | "tools"
+export type SidebarDomain = "projects" | "tools" | "agents"
 
 const props = defineProps<{
   /** 激活域（域条目高亮与筛选组可见性） */
@@ -35,12 +42,20 @@ const props = defineProps<{
   toolsSources?: { tag: string; label: string; count: number }[]
   /** 工具域当前筛选（all | updatable | ai | src:<tag>） */
   toolsFilter?: string
+  /** ---- Agents 域 ---- */
+  agentsCount?: number
+  agentsUpdatable?: number
+  agentsAi?: number
+  /** Agents 域当前筛选（all | updatable | ai） */
+  agentsFilter?: string
 }>()
 
 const emit = defineEmits<{
   select: [filter: SidebarFilter]
   /** 点工具域条目：应用筛选（域内） */
   selectTools: [filter: string]
+  /** 点 Agent 域条目：应用筛选（域内） */
+  selectAgents: [filter: string]
 }>()
 
 function isActive(group: SidebarFilter["group"], value: string): boolean {
@@ -52,11 +67,23 @@ function toolActive(value: string): boolean {
   return props.toolsFilter === value
 }
 
+/** Agent 域条目是否选中 */
+function agentActive(value: string): boolean {
+  return props.agentsFilter === value
+}
+
 /** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」 */
 function pickTools(value: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
   if (toolActive(value)) emit("selectTools", "all")
   else emit("selectTools", value)
+}
+
+/** 点 Agent 域条目：落焦 + 再点取消回「全部 Agent」 */
+function pickAgents(value: string, ev?: MouseEvent) {
+  ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
+  if (agentActive(value)) emit("selectAgents", "all")
+  else emit("selectAgents", value)
 }
 
 /** 点项目域筛选项：落焦 + 再点取消回「全部项目」 */
@@ -81,6 +108,7 @@ const stackDot = computed(() => (name: string) => stackColor(name))
 type NavEntry =
   | { key: string; kind: "project"; filter: SidebarFilter }
   | { key: string; kind: "tool"; filter: string }
+  | { key: string; kind: "agent"; filter: string }
 
 const navEntries = computed<NavEntry[]>(() => {
   if (props.activeDomain === "projects") {
@@ -102,6 +130,13 @@ const navEntries = computed<NavEntry[]>(() => {
       })
     }
     return list
+  }
+  if (props.activeDomain === "agents") {
+    return [
+      { key: "agent:all", kind: "agent", filter: "all" },
+      { key: "agent:updatable", kind: "agent", filter: "updatable" },
+      { key: "agent:ai", kind: "agent", filter: "ai" },
+    ]
   }
   const list: NavEntry[] = [
     { key: "tool:all", kind: "tool", filter: "all" },
@@ -138,6 +173,10 @@ function fallbackCursor(): string {
   }
   if (props.activeDomain === "tools" && props.toolsFilter && props.toolsFilter !== "all") {
     const key = `tool:${props.toolsFilter}`
+    if (navKeys.value.includes(key)) return key
+  }
+  if (props.activeDomain === "agents" && props.agentsFilter && props.agentsFilter !== "all") {
+    const key = `agent:${props.agentsFilter}`
     if (navKeys.value.includes(key)) return key
   }
   return navKeys.value[0] ?? ""
@@ -199,6 +238,7 @@ function onNavKeydown(e: KeyboardEvent) {
   const activate = (entry: NavEntry | undefined) => {
     if (!entry) return
     if (entry.kind === "project") emit("select", entry.filter)
+    else if (entry.kind === "agent") emit("selectAgents", entry.filter)
     else emit("selectTools", entry.filter)
   }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -295,7 +335,7 @@ function onNavKeydown(e: KeyboardEvent) {
       </template>
 
       <!-- 工具域筛选组（仅激活域可见） -->
-      <template v-else>
+      <template v-else-if="activeDomain === 'tools'">
         <div class="sidebar-label">{{ t("cli.sectionTools") }}</div>
         <button
           type="button"
@@ -363,6 +403,57 @@ function onNavKeydown(e: KeyboardEvent) {
             <span class="nav-count">{{ src.count }}</span>
           </button>
         </template>
+      </template>
+
+      <!-- Agent 域筛选组（仅激活域可见；与工具域同一份扫描数据的子集视图，
+           无来源分组——Agent 的来源分布不是筛选语境） -->
+      <template v-else>
+        <div class="sidebar-label">{{ t("agents.section") }}</div>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': agentActive('all'), 'is-cursor': isCursor('agent:all') }"
+          :aria-current="agentActive('all')"
+          data-nav-key="agent:all"
+          @click="pickAgents('all', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <Cpu class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("agents.navAll") }}</span>
+          </span>
+          <span class="nav-count">{{ agentsCount ?? 0 }}</span>
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': agentActive('updatable'), 'is-cursor': isCursor('agent:updatable') }"
+          :aria-current="agentActive('updatable')"
+          data-nav-key="agent:updatable"
+          @click="pickAgents('updatable', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <ArrowDownToLine class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("cli.navUpdatable") }}</span>
+          </span>
+          <span class="nav-count">{{ agentsUpdatable ?? 0 }}</span>
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
+          class="nav-item"
+          :class="{ 'is-active': agentActive('ai'), 'is-cursor': isCursor('agent:ai') }"
+          :aria-current="agentActive('ai')"
+          data-nav-key="agent:ai"
+          @click="pickAgents('ai', $event)"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <Sparkles class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("cli.navAiInstalled") }}</span>
+          </span>
+          <span class="nav-count">{{ agentsAi ?? 0 }}</span>
+        </button>
       </template>
     </div>
   </nav>

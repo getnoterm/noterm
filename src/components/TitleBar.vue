@@ -2,6 +2,7 @@
 import {
   ArrowDownToLine,
   BookOpen,
+  Cpu,
   ExternalLink,
   Folder,
   Loader2,
@@ -43,9 +44,9 @@ const props = defineProps<{
   batching?: boolean
   /** 批量执行进度：逐项播报"正在启动 2/5" */
   batchProgress?: { done: number; total: number; verb: "start" | "stop" } | null
-  /** 内容域语境：tools 时隐藏「＋」（清单自动扫描完备，无人工添加），
-      显示「检查全部更新」（网络动作显式入口） */
-  contextDomain?: "projects" | "tools"
+  /** 内容域语境：projects 隐藏「检查全部更新」显示「＋」；tools/agents 共用
+      清单域动作（同一份扫描数据，⟳ 检查全部更新对 Agent 同样成立） */
+  contextDomain?: ContextDomain
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
   /** CLI 工具详情语境（tools 域详情态）：操作组与项目详情组同构——
@@ -102,16 +103,23 @@ const emit = defineEmits<{
       | "help",
   ]
   rescanCli: []
-  /** 分段控制切域（项目 / 工具） */
-  switchDomain: [domain: "projects" | "tools"]
+  /** 分段控制切域（项目 / 工具 / Agent） */
+  switchDomain: [domain: ContextDomain]
 }>()
 
-/** 分段控制 ←/→ 键盘模型（macOS 惯例）：方向键在两段间移动并激活。
- *  焦点跟到目标段按钮（两键常驻 DOM，无需等渲染） */
+/** 内容域（三域分段控制的序 = DOM 序） */
+export type ContextDomain = "projects" | "tools" | "agents"
+const DOMAINS: readonly ContextDomain[] = ["projects", "tools", "agents"] as const
+
+/** 分段控制 ←/→ 键盘模型（macOS 惯例）：方向键在段间移动并激活（夹取，
+ *  不回绕）。焦点跟到目标段按钮（段按钮常驻 DOM，无需等渲染） */
 function onDomainKeydown(e: KeyboardEvent) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return
   e.preventDefault()
-  const next: "projects" | "tools" = e.key === "ArrowLeft" ? "projects" : "tools"
+  const cur = DOMAINS.indexOf(props.contextDomain ?? "projects")
+  const delta = e.key === "ArrowLeft" ? -1 : 1
+  const next = DOMAINS[Math.max(0, Math.min(DOMAINS.length - 1, cur + delta))]
+  if (next === props.contextDomain) return
   emit("switchDomain", next)
   const group = e.currentTarget as HTMLElement
   group.querySelector<HTMLButtonElement>(`[data-domain="${next}"]`)?.focus()
@@ -144,12 +152,13 @@ async function showCreateMenu(e: MouseEvent) {
 }
 
 /** ⋯ 更多：域感知。项目域 = 视图/设置/批量启停（全跑 → Stop all）；
- *  工具域 = 视图/设置/重新扫描——批量启停是项目语义，工具清单没有
- *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）。
+ *  工具/Agent 域 = 视图/设置/重新扫描——批量启停是项目语义，清单域没有
+ *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）；Agent 与
+ *  工具同源（同一份扫描），重新扫描语义相同。
  *  视图项的快捷键随当前形态标注目标视图（⌘1 画廊 / ⌘2 列表） */
 async function showMoreMenu(e: MouseEvent) {
   const items: NativeMenuEntry[] =
-    props.contextDomain === "tools"
+    props.contextDomain === "tools" || props.contextDomain === "agents"
       ? [
           {
             type: "item",
@@ -338,11 +347,10 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
-           图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
-           切换时滑块平移（全局缓动 --ease-smooth）。提示随工具栏约定走 :title。
-           键盘模型（macOS 分段控制惯例）：Tab 进组、←/→ 移动并激活——这是
-           进入工具域的唯一键盘入口，两键必须 Tab 可达（此前 tabindex=-1，
-           纯键盘用户无法切域，2026-09-27 评审修复） -->
+           图标语义与侧栏一致（Folder=项目，Wrench=工具，Cpu=Agent）；激活段
+           白底浮起，切换时滑块平移（全局缓动 --ease-smooth，位移 = 段序×30px）。
+           提示随工具栏约定走 :title。键盘模型（macOS 分段控制惯例）：Tab 进
+           组、←/→ 移动并激活——这是进入工具/Agent 域的唯一键盘入口 -->
       <div
         class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
@@ -351,7 +359,9 @@ onBeforeUnmount(() => {
       >
         <span
           class="absolute left-[2px] top-[2px] h-7 w-7 rounded-[6px] border-[0.5px] border-hairline bg-card-bg shadow-[var(--nt-shadow-thumb)] transition-transform duration-200 ease-smooth"
-          :style="{ transform: `translateX(${contextDomain === 'projects' ? 0 : 30}px)` }"
+          :style="{
+            transform: `translateX(${DOMAINS.indexOf(contextDomain ?? 'projects') * 30}px)`,
+          }"
           aria-hidden="true"
         />
         <button
@@ -377,6 +387,18 @@ onBeforeUnmount(() => {
           @click="emit('switchDomain', 'tools')"
         >
           <Wrench class="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          data-domain="agents"
+          class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
+          :class="contextDomain === 'agents' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
+          :title="t('agents.section')"
+          :aria-label="t('agents.section')"
+          :aria-pressed="contextDomain === 'agents'"
+          @click="emit('switchDomain', 'agents')"
+        >
+          <Cpu class="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -479,10 +501,10 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单）；
-           工具域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
+           工具/Agent 域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
       <div v-if="!detailTitle" class="flex shrink-0 items-center gap-0.5">
         <button
-          v-if="contextDomain !== 'tools'"
+          v-if="contextDomain === 'projects'"
           type="button"
           class="icon-btn"
           :title="t('title.addProject')"
@@ -507,7 +529,7 @@ onBeforeUnmount(() => {
           type="button"
           class="icon-btn"
           :title="t('title.more')"
-          :disabled="contextDomain !== 'tools' && !hasProjects"
+          :disabled="contextDomain === 'projects' && !hasProjects"
           aria-haspopup="menu"
           tabindex="-1"
           @click="showMoreMenu($event)"

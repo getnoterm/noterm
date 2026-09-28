@@ -48,6 +48,23 @@ export const useCliToolsStore = defineStore("clitools", () => {
       ).length,
   )
 
+  /** 识别出的 Agent 条目（Agents 域数据源；人工 kind 已在引擎快照合并为
+   *  agent_confidence=manual / 一票否决为 None，这里只做子集过滤） */
+  const agents = computed(() => tools.value.filter((t) => t.tool.agent_confidence != null))
+
+  /** Agent 可更新数量（Agents 域侧栏计数） */
+  const agentsUpdatableCount = computed(
+    () => agents.value.filter((t) => t.status === "update_available").length,
+  )
+
+  /** AI 安装的 Agent 数量（Agents 域侧栏「AI 安装」分组） */
+  const agentsAiCount = computed(
+    () =>
+      agents.value.filter(
+        (t) => t.tool.attribution.kind === "agent" || t.tool.attribution.kind === "manual_ai",
+      ).length,
+  )
+
   /** 按来源计数（侧栏来源分组） */
   const sourceCounts = computed(() => {
     const counts = new Map<string, number>()
@@ -189,6 +206,9 @@ export const useCliToolsStore = defineStore("clitools", () => {
     updatableCount,
     aiInstalledCount,
     sourceCounts,
+    agents,
+    agentsUpdatableCount,
+    agentsAiCount,
     init,
     refresh,
     applyEvent,
