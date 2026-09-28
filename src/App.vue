@@ -94,6 +94,8 @@ const cliDetail = ref<{
   canUpdate: boolean
   updating: boolean
   canUninstall: boolean
+  /** Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一，2026-09-28 P1-2） */
+  agentState: "none" | "auto" | "manual"
 } | null>(null)
 
 /** 任一域的详情态：侧栏让位、画廊语境退出（项目详情 = activeSnapshot） */
@@ -102,7 +104,19 @@ const sidebarVisible = computed(
 )
 
 function onCliDetailAction(
-  id: "check" | "update" | "uninstall" | "ignore" | "pin" | "reveal" | "copy" | "terminal" | "help",
+  id:
+    | "check"
+    | "update"
+    | "uninstall"
+    | "ignore"
+    | "pin"
+    | "reveal"
+    | "copy"
+    | "terminal"
+    | "help"
+    | "markAgent"
+    | "markTool"
+    | "clearKind",
 ) {
   const pane = cliPaneRef.value
   if (!pane) return
@@ -111,6 +125,9 @@ function onCliDetailAction(
   else if (id === "uninstall") pane.confirmUninstallSelected()
   else if (id === "ignore") pane.toggleIgnoreSelected()
   else if (id === "pin") pane.togglePinSelected()
+  else if (id === "markAgent") pane.markAgentSelected()
+  else if (id === "markTool") pane.markToolSelected()
+  else if (id === "clearKind") pane.clearKindSelected()
   else if (id === "reveal") pane.revealSelected()
   else if (id === "copy") pane.copySelectedPath()
   else if (id === "terminal") pane.openSelectedTerminal()

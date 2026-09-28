@@ -67,6 +67,10 @@ const props = defineProps<{
     updating: boolean
     /** 来源支持卸载 → ⋯ 菜单出「卸载」（两步确认的第二步在页面弹确认框） */
     canUninstall: boolean
+    /** Agent 标记态（2026-09-28 评审 P1-2）：none → 「标记为 Agent」；
+     *  auto（自动识别）→ 「标记为普通工具」；manual → 「恢复自动识别」——
+     *  详情态此前够不着 kind 三项（只有清单右键有） */
+    agentState?: "none" | "auto" | "manual"
   } | null
 }>()
 
@@ -100,7 +104,10 @@ const emit = defineEmits<{
       | "reveal"
       | "copy"
       | "terminal"
-      | "help",
+      | "help"
+      | "markAgent"
+      | "markTool"
+      | "clearKind",
   ]
   rescanCli: []
   /** 分段控制切域（项目 / 工具 / Agent） */
@@ -198,7 +205,9 @@ async function showMoreMenu(e: MouseEvent) {
 
 /** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），高频的
  *  检查/更新/置顶留在外线；卸载是破坏性动作，进菜单（第一步意图），页面
- *  弹确认框完成两步确认（归因修正在详情归因行点击值区打开，2026-09-24） */
+ *  弹确认框完成两步确认（归因修正在详情归因行点击值区打开，2026-09-24）。
+ *  Agent 标记按当前条目态条件出一项（2026-09-28 评审 P1-2）：与清单
+ *  右键同一写入口，三种状态各给当前有意义的那一个 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
@@ -217,6 +226,16 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
       label: t((d?.ignored ?? false) ? "cli.unignoreUpdates" : "cli.ignoreUpdates"),
     },
   ]
+  // Agent 标记（cli-user.json kind；终局覆盖扫描识别）
+  if (d) {
+    const kindItem: NativeMenuEntry =
+      d.agentState === "manual"
+        ? { type: "item", id: "clearKind", label: t("cli.clearAgentMark") }
+        : d.agentState === "auto"
+          ? { type: "item", id: "markTool", label: t("cli.markAsTool") }
+          : { type: "item", id: "markAgent", label: t("cli.markAsAgent") }
+    items.push({ type: "separator" }, kindItem)
+  }
   if (d?.canUninstall) {
     items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
   }
@@ -228,7 +247,10 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
         id === "terminal" ||
         id === "copy" ||
         id === "ignore" ||
-        id === "uninstall"
+        id === "uninstall" ||
+        id === "markAgent" ||
+        id === "markTool" ||
+        id === "clearKind"
       ) {
         emit("cliDetailAction", id)
       }
