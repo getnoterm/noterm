@@ -61,17 +61,21 @@ async fn spawn_registry_stub() -> String {
     async fn npm_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        axum::Json(json!({ "version": "9.9.9" }))
+        axum::Json(json!({ "version": "9.9.9", "description": "demo tool", "license": "MIT" }))
     }
     async fn crates_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        axum::Json(json!({ "crate": { "max_stable_version": "1.2.3" } }))
+        axum::Json(
+            json!({ "crate": { "max_stable_version": "1.2.3", "description": "a crate", "license": "Apache-2.0" } }),
+        )
     }
     async fn brew_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        axum::Json(json!({ "versions": { "stable": "4.5.6" } }))
+        axum::Json(
+            json!({ "versions": { "stable": "4.5.6" }, "desc": "a formula", "license": "MIT" }),
+        )
     }
     async fn cask_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
@@ -155,24 +159,38 @@ async fn registry_adapters_query_stub() {
         format!("{base}/crates"),
         format!("{base}/formula"),
     );
-    // 分派键是版本来源（与安装来源解耦）：npm/pnpm/bun/npx 都走 NpmRegistry
+    // 分派键是版本来源（与安装来源解耦）：npm/pnpm/bun/npx 都走 NpmRegistry；
+    // 适配器一并解析简介/License（Agents 模块 P0），字段形态见各端真实应答
     let npm = registry
         .fetch_latest(&VersionSource::NpmRegistry, &["foo".to_string()])
         .await;
-    assert_eq!(npm.get("foo").unwrap().as_deref(), Some("9.9.9"));
+    let npm_meta = npm.get("foo").cloned().flatten().unwrap();
+    assert_eq!(npm_meta.version, "9.9.9");
+    assert_eq!(npm_meta.description.as_deref(), Some("demo tool"));
+    assert_eq!(npm_meta.license.as_deref(), Some("MIT"));
     let cargo = registry
         .fetch_latest(&VersionSource::CratesIo, &["bar".to_string()])
         .await;
-    assert_eq!(cargo.get("bar").unwrap().as_deref(), Some("1.2.3"));
+    let cargo_meta = cargo.get("bar").cloned().flatten().unwrap();
+    assert_eq!(cargo_meta.version, "1.2.3");
+    assert_eq!(cargo_meta.description.as_deref(), Some("a crate"));
+    assert_eq!(cargo_meta.license.as_deref(), Some("Apache-2.0"));
     let brew = registry
         .fetch_latest(&VersionSource::BrewApi, &["gh".to_string()])
         .await;
-    assert_eq!(brew.get("gh").unwrap().as_deref(), Some("4.5.6"));
-    // cask 走姊妹端点，逗号重打包序号归一（与扫描侧同口径）
+    let brew_meta = brew.get("gh").cloned().flatten().unwrap();
+    assert_eq!(brew_meta.version, "4.5.6");
+    assert_eq!(brew_meta.description.as_deref(), Some("a formula"));
+    assert_eq!(brew_meta.license.as_deref(), Some("MIT"));
+    // cask 走姊妹端点，逗号重打包序号归一（与扫描侧同口径）；cask API 无
+    // desc/license 字段 → None（引擎侧保旧值）
     let cask = registry
         .fetch_latest(&VersionSource::BrewCaskApi, &["musescore".to_string()])
         .await;
-    assert_eq!(cask.get("musescore").unwrap().as_deref(), Some("4.8.0.123"));
+    let cask_meta = cask.get("musescore").cloned().flatten().unwrap();
+    assert_eq!(cask_meta.version, "4.8.0.123");
+    assert_eq!(cask_meta.description, None);
+    assert_eq!(cask_meta.license, None);
     // 无版本来源的工具（standalone 无仓库地址）在引擎侧 version_source 就
     // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
@@ -271,6 +289,11 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         install_cmd: None,
         installed_at_ms: None,
         cask: false,
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
+        description: None,
+        license: None,
         attribution: noterm_engine::Attribution::unknown(),
     });
 
@@ -447,8 +470,8 @@ async fn fetch_latest_three_state_semantics() {
         )
         .await;
     assert_eq!(
-        found.get("good").cloned().flatten().as_deref(),
-        Some("9.9.9")
+        found.get("good").cloned().flatten().map(|m| m.version),
+        Some("9.9.9".to_string())
     );
     assert_eq!(found.get("bad"), None, "5xx 失败缺席");
     assert_eq!(
@@ -478,6 +501,11 @@ async fn check_latest_failure_preserves_known_latest() {
             install_cmd: None,
             installed_at_ms: None,
             cask: false,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: noterm_engine::Attribution::unknown(),
         }
     }
@@ -564,4 +592,91 @@ async fn check_latest_failure_preserves_known_latest() {
         by_key("npm:gone:gone").tool.checked_at_ms.unwrap() >= bad_before,
         "确认不存在刷新时间戳"
     );
+}
+
+/// 注册表元数据（简介/License）随版本检查一并写入引擎，且字段缺失/查询
+/// 失败都保旧值（Agents 模块 P0：详情页简介行与 License 行的数据链路）
+#[tokio::test]
+async fn check_latest_once_carries_description_and_license() {
+    let app = Router::new().route(
+        "/npm/{pkg}/latest",
+        get(
+            |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
+                match pkg.as_str() {
+                    // 200 但没有 description/license 字段（真实注册表常态：
+                    // 无简介的包）→ 引擎侧保旧值
+                    "plain" => (
+                        axum::http::StatusCode::OK,
+                        "{\"version\":\"2.0.0\"}".to_string(),
+                    ),
+                    _ => (
+                        axum::http::StatusCode::OK,
+                        "{\"version\":\"3.0.0\",\"description\":\"a tool\",\"license\":\"MIT\"}"
+                            .to_string(),
+                    ),
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Arc::new(Registry::with_bases(
+        format!("http://{addr}/npm"),
+        format!("http://{addr}/crates"),
+        format!("http://{addr}/formula"),
+    ));
+
+    let engine = Arc::new(Engine::new(None));
+    let plain = noterm_engine::CliTool {
+        key: "npm:plain:plain".into(),
+        name: "plain".into(),
+        path: String::new(),
+        source: noterm_engine::CliSource::Npm,
+        package: Some("plain".into()),
+        bins: None,
+        version: Some("1.0.0".into()),
+        latest: None,
+        checked_at_ms: None,
+        repository: None,
+        install_cmd: None,
+        installed_at_ms: None,
+        cask: false,
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
+        description: Some("旧简介".into()),
+        license: Some("MIT".into()),
+        attribution: noterm_engine::Attribution::unknown(),
+    };
+    let mut rich = plain.clone();
+    rich.key = "npm:rich:rich".into();
+    rich.name = "rich".into();
+    rich.package = Some("rich".into());
+    rich.description = None;
+    rich.license = None;
+    engine.seed_cli_tools([plain, rich]);
+
+    check_latest_once(&engine, &registry, None, true).await;
+
+    let snap = engine.cli_snapshot();
+    let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
+    // 查到 + 字段齐全：版本与简介/License 全写
+    let rich = by_key("npm:rich:rich");
+    assert_eq!(rich.tool.latest.as_deref(), Some("3.0.0"));
+    assert_eq!(rich.tool.description.as_deref(), Some("a tool"));
+    assert_eq!(rich.tool.license.as_deref(), Some("MIT"));
+    // 查到但字段缺失：版本照写、简介/License 保旧值
+    let plain = by_key("npm:plain:plain");
+    assert_eq!(plain.tool.latest.as_deref(), Some("2.0.0"));
+    assert_eq!(
+        plain.tool.description.as_deref(),
+        Some("旧简介"),
+        "字段缺失不清已知的简介"
+    );
+    assert_eq!(plain.tool.license.as_deref(), Some("MIT"));
 }
