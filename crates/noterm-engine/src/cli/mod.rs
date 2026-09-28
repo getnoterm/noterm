@@ -13,11 +13,13 @@
 //! - 归因置信度只升不降：Manual > Agent > Inferred > Unknown。
 
 pub mod action;
+pub mod agent;
 pub mod attribution;
 pub mod scan;
 pub mod status;
 pub mod store;
 
+pub use agent::{AgentConfidence, CliKind};
 pub use attribution::Evidence;
 pub use status::{CliStatus, compare_version};
 
@@ -276,6 +278,26 @@ pub struct CliTool {
     /// 扫描全收、无需回执过滤
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cask: bool,
+    /// Agent 识别置信度（扫描管线产出：名录 Known / 嗅探 Sniffed；人工层
+    /// kind 在快照合并时终局覆盖为 Manual / None）。None = 不是 Agent。
+    /// 识别器见 `agent` 模块（纯函数，只在扫描跑）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_confidence: Option<AgentConfidence>,
+    /// 独立安装工具（无包管理器元数据）的文件大小（字节；discover 的
+    /// fs metadata 顺手取）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
+    /// 独立安装工具的代码签名（`codesign -dv` 查询；None = 不可判定/未探，
+    /// 不渲染）。Some(true) = 带证书链签名；Some(false) = 未签名/ad-hoc
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_signed: Option<bool>,
+    /// 注册表简介（server 查回后经 [`CliState::set_meta`] 写入；None = 未查到，
+    /// 扫描不触碰——网络只在边缘）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 注册表许可证（同 description）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -302,6 +324,11 @@ pub struct CliUserEntry {
     /// 覆盖自动层推断，让独立安装的工具接上 GitHost 版本追踪
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
+    /// 人工层条目类别（Agent 识别兜底）：None = 跟随自动识别（扫描管线的
+    /// 名录/嗅探）；Some 为终局，快照合并时覆盖 agent_confidence 且不被
+    /// 扫描改写（对齐归因 Manual 的只升不降语义）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CliKind>,
 }
 
 /// 人工层写补丁（经 Tauri 命令进来；None = 该字段不改动）。
@@ -321,6 +348,10 @@ pub struct CliUserPatch {
     pub update_cmd: Option<String>,
     /// 版本来源仓库；空串 = 清除（回退自动层推断）
     pub repo_url: Option<String>,
+    /// 人工 Agent 标记（agent = 是 Agent / tool = 普通工具；清除走 clear_kind）
+    pub kind: Option<CliKind>,
+    /// Some(true) = 清除人工 Agent 标记（回退自动识别）
+    pub clear_kind: Option<bool>,
     pub ignored: Option<bool>,
     pub pinned: Option<bool>,
 }
@@ -349,6 +380,21 @@ pub struct CliEntry {
     pub check_cmd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_cmd: Option<String>,
+    /// 人工层 Agent 标记（None = 自动识别；Some 时 agent_confidence 为终局值）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CliKind>,
+}
+
+/// server 查回的注册表元数据（`Engine::set_cli_meta` 的写入值，per-key）。
+/// latest 三态语义与 [`CliState::set_latest`] 一致：`Some(v)` = 查到；
+/// `None` = 确认不存在（404 等明确否定，覆盖为"未检查"）。description /
+/// license 的 None = 本次未拿到（失败/字段缺失）——**保旧值**，不用空值
+/// 抹掉已知的简介。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliRegistryMeta {
+    pub latest: Option<String>,
+    pub description: Option<String>,
+    pub license: Option<String>,
 }
 
 /// 全量快照（清单域小，事件后整拉即可，不做增量协议）
@@ -624,6 +670,15 @@ impl CliState {
                 {
                     merged.attribution = manual_to_attribution(m);
                 }
+                // Agent 识别的人工终局层：kind=agent → Manual；kind=tool →
+                // 一票否决（None）；None = 保留扫描管线的自动结论
+                let kind = user.and_then(|u| u.kind);
+                if let Some(k) = kind {
+                    merged.agent_confidence = match k {
+                        CliKind::Agent => Some(AgentConfidence::Manual),
+                        CliKind::Tool => None,
+                    };
+                }
                 let status = status::compute(&merged, user);
                 let repo_url = user
                     .and_then(|u| u.repo_url.clone())
@@ -638,6 +693,7 @@ impl CliState {
                     pinned: user.is_some_and(|u| u.pinned),
                     check_cmd: user.and_then(|u| u.check_cmd.clone()),
                     update_cmd: user.and_then(|u| u.update_cmd.clone()),
+                    kind,
                 }
             })
             .collect();
@@ -675,6 +731,12 @@ impl CliState {
         if patch.clear_attribution == Some(true) {
             entry.attribution = None;
         }
+        if let Some(kind) = patch.kind {
+            entry.kind = Some(kind);
+        }
+        if patch.clear_kind == Some(true) {
+            entry.kind = None;
+        }
         for (field, value) in [
             (&mut entry.check_cmd, patch.check_cmd),
             (&mut entry.update_cmd, patch.update_cmd),
@@ -706,6 +768,33 @@ impl CliState {
             if let Some(t) = tools.get_mut(&key) {
                 t.latest = value;
                 t.checked_at_ms = Some(now);
+            }
+        }
+        drop(tools);
+        self.persist_cache();
+        self.bump();
+    }
+
+    /// server 查回注册表**元数据**（版本 + 简介/License）后的"告知"入口：
+    /// latest 语义同 [`Self::set_latest`]（None = 确认不存在，仍刷 checked_at）；
+    /// description/license 缺席（None）保旧值——失败/字段缺失不清已知的简介，
+    /// 与 latest 三态里"查询失败保留旧值"同一精神。引擎自己不发网络请求。
+    pub fn set_meta(&self, meta: HashMap<String, CliRegistryMeta>) {
+        if meta.is_empty() {
+            return;
+        }
+        let now = crate::types::now_ms();
+        let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, m) in meta {
+            if let Some(t) = tools.get_mut(&key) {
+                t.latest = m.latest;
+                t.checked_at_ms = Some(now);
+                if m.description.is_some() {
+                    t.description = m.description;
+                }
+                if m.license.is_some() {
+                    t.license = m.license;
+                }
             }
         }
         drop(tools);
@@ -771,6 +860,11 @@ impl CliState {
             install_cmd: None,
             installed_at_ms: None,
             cask: false,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: Attribution::unknown(),
         });
         if version.is_some() && tool.version.is_none() {
@@ -844,6 +938,26 @@ impl CliState {
                     // "版本未知"（真机 tapd-cli 踩过——探测抖动一轮即丢）。
                     // 成功读取永远覆盖，保鲜语义不变
                     new_tool.version = old.version.clone();
+                }
+                // 注册表元数据（简介/License）由 server 写入、扫描不产出：
+                // fresh 恒 None，保留旧值（与 latest 同理——重扫不能把查过
+                // 的简介抹掉）
+                if new_tool.description.is_none() {
+                    new_tool.description = old.description.clone();
+                }
+                if new_tool.license.is_none() {
+                    new_tool.license = old.license.clone();
+                }
+                // Agent 识别与签名结论同理保旧：嗅探读 package.json、签名跑
+                // 子进程，瞬时失败不该把已知结论打回 None（成功识别永远覆盖）
+                if new_tool.agent_confidence.is_none() {
+                    new_tool.agent_confidence = old.agent_confidence;
+                }
+                if new_tool.file_size.is_none() {
+                    new_tool.file_size = old.file_size;
+                }
+                if new_tool.code_signed.is_none() {
+                    new_tool.code_signed = old.code_signed;
                 }
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
@@ -942,6 +1056,9 @@ impl CliState {
             if entry.update_cmd.is_none() {
                 entry.update_cmd = orphan.update_cmd;
             }
+            if entry.kind.is_none() {
+                entry.kind = orphan.kind;
+            }
             entry.ignored |= orphan.ignored;
             entry.pinned |= orphan.pinned;
             user.remove(&old_key);
@@ -1034,6 +1151,11 @@ mod tests {
             install_cmd: None,
             cask: false,
             installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: Attribution::unknown(),
         }
     }
@@ -1217,6 +1339,8 @@ mod tests {
                 check_cmd: None,
                 update_cmd: None,
                 repo_url: None,
+                kind: None,
+                clear_kind: None,
             },
         );
         assert!(ok);
@@ -1630,5 +1754,179 @@ mod tests {
         reborn.path = "/y/tapd-cli".into();
         state.apply_scan(HashMap::from([("bin2:tapd-cli:/y".into(), reborn)]));
         assert!(state.snapshot().tools[0].check_cmd.is_some());
+    }
+
+    /// Agent 识别的人工终局层矩阵：kind=agent → Manual；kind=tool → 一票
+    /// 否决（None）；clear → 回退自动结论；扫描（apply_scan）不改写人工值
+    #[test]
+    fn manual_kind_is_final_over_auto_detection() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.source = CliSource::Npm;
+        t.package = Some("@openai/codex".into());
+        t.agent_confidence = Some(AgentConfidence::Known);
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), t)]));
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Known),
+            "自动识别直接可见"
+        );
+        assert_eq!(snap.tools[0].kind, None);
+
+        // 人工标记为 Agent → Manual（终局）
+        state.set_user(
+            "npm:@openai/codex:codex",
+            CliUserPatch {
+                kind: Some(CliKind::Agent),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Manual)
+        );
+        assert_eq!(snap.tools[0].kind, Some(CliKind::Agent));
+
+        // 人工标记为普通工具 → 一票否决（即便是名录成员）
+        state.set_user(
+            "npm:@openai/codex:codex",
+            CliUserPatch {
+                kind: Some(CliKind::Tool),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.agent_confidence, None);
+        assert_eq!(snap.tools[0].kind, Some(CliKind::Tool));
+
+        // 人工值不被扫描覆盖：重扫（自动层仍是 Known）不改写 Tool 否决
+        let mut fresh = tool("npm:@openai/codex:codex", "codex");
+        fresh.source = CliSource::Npm;
+        fresh.package = Some("@openai/codex".into());
+        fresh.agent_confidence = Some(AgentConfidence::Known);
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), fresh)]));
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.agent_confidence, None,
+            "人工 Tool 否决是终局，扫描不能翻案"
+        );
+
+        // 清除 → 回退自动结论
+        state.set_user(
+            "npm:@openai/codex:codex",
+            CliUserPatch {
+                clear_kind: Some(true),
+                ..Default::default()
+            },
+        );
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Known),
+            "清除人工标记后自动结论接棒"
+        );
+        assert_eq!(snap.tools[0].kind, None);
+    }
+
+    /// IPC round-trip：kind 的设定/清除在 JSON 载荷上可表达（serde
+    /// double-option 陷阱——null 是"不改动"，清除必须走显式布尔）
+    #[test]
+    fn user_patch_kind_json_round_trip() {
+        let p: CliUserPatch = serde_json::from_str(r#"{"kind": "agent"}"#).unwrap();
+        assert_eq!(p.kind, Some(CliKind::Agent));
+        let p: CliUserPatch = serde_json::from_str(r#"{"kind": null}"#).unwrap();
+        assert_eq!(p.kind, None, "null = 不改动（不是清除）");
+        let p: CliUserPatch = serde_json::from_str(r#"{"clear_kind": true}"#).unwrap();
+        assert_eq!(p.clear_kind, Some(true));
+        // 未知值拒收（不静默吞成 None——那是"不改动"，语义完全不同）
+        assert!(serde_json::from_str::<CliUserPatch>(r#"{"kind": "robot"}"#).is_err());
+    }
+
+    /// set_meta：latest 三态 + description/license 缺席保旧值 + checked_at
+    /// 同生共死；未知键安全无操作
+    #[test]
+    fn set_meta_latest_three_state_and_meta_keeps_old() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:a:a", "a");
+        t.source = CliSource::Npm;
+        t.package = Some("a".into());
+        t.description = Some("旧简介".into());
+        t.license = Some("MIT".into());
+        state.apply_scan(HashMap::from([("npm:a:a".into(), t)]));
+
+        // 查到新版 + 新简介：全写
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                latest: Some("2.0.0".into()),
+                description: Some("新简介".into()),
+                license: Some("Apache-2.0".into()),
+            },
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.0.0"));
+        assert_eq!(snap.tools[0].tool.description.as_deref(), Some("新简介"));
+        assert_eq!(snap.tools[0].tool.license.as_deref(), Some("Apache-2.0"));
+        assert!(snap.tools[0].tool.checked_at_ms.is_some());
+        assert_eq!(snap.tools[0].status, Some(CliStatus::UpdateAvailable));
+
+        // 查到但字段缺失（description/license None）：版本照写、简介保旧
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                latest: Some("2.1.0".into()),
+                description: None,
+                license: None,
+            },
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.1.0"));
+        assert_eq!(
+            snap.tools[0].tool.description.as_deref(),
+            Some("新简介"),
+            "字段缺失不清已知的简介"
+        );
+        assert_eq!(snap.tools[0].tool.license.as_deref(), Some("Apache-2.0"));
+
+        // 确认不存在（404）：latest 归 None（诚实覆盖）、简介仍保旧
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta::default(),
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest, None);
+        assert!(snap.tools[0].tool.description.is_some());
+    }
+
+    /// serde 旧缓存兼容：无新字段（agent_confidence/file_size/code_signed/
+    /// description/license/kind）的 cli-cache.json / cli-user.json 反序列化
+    /// 不炸，新字段全为 None（additive 增量的回归锁）
+    #[test]
+    fn old_store_json_without_new_fields_loads() {
+        let cache: store::CliCacheFile = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "tools": [{
+                    "key": "brew:gh:gh", "name": "gh", "path": "/opt/homebrew/bin/gh",
+                    "source": "homebrew", "package": "gh", "version": "2.97.0",
+                    "attribution": {"kind": "unknown"}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let t = &cache.tools[0];
+        assert_eq!(t.agent_confidence, None);
+        assert_eq!(t.file_size, None);
+        assert_eq!(t.code_signed, None);
+        assert_eq!(t.description, None);
+        assert_eq!(t.license, None);
+
+        let user: store::CliUserFile = serde_json::from_str(
+            r#"{"version": 1, "entries": {"brew:gh:gh": {"note": "x", "pinned": true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(user.entries["brew:gh:gh"].kind, None);
     }
 }

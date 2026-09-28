@@ -1,0 +1,196 @@
+//! 编程 Agent 识别（Agents 模块 P0）：一个已安装的 CLI 工具是不是
+//! "AI 编程 Agent"（Claude Code、Codex、Gemini CLI 这类）。
+//!
+//! 识别三级（可行性与 PRD 定案）：
+//! 1. **内置已知名录**（高置信，`AgentConfidence::Known`）：产品维护的静态表，
+//!    只收"安装这个包就是为了得到一个编程 Agent"的包；
+//! 2. **依赖嗅探**（中置信，`AgentConfidence::Sniffed`）：npm 系包的
+//!    package.json 里本来就写着依赖——dependencies/devDependencies 出现
+//!    LLM/MCP SDK 特征即判为 Agent 载体。误报是接受的代价（一个只用
+//!    openai SDK 做小功能的翻译 CLI 也会被嗅中），所以置信度低于名录；
+//! 3. **人工标记**（终局，`AgentConfidence::Manual`）：cli-user.json 的
+//!    `kind` 字段，快照合并时覆盖自动层、永不被扫描改写（对齐归因
+//!    Manual 的只升不降语义）。
+//!
+//! 本模块只放纯函数（识别在扫描管线跑，单测见文件尾）；help 子命令启发式
+//! 与登录态/权限/MCP 探测是 P1，不在本层。
+
+use serde::{Deserialize, Serialize};
+
+/// Agent 识别置信度（高 → 低：Manual > Known > Sniffed）。
+/// `None` = 未识别为 Agent（或人工标记为普通工具）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentConfidence {
+    /// 人工标记（cli-user.json kind=agent；终局，不被扫描覆盖）
+    Manual,
+    /// 内置已知名录命中（高置信）
+    Known,
+    /// 包依赖嗅探命中 LLM/MCP SDK 特征（中置信，有误报）
+    Sniffed,
+}
+
+/// 人工层条目类别（Agent 识别的人工兜底；缺省 None = 跟随自动识别）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliKind {
+    Agent,
+    Tool,
+}
+
+/// 内置已知 Agent 名录（高置信识别）。来源：NoTerm 产品维护的内置名录，
+/// 非用户数据——收录标准是"这个包本身就是编程 Agent"，给 Agent 提供插件的
+/// SDK/运行时不收。同时收录**包名**（package，注册表键）与**独立安装形态
+/// 的 bin 名**（curl|sh 落下的可执行文件名是唯一身份线索）。
+pub(crate) const KNOWN_AGENT_IDENTS: &[&str] = &[
+    "@openai/codex",             // Codex CLI（npm；bin: codex）
+    "@anthropic-ai/claude-code", // Claude Code（npm；bin: claude）
+    "@google/gemini-cli",        // Gemini CLI（npm；bin: gemini）
+    "@qwen-code/qwen-code",      // Qwen Code（npm；bin: qwen）
+    "@cursor/cli",               // Cursor CLI（npm；bin: cursor-agent）
+    "opencode-ai",               // opencode（npm 包名）
+    "opencode",                  // opencode（独立安装 / brew 的 bin 名）
+    "claude",                    // Claude Code 官方安装器落下的 bin 名（独立安装）
+    "codex",                     // Codex 独立安装形态的 bin 名
+    "aider-chat",                // aider（PyPI / pipx）
+    "github.com/block/goose",    // goose（go install 的 module path）
+    "goose",                     // goose（独立安装 / brew 的 bin 名）
+];
+
+/// 名录命中：有包名时只认包名（注册表键天然精确，防止借名 bin 的
+/// typosquat 混进 Known——`@evil/claude-code` 提供 `claude` 命令不算）；
+/// 无包名（curl|sh 独立安装）时 bin 名是唯一身份线索，按名匹配。
+pub fn is_known_agent(name: &str, package: Option<&str>) -> bool {
+    match package {
+        Some(p) => KNOWN_AGENT_IDENTS.contains(&p),
+        None => KNOWN_AGENT_IDENTS.contains(&name),
+    }
+}
+
+/// 依赖嗅探特征表（中置信）。精确表收 SDK 本名；前缀表收平台族
+/// （@modelcontextprotocol/ 下的 sdk/server 全家都算）。
+/// 不收 "ai" 这类泛用名——前缀误伤面太大。
+const AGENT_SDK_EXACT: &[&str] = &[
+    "openai",
+    "anthropic",
+    "claude-ai",
+    "@anthropic-ai/sdk",
+    "@google/genai",
+    "@google/generative-ai",
+    "@modelcontextprotocol/sdk",
+];
+const AGENT_SDK_PREFIXES: &[&str] = &["@modelcontextprotocol/"];
+
+/// package.json 的依赖嗅探：dependencies / devDependencies 任一命中特征表。
+/// 依赖的 semver 值不参与判定。纯函数，输入是解析好的 package.json。
+pub fn package_json_sniffed(pkg: &serde_json::Value) -> bool {
+    ["dependencies", "devDependencies"]
+        .iter()
+        .any(|section| pkg[section].as_object().is_some_and(deps_sniffed))
+}
+
+fn deps_sniffed(deps: &serde_json::Map<String, serde_json::Value>) -> bool {
+    deps.keys().any(|name| {
+        AGENT_SDK_EXACT.contains(&name.as_str())
+            || AGENT_SDK_PREFIXES.iter().any(|p| name.starts_with(p))
+    })
+}
+
+/// Agent 识别（纯函数，扫描管线专用）：名录命中（Known）压过嗅探
+/// （Sniffed）；都不中 → None。人工层 kind 在快照合并时终局覆盖，不经过这里。
+pub fn detect(name: &str, package: Option<&str>, sniffed: bool) -> Option<AgentConfidence> {
+    if is_known_agent(name, package) {
+        Some(AgentConfidence::Known)
+    } else if sniffed {
+        Some(AgentConfidence::Sniffed)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 识别矩阵：名录 / 嗅探 / 双命中取高 / 都不中
+    #[test]
+    fn detect_matrix() {
+        // 名录命中（包名，scoped）
+        assert_eq!(
+            detect("claude", Some("@anthropic-ai/claude-code"), false),
+            Some(AgentConfidence::Known)
+        );
+        // 名录命中（命令名，独立安装形态）
+        assert_eq!(
+            detect("opencode", None, false),
+            Some(AgentConfidence::Known)
+        );
+        assert_eq!(
+            detect("goose", Some("github.com/block/goose"), false),
+            Some(AgentConfidence::Known)
+        );
+        // 嗅探命中（中置信）
+        assert_eq!(
+            detect("my-runner", Some("my-runner"), true),
+            Some(AgentConfidence::Sniffed)
+        );
+        // 双命中取高：名录压过嗅探
+        assert_eq!(
+            detect("codex", Some("@openai/codex"), true),
+            Some(AgentConfidence::Known)
+        );
+        // 都不中 → None
+        assert_eq!(detect("ripgrep", Some("ripgrep"), false), None);
+        // 名录大小写敏感：注册表键没有第二拼法，宽容匹配只会收进杂音
+        assert_eq!(detect("Claude", None, false), None);
+    }
+
+    /// 名录边界：同名包但 scope 不同（@scope/claude-code）不算命中——
+    /// 名录键是完整包名，scope 变了就是另一个包
+    #[test]
+    fn known_list_requires_exact_ident() {
+        assert!(!is_known_agent("claude", Some("@evil/claude-code")));
+        assert!(!is_known_agent("gemini", Some("gemini-cli-web")));
+        assert!(is_known_agent("gemini", Some("@google/gemini-cli")));
+    }
+
+    /// 嗅探矩阵：dependencies / devDependencies / 前缀族 / 无关依赖
+    #[test]
+    fn package_json_sniff_matrix() {
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        // dependencies 命中
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"openai":"^4.0.0","chalk":"^5.0.0"}}"#
+        )));
+        // devDependencies 命中（全局装的包在 install 阶段两类都会解析）
+        assert!(package_json_sniffed(&json(
+            r#"{"devDependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#
+        )));
+        // MCP 平台族前缀（server 变体也算）
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"@modelcontextprotocol/server-filesystem":"^1.0.0"}}"#
+        )));
+        // @google 双形态
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"@google/generative-ai":"^0.24.0"}}"#
+        )));
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"@google/genai":"^1.0.0"}}"#
+        )));
+        // anthropic / claude-ai
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"anthropic":"^0.39.0"}}"#
+        )));
+        assert!(package_json_sniffed(&json(
+            r#"{"dependencies":{"claude-ai":"^1.0.0"}}"#
+        )));
+        // 无关依赖 / 无依赖段 / 依赖段非对象 → 不命中
+        assert!(!package_json_sniffed(&json(
+            r#"{"dependencies":{"chalk":"^5.0.0","commander":"^12.0.0"}}"#
+        )));
+        assert!(!package_json_sniffed(&json(
+            r#"{"name":"x","version":"1.0.0"}"#
+        )));
+        assert!(!package_json_sniffed(&json(r#"{"dependencies":"bad"}"#)));
+    }
+}

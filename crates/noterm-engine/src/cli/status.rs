@@ -200,6 +200,11 @@ mod tests {
             repository: None,
             install_cmd: None,
             installed_at_ms: Some(now - 90 * 24 * 3600 * 1000),
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: Attribution::unknown(),
         }
     }
@@ -307,6 +312,11 @@ mod tests {
                     install_cmd: None,
                     installed_at_ms: installed,
                     cask: false,
+                    agent_confidence: None,
+                    file_size: None,
+                    code_signed: None,
+                    description: None,
+                    license: None,
                     attribution: Attribution::unknown(),
                 },
                 status,
@@ -316,6 +326,7 @@ mod tests {
                 pinned,
                 check_cmd: None,
                 update_cmd: None,
+                kind: None,
             }
         };
         let mut v = vec![
