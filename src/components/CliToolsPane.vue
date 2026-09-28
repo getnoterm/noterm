@@ -20,8 +20,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
+import { agentNameMatches } from "@/lib/agentMatch"
 import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
-import type { CliEntry, CliStatus, CliTool, CliUserPatch } from "@/lib/cliTypes"
+import type { AgentConfidence, CliEntry, CliStatus, CliTool, CliUserPatch } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
@@ -58,6 +59,10 @@ const emit = defineEmits<{
       canUpdate: boolean
       updating: boolean
       canUninstall: boolean
+      /** 详情条目的 Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一）：
+       *  manual = 人工标记在场（→ 恢复自动识别）；auto = 自动识别的 Agent
+       *  （→ 标记为普通工具）；none = 不是 Agent（→ 标记为 Agent） */
+      agentState: "none" | "auto" | "manual"
     } | null,
   ]
   /** Agent 详情反向索引行点击 → 工具详情的跨域跳转（App 切域后经
@@ -93,12 +98,10 @@ const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls:
 }
 
 // ---------- 过滤 ----------
-/** 当前域的数据底表：Agent 域 = 识别出的 Agent 子集（agent_confidence 有值） */
-const domainTools = computed(() =>
-  props.domain === "agents"
-    ? store.tools.filter((e) => e.tool.agent_confidence != null)
-    : store.tools,
-)
+/** 当前域的数据底表：Agent 域 = store.agents（识别出的 Agent 子集——
+ *  agent_confidence 有值；人工 kind 已在引擎快照合并为终局值，这里只做
+ *  子集过滤，判定单点在 store，本组件不重写第二份） */
+const domainTools = computed(() => (props.domain === "agents" ? store.agents : store.tools))
 
 const filtered = computed(() => {
   let list = domainTools.value
@@ -220,18 +223,18 @@ function relDate(ms?: number): string {
 
 // ---------- Agent 域（反向索引与文件事实的呈现辅助） ----------
 
-/** 反向索引：归因为该 Agent 安装的工具（AttributionKind=agent 且上报名与
- *  Agent 名互为包含）。上报名是 Agent 自由填写的字符串，没有稳定契约——
- *  P0 用宽松的互含匹配（claude ↔ "Claude Code"、codex ↔ "OpenAI Codex"），
- *  误配由人眼兜底；名字过短（<2 字符）拒绝匹配 */
-function agentNameMatches(agentName: string, reported: string): boolean {
-  if (agentName.length < 2) return false
-  const b = reported.trim().toLowerCase()
-  if (!b) return false
-  const a = agentName.toLowerCase()
-  return b.includes(a) || a.includes(b)
+/** 「识别方式」信息行文案（详情信息表；agent_confidence 有值才渲染——
+ *  未知留尊严，不猜）。manual 只会来自人工标记（引擎快照已把 kind 合并
+ *  进 agent_confidence，前端不再二次判定） */
+const AGENT_CONF_LABEL: Record<AgentConfidence, MessageKey> = {
+  manual: "cli.agentConfManual",
+  known: "cli.agentConfKnown",
+  sniffed: "cli.agentConfSniffed",
 }
 
+/** 反向索引：归因为该 Agent 安装的工具（AttributionKind=agent 且上报名与
+ *  Agent 名词边界感知匹配，见 lib/agentMatch.ts——上报名是 Agent 自由
+ *  填写的字符串，误配由人眼兜底） */
 const installedByAgent = computed(() => {
   const s = selected.value
   if (!s || props.domain !== "agents") return []
@@ -429,6 +432,23 @@ function toggleIgnoreSelected() {
 function togglePinSelected() {
   const s = selected.value
   if (s) void setUser({ pinned: !s.pinned })
+}
+
+// ---------- Agent 标记（详情态 ⋯ 菜单与清单右键同一写入口 cli-user kind） ----------
+// 详情态此前只有清单右键能标记（2026-09-28 评审 P1-2）：TitleBar ⋯ 菜单按
+// 当前条目的 agent 状态条件出一项——不是 Agent → 标记为 Agent；自动识别
+// 的 Agent → 标记为普通工具；人工标记 → 恢复自动识别
+
+function markAgentSelected() {
+  void setUser({ kind: "agent" })
+}
+
+function markToolSelected() {
+  void setUser({ kind: "tool" })
+}
+
+function clearKindSelected() {
+  void setUser({ clear_kind: true })
 }
 
 function revealSelected() {
@@ -722,6 +742,15 @@ function looksLikeRepoUrl(value: string): boolean {
 }
 
 // ---------- 详情语境上报（TitleBar 详情态 + App 侧栏全屏覆盖依据） ----------
+
+/** Agent 标记态：人工 kind 在场 → manual；否则按自动识别有无 → auto / none
+ *  （TitleBar ⋯ 菜单据此条件出「标记为 Agent / 标记为普通工具 / 恢复自动
+ *  识别」三项之一，与清单右键同一写入口） */
+function agentStateOf(s: CliEntry): "none" | "auto" | "manual" {
+  if (s.kind !== undefined) return "manual"
+  return s.tool.agent_confidence != null ? "auto" : "none"
+}
+
 const detailCtx = computed(() => {
   const s = selected.value
   if (!s) return null
@@ -736,6 +765,9 @@ const detailCtx = computed(() => {
       s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)),
     updating: store.runningActions[s.tool.key] === "update",
     canUninstall: actionSupported(s.tool),
+    // Agent 标记态（与右键菜单的 kind 三项同一判定，写点单份）：
+    // 人工 kind 在场 → manual；否则按自动识别有无 → auto / none
+    agentState: agentStateOf(s),
   }
 })
 watch(detailCtx, (v) => emit("detail-change", v))
@@ -922,6 +954,9 @@ defineExpose({
   confirmUninstallSelected,
   toggleIgnoreSelected,
   togglePinSelected,
+  markAgentSelected,
+  markToolSelected,
+  clearKindSelected,
   revealSelected,
   copySelectedPath,
   openSelectedTerminal,
@@ -1023,6 +1058,12 @@ defineExpose({
             <div v-if="selected.tool.license" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLicense") }}</span>
               <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.license }}</span>
+            </div>
+            <!-- 识别方式（Agent 识别的证据来源；有值才渲染——None 不渲染，
+                 未知留尊严。人工标记/内置名录/依赖嗅探三态） -->
+            <div v-if="selected.tool.agent_confidence" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAgentConfidence") }}</span>
+              <span class="text-[13px] text-ink">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</span>
             </div>
             <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
                  仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
