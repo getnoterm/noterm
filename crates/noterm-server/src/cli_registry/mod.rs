@@ -32,10 +32,30 @@ const CONCURRENCY: usize = 4;
 /// （路由错配/恶意服务）最多耗这么多内存，超出按本次失败处理
 pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// 单项查询结果三分：`Some(Some(v))` = 查到版本；`Some(None)` = 确认不存在
+/// 单包注册表元数据：版本 + additive 的简介/License（Agents 模块 P0 起
+/// 适配器一并解析，查不到的字段为 None——由引擎侧保旧值）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageMeta {
+    pub version: String,
+    pub description: Option<String>,
+    pub license: Option<String>,
+}
+
+impl PackageMeta {
+    /// 只有版本的元数据（githost 等无简介/License 通道的源）
+    pub fn version_only(version: String) -> Self {
+        Self {
+            version,
+            description: None,
+            license: None,
+        }
+    }
+}
+
+/// 单项查询结果三分：`Some(Some(meta))` = 查到；`Some(None)` = 确认不存在
 /// （404 等注册表的明确否定）；`None` = 本次失败（断网/超时/限流/应答不可
 /// 解析）——真相未知，调用方必须保留旧值并允许下次重查。
-pub(crate) type FetchOutcome = Option<Option<String>>;
+pub(crate) type FetchOutcome = Option<Option<PackageMeta>>;
 
 /// HTTP client 构造：builder 失败（如系统代理环境解析异常）回落默认 client，
 /// 绝不 panic——构造点在 GUI 启动与异步命令路径上，panic 会带走整个壳。
@@ -116,17 +136,17 @@ impl Registry {
         }
     }
 
-    /// 按版本来源查一批目标（包名或仓库身份）的最新版。返回 `ident → 最新版`
-    /// 的映射**只含确定性答案**：`Some(版本)` = 查到；`None` = 确认不存在
-    /// （404 等明确否定）。**查询失败的键不在映射里**——调用方据此保留旧
-    /// latest 与旧 checked_at，失败工具不受 TTL 阻塞、下次检查自然重查。
-    /// GitRepo 组的 ident 恒为单个仓库，确定性答案映射给组内全部键（整组
-    /// 失败 = 全部缺席）。
+    /// 按版本来源查一批目标（包名或仓库身份）的最新版与元数据。返回
+    /// `ident → 元数据` 的映射**只含确定性答案**：`Some(meta)` = 查到；
+    /// `None` = 确认不存在（404 等明确否定）。**查询失败的键不在映射里**——
+    /// 调用方据此保留旧 latest 与旧 checked_at，失败工具不受 TTL 阻塞、
+    /// 下次检查自然重查。GitRepo 组的 ident 恒为单个仓库，确定性答案映射
+    /// 给组内全部键（整组失败 = 全部缺席）。
     pub async fn fetch_latest(
         &self,
         target: &VersionSource,
         idents: &[String],
-    ) -> HashMap<String, Option<String>> {
+    ) -> HashMap<String, Option<PackageMeta>> {
         match target {
             VersionSource::NpmRegistry => npm::fetch(&self.http, &self.npm_base, idents).await,
             VersionSource::CratesIo => cratesio::fetch(&self.http, &self.crates_base, idents).await,
@@ -147,7 +167,7 @@ impl Registry {
                     // 确定性答案才广播给组内全部键；整组失败 = 全部缺席（保留旧值待重查）
                     Some(value) => idents
                         .iter()
-                        .map(|i| (i.clone(), Some(value.clone())))
+                        .map(|i| (i.clone(), Some(PackageMeta::version_only(value.clone()))))
                         .collect(),
                     None => HashMap::new(),
                 }
@@ -161,7 +181,7 @@ impl Registry {
 pub(crate) async fn bounded_fetch<F, Fut>(
     packages: &[String],
     make: F,
-) -> HashMap<String, Option<String>>
+) -> HashMap<String, Option<PackageMeta>>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = FetchOutcome> + Send + 'static,
@@ -203,13 +223,20 @@ mod tests {
         let pkgs: Vec<String> = ["hit", "gone", "fail"].map(str::to_string).to_vec();
         let out = bounded_fetch(&pkgs, |p| async move {
             match p.as_str() {
-                "hit" => Some(Some("1.0.0".to_string())),
+                "hit" => Some(Some(PackageMeta {
+                    version: "1.0.0".to_string(),
+                    description: Some("demo".to_string()),
+                    license: Some("MIT".to_string()),
+                })),
                 "gone" => Some(None),
                 _ => None,
             }
         })
         .await;
-        assert_eq!(out.get("hit"), Some(&Some("1.0.0".to_string())));
+        let hit = out.get("hit").cloned().flatten().expect("查到的必须在场");
+        assert_eq!(hit.version, "1.0.0");
+        assert_eq!(hit.description.as_deref(), Some("demo"));
+        assert_eq!(hit.license.as_deref(), Some("MIT"));
         assert_eq!(out.get("gone"), Some(&None), "确认不存在必须以 None 值在场");
         assert_eq!(out.get("fail"), None, "失败必须缺席");
     }

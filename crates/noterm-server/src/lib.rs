@@ -413,7 +413,7 @@ pub async fn check_latest_once(
             .or_default()
             .push(entry.tool.key.clone());
     }
-    let mut latest: HashMap<String, Option<String>> = HashMap::new();
+    let mut latest: HashMap<String, noterm_engine::CliRegistryMeta> = HashMap::new();
     // 组间也并发（有界）：GitRepo 每个仓库自成一 组，curl 直装的工具多时
     // 逐组串行 await 会把全量检查拖到分钟级（单组最坏 5s API + 10s
     // ls-remote）。与单源内的 bounded_fetch 同一并发观：对外至多 4 路在途。
@@ -438,23 +438,35 @@ pub async fn check_latest_once(
         }
     }
     if !latest.is_empty() {
-        engine.set_cli_latest(latest);
+        engine.set_cli_meta(latest);
     }
 }
 
 /// 一组查询结果并入写入集：失败（结果映射里缺席）的 ident 直接跳过——
-/// 旧 latest 与旧 checked_at 原样保留，下次检查自然重查。
+/// 旧 latest 与旧 checked_at 原样保留，下次检查自然重查。查到的元数据
+/// 逐字段转成引擎写入值：description/license 的 None = 本次未拿到（引擎
+/// 侧保旧值）；404（确认不存在）只作用于 latest。
 fn merge_latest(
-    latest: &mut HashMap<String, Option<String>>,
+    latest: &mut HashMap<String, noterm_engine::CliRegistryMeta>,
     ident_map: HashMap<String, Vec<String>>,
-    found: HashMap<String, Option<String>>,
+    found: HashMap<String, Option<cli_registry::PackageMeta>>,
 ) {
     for (ident, tool_keys) in ident_map {
         let Some(value) = found.get(&ident) else {
             continue;
         };
         for key in tool_keys {
-            latest.insert(key, value.clone());
+            latest.insert(
+                key,
+                match value {
+                    Some(pm) => noterm_engine::CliRegistryMeta {
+                        latest: Some(pm.version.clone()),
+                        description: pm.description.clone(),
+                        license: pm.license.clone(),
+                    },
+                    None => noterm_engine::CliRegistryMeta::default(),
+                },
+            );
         }
     }
 }
