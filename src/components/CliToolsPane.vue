@@ -4,12 +4,16 @@
  * 归因修正 sheet 全部内聚，不与项目画廊共享 selection/焦点状态（App.vue
  * 是巨石 + 焦点链四坑，工具域必须独立成盒，见架构设计文档）。
  *
- * 一期只有"看 + 修正"：无更新/卸载动作（二期过判定门再做）。
+ * domain=agents 时同一容器切换为 Agent 清单视图（Agents 模块 P0）：数据是
+ * 工具快照的 agent_confidence 子集，详情复用工具详情结构并追加「由此
+ * Agent 安装的工具」反向索引（归因数据的查询侧呈现）。两域共用一套卡片/
+ * 列表/详情解剖（data-parity 锚点自然对齐）。
+ *
  * 状态文案与人话原则见产品设计文档 §五；归因展示分级——列表只显高置信，
  * 推断/未知退到详情页。卡片↔详情走 View Transitions 形变（对齐项目画廊
  * 的编排契约，锚点类 .vt-cli-card 见 style.css）。
  */
-import { Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
+import { Cpu, Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
 // biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
@@ -17,7 +21,7 @@ import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
 import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
-import type { CliEntry, CliStatus, CliTool } from "@/lib/cliTypes"
+import type { CliEntry, CliStatus, CliTool, CliUserPatch } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
@@ -26,14 +30,19 @@ import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
-const props = defineProps<{
-  /** 工具栏搜索词（TitleBar 全局搜索下传；按名称/包名/备注过滤） */
-  search: string
-  /** 侧栏工具域筛选：all | updatable | ai | src:<tag> */
-  filter: string
-  /** 视图形态（复用 TitleBar 的全局卡片/列表切换） */
-  viewForm: "card" | "list"
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** 工具栏搜索词（TitleBar 全局搜索下传；按名称/包名/备注过滤） */
+    search: string
+    /** 侧栏筛选：tools 域 all | updatable | ai | src:<tag>；agents 域 all | updatable | ai */
+    filter: string
+    /** 视图形态（复用 TitleBar 的全局卡片/列表切换） */
+    viewForm: "card" | "list"
+    /** 内容域：工具清单 / Agent 清单（同一份扫描数据的两个视图） */
+    domain?: "tools" | "agents"
+  }>(),
+  { domain: "tools" },
+)
 
 /** TitleBar 详情语境（对齐项目域"命令驻标题栏"原则）：返回键与操作组在
  *  TitleBar，本组件只上报语境、代理动作（App.vue 经 ref 调用）。 */
@@ -51,6 +60,9 @@ const emit = defineEmits<{
       canUninstall: boolean
     } | null,
   ]
+  /** Agent 详情反向索引行点击 → 工具详情的跨域跳转（App 切域后经
+   *  openToolDetail 落位，pane 跨两域常驻不卸载） */
+  "open-tool": [key: string]
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
@@ -81,14 +93,21 @@ const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls:
 }
 
 // ---------- 过滤 ----------
+/** 当前域的数据底表：Agent 域 = 识别出的 Agent 子集（agent_confidence 有值） */
+const domainTools = computed(() =>
+  props.domain === "agents"
+    ? store.tools.filter((e) => e.tool.agent_confidence != null)
+    : store.tools,
+)
+
 const filtered = computed(() => {
-  let list = store.tools
+  let list = domainTools.value
   if (props.filter === "updatable") list = list.filter((e) => e.status === "update_available")
   else if (props.filter === "ai")
     list = list.filter(
       (e) => e.tool.attribution.kind === "agent" || e.tool.attribution.kind === "manual_ai",
     )
-  else if (props.filter.startsWith("src:")) {
+  else if (props.domain === "tools" && props.filter.startsWith("src:")) {
     const tag = props.filter.slice(4)
     list = list.filter((e) => e.tool.source === tag || cliSourceGroupTag(e.tool.source) === tag)
   }
@@ -198,6 +217,54 @@ function relDate(ms?: number): string {
     d: d.getDate(),
   })
 }
+
+// ---------- Agent 域（反向索引与文件事实的呈现辅助） ----------
+
+/** 反向索引：归因为该 Agent 安装的工具（AttributionKind=agent 且上报名与
+ *  Agent 名互为包含）。上报名是 Agent 自由填写的字符串，没有稳定契约——
+ *  P0 用宽松的互含匹配（claude ↔ "Claude Code"、codex ↔ "OpenAI Codex"），
+ *  误配由人眼兜底；名字过短（<2 字符）拒绝匹配 */
+function agentNameMatches(agentName: string, reported: string): boolean {
+  if (agentName.length < 2) return false
+  const b = reported.trim().toLowerCase()
+  if (!b) return false
+  const a = agentName.toLowerCase()
+  return b.includes(a) || a.includes(b)
+}
+
+const installedByAgent = computed(() => {
+  const s = selected.value
+  if (!s || props.domain !== "agents") return []
+  return store.tools.filter(
+    (e) =>
+      e.tool.attribution.kind === "agent" &&
+      agentNameMatches(s.tool.name, e.tool.attribution.agent ?? ""),
+  )
+})
+
+/** 文件大小人话化（1024 进制；B/KB/MB/GB——单位字符串双语通用不进字典） */
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—"
+  if (bytes < 1024) return `${bytes} B`
+  const units = ["KB", "MB", "GB", "TB"]
+  let v = bytes / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v >= 100 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`
+}
+
+/** 空态三态文案：机器上什么工具都没有 / 有工具但没有 Agent（Agent 域）/
+ *  有数据但筛选或搜索无命中（诚实陈述，不留引导语） */
+const emptyState = computed(() => {
+  if (store.tools.length === 0) return { title: t("cli.emptyTitle"), hint: t("cli.emptyHint") }
+  if (props.domain === "agents" && domainTools.value.length === 0)
+    return { title: t("agents.emptyTitle"), hint: t("agents.emptyHint") }
+  const noMatch = props.domain === "agents" ? "agents.noMatch" : "cli.noMatch"
+  return { title: t(noMatch, { query: props.search }), hint: "" }
+})
 
 // ---------- 归因文案（分级） ----------
 function attribCard(tool: CliTool): string {
@@ -338,6 +405,16 @@ async function setUser(patch: Parameters<typeof store.setUser>[1]) {
   }
 }
 
+/** 右键菜单的写入口：作用于被右键的条目（列表态没有 selectedKey——setUser
+ *  的详情态守卫会吞掉动作，菜单动作必须自带目标键） */
+async function setUserFor(key: string, patch: CliUserPatch) {
+  try {
+    await store.setUser(key, patch)
+  } catch (e) {
+    toasts.push(String(e), "error")
+  }
+}
+
 // ---------- 详情动作（驻 TitleBar，经 defineExpose 供 App.vue 代理调用） ----------
 function checkOneSelected() {
   const s = selected.value
@@ -445,7 +522,18 @@ async function onToolContext(entry: CliEntry) {
       id: "ignore",
       label: entry.status === "ignored" ? t("cli.unignoreUpdates") : t("cli.ignoreUpdates"),
     },
+    // Agent 识别的人工兜底（cli-user.json kind；终局覆盖扫描识别）：
+    // 未标记时给两个方向，已标记时只给"恢复自动识别"
+    { type: "separator" },
   )
+  if (entry.kind === undefined) {
+    items.push(
+      { type: "item", id: "markAgent", label: t("cli.markAsAgent") },
+      { type: "item", id: "markTool", label: t("cli.markAsTool") },
+    )
+  } else {
+    items.push({ type: "item", id: "clearKind", label: t("cli.clearAgentMark") })
+  }
   if (actionSupported(entry.tool)) {
     items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
   }
@@ -477,10 +565,19 @@ async function onToolCtxAction(id: string, entry: CliEntry) {
       }
       break
     case "pin":
-      await setUser({ pinned: !entry.pinned })
+      await setUserFor(entry.tool.key, { pinned: !entry.pinned })
       break
     case "ignore":
-      await setUser({ ignored: entry.status !== "ignored" })
+      await setUserFor(entry.tool.key, { ignored: entry.status !== "ignored" })
+      break
+    case "markAgent":
+      await setUserFor(entry.tool.key, { kind: "agent" })
+      break
+    case "markTool":
+      await setUserFor(entry.tool.key, { kind: "tool" })
+      break
+    case "clearKind":
+      await setUserFor(entry.tool.key, { clear_kind: true })
       break
     case "uninstall":
       uninstallTarget.value = entry
@@ -776,6 +873,29 @@ async function closeDetail() {
   transitioningKey.value = null
 }
 
+/** Agent 详情反向索引行 → 工具详情的跨域跳转：emit 给 App 切域（pane 跨
+ *  tools/agents 两域常驻不卸载），随后经 openToolDetail 落位目标详情 */
+function openToolFromAgent(key: string) {
+  emit("open-tool", key)
+}
+
+/** 跨域跳转的目标详情落位（App 切完域后经 ref 调用）：详情态下直达目标
+ *  ——同名锚点 .vt-cli-card 让新旧详情交叉淡化（列表在详情态本就卸载，
+ *  没有第二个锚点）；清单态则与常规打开同路径 */
+async function openToolDetail(key: string) {
+  if (selectedKey.value) {
+    if (selectedKey.value === key) return
+    transitioningKey.value = selectedKey.value
+    await nextTick()
+    await withViewTransition(() => {
+      selectedKey.value = key
+    })
+    transitioningKey.value = null
+  } else {
+    await openDetail(key)
+  }
+}
+
 /** Esc 关详情（window 级）：WKWebView 点击不保证落焦（AGENTS.md 四坑），
  *  焦点丢回 body 时 pane 根 div 的 keydown 根本收不到——项目域同理走
  *  App 的 document 级 onGlobalKeydown，本域自持同款兜底。
@@ -796,6 +916,7 @@ defineExpose({
   checkAll,
   rescan,
   closeDetail,
+  openToolDetail,
   checkOneSelected,
   updateSelected,
   confirmUninstallSelected,
@@ -861,6 +982,14 @@ defineExpose({
             <template v-else><span class="text-ink-muted">{{ t("cli.versionUnknown") }}</span></template>
           </span>
         </div>
+        <!-- 简介行（registry description，server 查回后写入；无则不渲染） -->
+        <p
+          v-if="selected.tool.description"
+          class="mt-1.5 truncate text-[12.5px] text-ink-secondary"
+          :title="selected.tool.description"
+        >
+          {{ selected.tool.description }}
+        </p>
       </div>
 
       <!-- 信息表（ServiceDetail 同款：px-6 pb-8 lg:px-8 滚动区 + 单栏 max-w-700；
@@ -889,6 +1018,11 @@ defineExpose({
                 >↗</a>
               </span>
               <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.noBinaryPackage") }}</span>
+            </div>
+            <!-- License（registry 查回；有值才渲染） -->
+            <div v-if="selected.tool.license" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLicense") }}</span>
+              <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.license }}</span>
             </div>
             <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
                  仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
@@ -935,6 +1069,26 @@ defineExpose({
               >
                 {{ selected.tool.path || "—" }}
               </CopyValue>
+            </div>
+            <!-- 独立安装工具的文件事实（仅 Standalone/Unknown 且无包语义时引擎才
+                 填充）：大小来自 fs metadata；签名 codesign 查询——已签名绿点/
+                 未签名警告点，不可判定（None）不渲染 -->
+            <div v-if="selected.tool.file_size != null" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoFileSize") }}</span>
+              <span class="font-mono text-[12.5px] text-ink">{{ formatFileSize(selected.tool.file_size) }}</span>
+            </div>
+            <div v-if="selected.tool.code_signed != null" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCodeSigned") }}</span>
+              <span
+                class="inline-flex items-center gap-[6px] text-[13px]"
+                :class="selected.tool.code_signed ? 'text-status-running-deep' : 'text-status-warning-deep'"
+              >
+                <span
+                  class="h-[7px] w-[7px] shrink-0 rounded-full"
+                  :class="selected.tool.code_signed ? 'bg-status-running' : 'bg-status-warning'"
+                />
+                {{ t(selected.tool.code_signed ? "cli.codeSigned" : "cli.codeUnsigned") }}
+              </span>
             </div>
             <!-- 版本已上移页头（紧邻状态胶囊），表内不再重复 -->
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
@@ -1041,6 +1195,34 @@ defineExpose({
                 <span v-for="binName in selected.tool.bins" :key="binName" class="block text-ink-secondary">{{ binName }}</span>
               </div>
             </div>
+          </div>
+
+          <!-- 由此 Agent 安装的工具（Agent 域详情专属）：归因数据的反向索引
+               （AttributionKind=agent 且上报名匹配），行可点跳工具详情（跨域
+               跳转，见 openToolFromAgent）。空态诚实陈述，不留引导语 -->
+          <div v-if="domain === 'agents'" class="mt-5">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("agents.installedBy") }}</h3>
+            <div
+              v-if="installedByAgent.length > 0"
+              class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg"
+            >
+              <button
+                v-for="e in installedByAgent"
+                :key="e.tool.key"
+                type="button"
+                class="focus-ring flex w-full min-w-0 cursor-pointer items-baseline gap-3 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
+                :title="e.tool.name"
+                @click="openToolFromAgent(e.tool.key)"
+              >
+                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{{ e.tool.name }}</span>
+                <span class="shrink-0 text-[11px] text-ink-muted">{{ t(cliSourceMeta(e.tool.source).label) }}</span>
+                <span class="w-[110px] shrink-0 truncate text-right font-mono text-[11px] text-ink-secondary">
+                  <template v-if="e.tool.version">{{ e.tool.version }}</template>
+                  <template v-else>{{ t("cli.versionUnknown") }}</template>
+                </span>
+              </button>
+            </div>
+            <p v-else class="text-[12px] text-ink-muted">{{ t("agents.installedByEmpty") }}</p>
           </div>
 
           <!-- 帮助手册（TitleBar 📖 按需拉取）：实时执行 --help → -h → help
@@ -1152,16 +1334,15 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 空结果（扫完仍空）或筛选/搜索无命中 -->
+    <!-- 空结果（扫完仍空 / 域内空 / 筛选搜索无命中） -->
     <div v-else-if="filtered.length === 0" class="flex flex-1 items-center justify-center p-8">
       <div class="flex flex-col items-center gap-1.5 text-center">
         <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[12px] bg-fill-active text-ink-muted">
-          <Wrench class="h-6 w-6" :stroke-width="1.5" />
+          <Cpu v-if="domain === 'agents'" class="h-6 w-6" :stroke-width="1.5" />
+          <Wrench v-else class="h-6 w-6" :stroke-width="1.5" />
         </div>
-        <div class="text-[13px] font-medium text-ink-secondary">
-          {{ store.tools.length === 0 ? t("cli.emptyTitle") : t("cli.noMatch", { query: search }) }}
-        </div>
-        <p v-if="store.tools.length === 0" class="text-[12px] text-ink-muted">{{ t("cli.emptyHint") }}</p>
+        <div class="text-[13px] font-medium text-ink-secondary">{{ emptyState.title }}</div>
+        <p v-if="emptyState.hint" class="text-[12px] text-ink-muted">{{ emptyState.hint }}</p>
       </div>
     </div>
 
