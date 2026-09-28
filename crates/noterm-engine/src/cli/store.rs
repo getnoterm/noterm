@@ -81,6 +81,11 @@ mod tests {
                 install_cmd: None,
                 cask: false,
                 installed_at_ms: Some(1),
+                agent_confidence: None,
+                file_size: None,
+                code_signed: None,
+                description: None,
+                license: None,
                 attribution: Attribution::unknown(),
             }],
         };
@@ -96,6 +101,7 @@ mod tests {
                     check_cmd: None,
                     update_cmd: None,
                     repo_url: None,
+                    kind: None,
                 },
             )]
             .into_iter()

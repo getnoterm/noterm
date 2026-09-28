@@ -265,6 +265,12 @@ impl Engine {
         self.cli.set_latest(latest);
     }
 
+    /// server 查回注册表**元数据**（版本 + 简介/License）后的"告知"入口
+    ///（语义见 `CliState::set_meta`；引擎自己不发网络请求）
+    pub fn set_cli_meta(&self, meta: HashMap<String, crate::cli::CliRegistryMeta>) {
+        self.cli.set_meta(meta);
+    }
+
     pub fn report_cli_install(
         &self,
         name: &str,
@@ -328,6 +334,11 @@ impl Engine {
                 install_cmd: None,
                 cask: false,
                 installed_at_ms: Some(now - installed_days_ago * day),
+                agent_confidence: None,
+                file_size: None,
+                code_signed: None,
+                description: None,
+                license: None,
                 attribution,
             }
         };
@@ -424,7 +435,17 @@ impl Engine {
             return;
         }
         let path = crate::shellenv::shell_path().await;
-        let fresh = crate::cli::scan::full_scan(&path).await;
+        // 已有签名结论的身份键不重探（对齐 version 保留语义——codesign 是
+        // 子进程，独立工具多时每轮全量重跑纯属浪费）
+        let signed_known: std::collections::HashSet<String> = {
+            let tools = self.cli.tools_snapshot();
+            tools
+                .values()
+                .filter(|t| t.code_signed.is_some())
+                .map(|t| t.key.clone())
+                .collect()
+        };
+        let fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
         self.cli.apply_scan(fresh);
         self.cli.set_scanning(false);
     }
@@ -1698,6 +1719,11 @@ mod tests {
             install_cmd: None,
             cask: false,
             installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
@@ -1780,6 +1806,11 @@ mod tests {
             install_cmd: None,
             cask: false,
             installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:t:/bin".into();
@@ -1892,6 +1923,11 @@ mod tests {
             install_cmd: None,
             cask: false,
             installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            description: None,
+            license: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:fakew:x".into();
