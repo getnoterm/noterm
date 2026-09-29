@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::{CliTool, ProjectLocalTools};
+use super::{CliTool, ProjectLocalTools, UsedByProject};
 
 /// 单项目 `node_modules/.bin` 条目数上限：真实项目的 .bin 几百条封顶，
 /// 超限（畸形目录 / 被投毒的巨目录）截断——索引是尽力而为的辅助数据，
@@ -63,9 +63,10 @@ pub fn build(projects: &[ProjectRef]) -> DepIndex {
     index
 }
 
-/// 工具侧挂载：索引包名与工具 `package` 精确匹配 → `used_by = 项目名列表`
-/// （名称序去重）。**每轮整轮覆盖**（None 也是合法新值——与 agent_meta 同
-/// 语义非保旧：依赖卸载了还挂着旧项目是撒谎）
+/// 工具侧挂载：索引包名与工具 `package` 精确匹配 → `used_by` 携带项目的
+/// (id, name)——**id 是跳转键**（项目名会重名/会改，id 稳定；前端跨域跳转
+/// 按 id 解析，name 只管展示），展示名序去重。**每轮整轮覆盖**（None 也是
+/// 合法新值——与 agent_meta 同语义非保旧：依赖卸载了还挂着旧项目是撒谎）
 pub fn mount_used_by(tools: &mut HashMap<String, CliTool>, index: &DepIndex) {
     for t in tools.values_mut() {
         t.used_by = t
@@ -74,11 +75,26 @@ pub fn mount_used_by(tools: &mut HashMap<String, CliTool>, index: &DepIndex) {
             .and_then(|p| index.get(p))
             .filter(|ps| !ps.is_empty())
             .map(|ps| {
-                let mut names: Vec<String> = ps.iter().map(|(_, name)| name.clone()).collect();
-                names.sort();
-                names.dedup();
-                names
+                let mut refs: Vec<UsedByProject> = ps
+                    .iter()
+                    .map(|(id, name)| UsedByProject::Project {
+                        id: id.clone(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                // 名称序（码点序——确定性优先于本地化排序），同名以 id 决胜负
+                refs.sort_by(|a, b| a.name().cmp(b.name()).then_with(|| id_of(a).cmp(id_of(b))));
+                refs.dedup();
+                refs
             });
+    }
+}
+
+/// 条目的排序用 id（untagged 两态都取得到；Name 形态只有名，按名当 id）
+fn id_of(r: &UsedByProject) -> &str {
+    match r {
+        UsedByProject::Project { id, .. } => id,
+        UsedByProject::Name(name) => name,
     }
 }
 
@@ -214,12 +230,19 @@ fn normalize_segments(path: &Path) -> Vec<String> {
 /// `Cargo.toml` 的 `[dependencies]` / `[dev-dependencies]` 键入索引（文本
 /// 解析；版本约束不解析。rename 依赖 `{ package = "x" }` 以 x 为准——那才是
 /// 注册表名，键名只是本地别名）。子节形态（`[dependencies.foo]`）与其它
-/// 小节不收：MVP 覆盖主流形态，宁少勿错
+/// 小节不收：MVP 覆盖主流形态，宁少勿错。
+///
+/// **inline table 跨行**（2026-09-29 修复）：`x = { version = "1",\n
+/// features = ["derive"] }` 是合法 TOML，续行 `features = …` 不是新键——
+/// 解析器维护花括号深度（TOML 数组无花括号，只需追 inline table 的
+/// `{`/`}`），深度 >0 的行是续行，整行跳过只更新深度，不产生
+/// "features"/"default-features" 假键
 fn collect_cargo_deps(cargo_toml: &Path, id: &str, name: &str, index: &mut DepIndex) {
     let Ok(text) = std::fs::read_to_string(cargo_toml) else {
         return; // 没有 Cargo.toml = 该项目无 Rust 依赖证据
     };
     let mut in_deps = false;
+    let mut brace_depth: u32 = 0;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -227,9 +250,17 @@ fn collect_cargo_deps(cargo_toml: &Path, id: &str, name: &str, index: &mut DepIn
         }
         if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             in_deps = matches!(inner.trim(), "dependencies" | "dev-dependencies");
+            // 小节头不可能在 inline table 内（合法 TOML）：顺手复位深度，
+            // 畸形输入（未闭合的 `{` 跨小节）不至于吞掉余下全文
+            brace_depth = 0;
             continue;
         }
         if !in_deps {
+            continue;
+        }
+        if brace_depth > 0 {
+            // 上一行 `{` 未闭合 → 本行是 inline table 续行：不是新键，只追深度
+            brace_depth = next_brace_depth(brace_depth, line);
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -245,7 +276,20 @@ fn collect_cargo_deps(cargo_toml: &Path, id: &str, name: &str, index: &mut DepIn
             .entry(pkg)
             .or_default()
             .push((id.to_string(), name.to_string()));
+        // 本行值里的花括号状态：`{ … ,` 未闭合 → 深度 1，下一行起是续行
+        brace_depth = next_brace_depth(0, line);
     }
+}
+
+/// 花括号深度推进（TOML 数组无花括号，只数 inline table 的 `{`/`}`）；
+/// 下限钳 0——游离的 `}` 不产生负深度（后续 `key =` 行照常解析）
+fn next_brace_depth(depth: u32, line: &str) -> u32 {
+    let delta: i64 = line.chars().fold(0i64, |d, c| match c {
+        '{' => d + 1,
+        '}' => d - 1,
+        _ => d,
+    });
+    (depth as i64 + delta).max(0) as u32
 }
 
 /// 内联表值里的 `package = "x"` → x（rename 依赖的真实注册表名）
@@ -355,6 +399,40 @@ members = []
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// inline table 跨行（2026-09-29 修复回归锁）：`{ version = "1",\n
+    /// features = … }` 的续行不是新键——花括号深度 >0 的行整行跳过，不产生
+    /// "features"/"default-features" 假键；闭合后的下一行照常解析
+    #[test]
+    fn cargo_toml_multiline_inline_table_continuation() {
+        let dir = temp_project("cargo-ml");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[dependencies]
+serde = { version = "1",
+    features = ["derive"] }
+tauri = { version = "2",
+    default-features = false,
+    features = ["macos-private-api"] }
+clap = "4"
+
+[dev-dependencies]
+pretty_assertions = { version = "1",
+    default-features = false }
+"#,
+        )
+        .unwrap();
+        let mut index = DepIndex::new();
+        collect_cargo_deps(&dir.join("Cargo.toml"), "p3", "跨行项目", &mut index);
+        for pkg in ["serde", "tauri", "clap", "pretty_assertions"] {
+            assert!(index.contains_key(pkg), "缺少 {pkg}");
+        }
+        for fake in ["features", "default-features"] {
+            assert!(!index.contains_key(fake), "续行不产生假键 {fake}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// build 的目录缺席路径：没有 node_modules/Cargo.toml 的项目安静跳过
     #[test]
     fn build_skips_projects_without_evidence() {
@@ -428,8 +506,17 @@ members = []
         let local = attach(&mut tools, &projects);
         assert_eq!(
             tools["cargo:ripgrep:rg"].used_by,
-            Some(vec!["前端".to_string(), "后端".to_string()]),
-            "used_by 名称序（码点序——确定性优先于本地化排序）"
+            Some(vec![
+                UsedByProject::Project {
+                    id: "web".into(),
+                    name: "前端".into()
+                },
+                UsedByProject::Project {
+                    id: "rust".into(),
+                    name: "后端".into()
+                },
+            ]),
+            "used_by 名称序（码点序——确定性优先于本地化排序），携带稳定 id"
         );
         // 两个项目都命中 rg；esbuild 没有全局清单条目，不出现在项目侧
         assert_eq!(local.len(), 2);

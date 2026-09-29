@@ -70,8 +70,9 @@ export function cliToolFixtures(): CliEntry[] {
         attribution: { kind: "agent", agent: "Claude Code", at_ms: now - 40 * 24 * HOUR },
         description: "GitHub 官方命令行工具",
         license: "MIT",
-        // Tools×Projects 依赖索引（工具侧）：被演示项目使用
-        used_by: ["演示 API 服务"],
+        // Tools×Projects 依赖索引（工具侧）：被演示项目使用（id 是跳转键，
+        // 与 projectToolsFixtures 的 demo-api 同一身份）
+        used_by: [{ id: "demo-api", name: "演示 API 服务" }],
         // 版本历史（服务端 8 条封顶形状；当前安装 2.97.0 在第二位）
         version_history: [
           { version: "2.98.0", iso_time: isoDaysAgo(2) },
