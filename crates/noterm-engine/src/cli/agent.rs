@@ -45,7 +45,10 @@ pub enum CliKind {
 /// 2. **brew formula/cask token**（brew 形态下 package-first 匹配用的是
 ///    formula token 而非 bin 名——token 不进名录就永远漏识别，2026-09-28
 ///    评审 P1-1；本机 brew 核实：gemini-cli/qwen-code 是 formula，
-///    claude-code/cursor-cli 是 cask，codex/opencode 与 bin 名同名已覆盖）；
+///    claude-code/cursor-cli 是 cask，codex/opencode 与 bin 名同名已覆盖；
+///    2026-09-28 扩充核实的 crush/iflow-cli 均为第三方 tap 的 formula——
+///    charmbracelet/tap/crush 与 iflow-ai/iflow-cli，token 与 bin 名或包名
+///    对齐即可命中，tap 归属不参与匹配）；
 /// 3. **独立安装形态的 bin 名**（curl|sh 落下的可执行文件名是唯一身份线索）。
 pub(crate) const KNOWN_AGENT_IDENTS: &[&str] = &[
     "@openai/codex",             // Codex CLI（npm；bin: codex）
@@ -64,6 +67,30 @@ pub(crate) const KNOWN_AGENT_IDENTS: &[&str] = &[
     "aider-chat",                // aider（PyPI / pipx）
     "github.com/block/goose",    // goose（go install 的 module path）
     "goose",                     // goose（独立安装 / brew 的 bin 名）
+    // ---- 2026-09-28 扩充（8 → 21）：按 Agent 分组，包名/brew token/裸 bin 三形态对齐上方 ----
+    "@github/copilot",        // GitHub Copilot CLI（GitHub；npm，bin: copilot）
+    "copilot",                // GitHub Copilot CLI（独立安装的 bin 名）
+    "@ampcode/cli",           // Amp（Sourcegraph；npm，bin: amp）
+    "@sourcegraph/amp",       // Amp 旧包名（改名 @ampcode/cli 前的存量安装）
+    "amp",                    // Amp（独立安装的 bin 名）
+    "crush",                  // Crush（Charm；brew formula token＝bin 名，tap charmbracelet/tap）
+    "@continuedev/cli",       // Continue CLI（continuedev；npm，bin: cn）
+    "cn",                     // Continue CLI（独立安装的 bin 名）
+    "openhands", // OpenHands（All-Hands-AI；PyPI 包名＝bin 名，pipx 经 main_package 命中）
+    "hermes",    // Hermes Agent（Nous Research；curl 安装器的 bin 名）
+    "@moonshot-ai/kimi-code", // Kimi Code（MoonshotAI；npm，bin: kimi）
+    "kimi",      // Kimi Code（独立安装的 bin 名）
+    "@iflow-ai/iflow-cli", // iFlow CLI（阿里心流 iflow-ai；npm，bin: iflow）
+    "iflow-cli", // iFlow CLI（brew formula token，tap iflow-ai/iflow-cli）
+    "iflow",     // iFlow CLI（独立安装的 bin 名）
+    "@vegamo/deepcode-cli", // Deep Code（DeepSeek api-docs 官方指定集成；npm，bin: deepcode）
+    "deepcode",  // Deep Code（独立安装的 bin 名）
+    "trae-cli",  // TRAE Agent（字节 bytedance；uv tool 裸 bin，落在 ~/.local/bin）
+    "zcode-cli", // ZCode CLI（智谱 GLM；npm 包名＝bin 名）
+    "@earendil-works/pi-coding-agent", // Pi（Earendil Inc.；npm，bin: pi）
+    "pi",        // Pi（独立安装的 bin 名）
+    "dsh",       // DeepSeek Harness（deepseek-ai；源码安装的 bin 名。npm 的
+                 // deepseek-harness 是官方预留占位包，官方包发布后升级为包名形态）
 ];
 
 /// 名录命中：有包名时只认包名（注册表键天然精确，防止借名 bin 的
@@ -138,6 +165,37 @@ mod tests {
             detect("goose", Some("github.com/block/goose"), None),
             Some(AgentConfidence::Known)
         );
+        // 2026-09-28 扩充形态：scoped 包名（Kimi Code）、改名前的旧包名
+        // （Amp）、PyPI/pipx 包名（OpenHands）
+        assert_eq!(
+            detect("kimi", Some("@moonshot-ai/kimi-code"), None),
+            Some(AgentConfidence::Known)
+        );
+        assert_eq!(
+            detect("amp", Some("@sourcegraph/amp"), None),
+            Some(AgentConfidence::Known)
+        );
+        assert_eq!(
+            detect("openhands", Some("openhands"), None),
+            Some(AgentConfidence::Known)
+        );
+        // 2026-09-28 扩充形态：裸 bin（无包名的独立安装 / uv tool 落
+        // ~/.local/bin 的 trae-cli 同理走这条）
+        for bin in [
+            "copilot",
+            "amp",
+            "cn",
+            "hermes",
+            "kimi",
+            "iflow",
+            "deepcode",
+            "trae-cli",
+            "zcode-cli",
+            "pi",
+            "dsh",
+        ] {
+            assert_eq!(detect(bin, None, None), Some(AgentConfidence::Known));
+        }
         // 嗅探命中（中置信）
         assert_eq!(
             detect("my-runner", Some("my-runner"), Some(true)),
@@ -169,6 +227,10 @@ mod tests {
         // 与 bin 名同名的 brew 形态（opencode formula / codex cask）
         assert!(is_known_agent("opencode", Some("opencode")));
         assert!(is_known_agent("codex", Some("codex")));
+        // 第三方 tap 的 formula（2026-09-28 扩充核实：charmbracelet/tap/crush
+        // 与 iflow-ai/iflow-cli；token 匹配不看 tap 归属）
+        assert!(is_known_agent("crush", Some("crush")));
+        assert!(is_known_agent("iflow", Some("iflow-cli")));
         // 端到端：brew 形态走 Known，且嗅探信号是干净否定也不影响名录结论
         assert_eq!(
             detect("claude", Some("claude-code"), Some(false)),
@@ -185,6 +247,25 @@ mod tests {
         assert!(!is_known_agent("claude", Some("@evil/claude-code")));
         assert!(!is_known_agent("gemini", Some("gemini-cli-web")));
         assert!(is_known_agent("gemini", Some("@google/gemini-cli")));
+    }
+
+    /// 假包/占位包反例（2026-09-28 扩充锁定）：包名匹配是精确全等，
+    /// 借名/占位/预留形态天然防——但要用测试锁住，防止名录演进时误收。
+    #[test]
+    fn known_list_rejects_fake_and_placeholder_packages() {
+        // kimi-code（无 scope）：第三方 claude 代理包装（假包）；真身是
+        // scoped 的 @moonshot-ai/kimi-code，命中、假包不命中
+        assert!(!is_known_agent("kimi", Some("kimi-code")));
+        assert!(is_known_agent("kimi", Some("@moonshot-ai/kimi-code")));
+        // antigravity-cli：npm 占位伪包（Google Antigravity 不收录）
+        assert!(!is_known_agent("antigravity", Some("antigravity-cli")));
+        // plandex：npm 安全 holding 占位
+        assert!(!is_known_agent("plandex", Some("plandex")));
+        // deepseek-harness：官方预留占位（"Reserved package name... will be
+        // published here when development completes"），官方包发布前不收；
+        // DeepSeek Harness 的收录形态是裸 bin dsh
+        assert!(!is_known_agent("dsh", Some("deepseek-harness")));
+        assert!(is_known_agent("dsh", None));
     }
 
     /// 嗅探矩阵：dependencies / devDependencies / 前缀族 / 无关依赖
