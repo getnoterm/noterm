@@ -225,11 +225,11 @@ function relDate(ms?: number): string {
 
 /** 「识别方式」信息行文案（详情信息表；agent_confidence 有值才渲染——
  *  未知留尊严，不猜）。manual 只会来自人工标记（引擎快照已把 kind 合并
- *  进 agent_confidence，前端不再二次判定） */
+ *  进 agent_confidence，前端不再二次判定）；依赖嗅探已按 2026-09-29 裁定
+ *  删除，只剩 manual/known 两态 */
 const AGENT_CONF_LABEL: Record<AgentConfidence, MessageKey> = {
   manual: "cli.agentConfManual",
   known: "cli.agentConfKnown",
-  sniffed: "cli.agentConfSniffed",
 }
 
 /** 反向索引：归因为该 Agent 安装的工具（AttributionKind=agent 且上报名与
@@ -1060,7 +1060,7 @@ defineExpose({
               <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.license }}</span>
             </div>
             <!-- 识别方式（Agent 识别的证据来源；有值才渲染——None 不渲染，
-                 未知留尊严。人工标记/内置名录/依赖嗅探三态） -->
+                 未知留尊严。人工标记/内置名录两态） -->
             <div v-if="selected.tool.agent_confidence" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAgentConfidence") }}</span>
               <span class="text-[13px] text-ink">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</span>

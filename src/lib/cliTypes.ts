@@ -19,8 +19,9 @@ export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ign
 
 export type AttributionKind = "manual" | "manual_ai" | "agent" | "inferred" | "unknown"
 
-/** Agent 识别置信度（引擎扫描产出；manual = 人工标记终局） */
-export type AgentConfidence = "manual" | "known" | "sniffed"
+/** Agent 识别置信度（引擎扫描产出：manual = 人工标记终局、known = 内置
+ *  名录。依赖嗅探已按 2026-09-29 裁定整层删除，引擎不再产出 sniffed） */
+export type AgentConfidence = "manual" | "known"
 
 /** 人工层条目类别（Agent 识别兜底；undefined = 自动识别） */
 export type CliKind = "agent" | "tool"

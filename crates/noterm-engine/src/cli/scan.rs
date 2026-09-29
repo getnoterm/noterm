@@ -64,11 +64,8 @@ pub struct RawTool {
     pub install_cmd: Option<String>,
     /// Homebrew cask（Caskroom 软链认定；见 CliTool::cask）
     pub cask: bool,
-    /// package.json 依赖嗅探的三态信号：Some(bool) = 本轮读到了清单及
-    /// 结论（命中/干净）；None = 没读到（读失败/来源无此语义），保旧裁决
-    /// 归快照合并层。名录判定在 detect 阶段统一跑，这里只记原始信号
-    pub agent_sniffed: Option<bool>,
-    /// Agent 识别结论（detect 阶段填充：名录 Known / 嗅探 Sniffed）
+    /// Agent 识别结论（detect 阶段填充：只认内置名录 Known；依赖嗅探已按
+    /// 2026-09-29 裁定删除）
     pub agent_confidence: Option<AgentConfidence>,
     /// 独立安装工具的文件大小（字节；discover 的 fs metadata 顺手取）
     pub file_size: Option<u64>,
@@ -209,8 +206,7 @@ pub async fn full_scan(
     // PATH 之外的第四路：npx 缓存（服务经 npx 拉起的版本事实源）
     let mut raw = raw;
     raw.extend(npx_extra);
-    // 元数据补齐：npm/cargo 的包名与版本对到 bin 上（npm 系顺带收下依赖
-    // 嗅探信号——package.json 本来就整份读过了）
+    // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
     for t in &mut raw {
         match t.source {
             CliSource::Npm => {
@@ -219,8 +215,6 @@ pub async fn full_scan(
                     if t.version.is_none() {
                         t.version = Some(entry.version.clone());
                     }
-                    // 清单条目只在 package.json 读到时存在：嗅探信号是确定值
-                    t.agent_sniffed = Some(entry.agent_sniffed);
                 }
             }
             CliSource::Cargo => {
@@ -309,11 +303,11 @@ pub async fn full_scan(
     // 每轮扫描都重探——这类工具的版本只能来自探测，重扫即保鲜
     probe_missing_versions(&mut raw, shell_path).await;
 
-    // Agent 识别（纯函数，见 agent.rs）：名录（Known）压过嗅探（Sniffed）；
-    // 嗅探三态信号（None=没读到）与保旧/降级裁决见 apply_scan；
-    // 人工层 kind 在快照合并时终局覆盖，不经过这里
+    // Agent 识别（纯函数，见 agent.rs）：只认内置名录（Known）；人工层
+    // kind 在快照合并时终局覆盖，不经过这里（依赖嗅探已按 2026-09-29
+    // 裁定整层删除）
     for t in &mut raw {
-        t.agent_confidence = agent::detect(&t.name, t.package.as_deref(), t.agent_sniffed);
+        t.agent_confidence = agent::detect(&t.name, t.package.as_deref());
     }
 
     // 独立安装工具的代码签名（仅无包管理器元数据者；已有结论的身份键
@@ -341,7 +335,6 @@ pub async fn full_scan(
                     cask: t.cask,
                     installed_at_ms: t.installed_at_ms,
                     agent_confidence: t.agent_confidence,
-                    agent_sniffed: t.agent_sniffed,
                     file_size: t.file_size,
                     code_signed: t.code_signed,
                     description: None,
@@ -447,7 +440,6 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: None,
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -474,7 +466,6 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: true,
-                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -499,7 +490,6 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -511,8 +501,8 @@ fn discover(
             if let Some(resolved) = &link_target
                 && let Some(pkg) = parse_bun_link(resolved)
             {
-                // 包目录里的 package.json 整份读：版本 + Agent 依赖嗅探
-                let (version, agent_sniffed) = bun_package_meta(resolved);
+                // 包目录里的 package.json：读版本（依赖嗅探已删除）
+                let version = bun_package_meta(resolved);
                 out.push(RawTool {
                     name: name.clone(),
                     path: path_str,
@@ -525,7 +515,6 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed, // bun：包目录 package.json 读到即确定值
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -551,7 +540,6 @@ fn discover(
                     repository: None,
                     install_cmd: None,
                     cask: false,
-                    agent_sniffed: None,
                     agent_confidence: None,
                     file_size: None,
                     code_signed: None,
@@ -575,7 +563,6 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: None,
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -599,7 +586,6 @@ fn discover(
                         repository: None,
                         install_cmd: None,
                         cask: false,
-                        agent_sniffed: Some(entry.agent_sniffed),
                         agent_confidence: None,
                         file_size: None,
                         code_signed: None,
@@ -627,7 +613,6 @@ fn discover(
                 repository: None,
                 install_cmd: None,
                 cask: false,
-                agent_sniffed: None,
                 agent_confidence: None,
                 file_size,
                 code_signed: None,
@@ -724,33 +709,22 @@ fn parse_bun_link(resolved: &str) -> Option<String> {
     }
 }
 
-/// bun 包目录（软链目标剥到包名层）里的 package.json 元数据：
-/// (版本, Agent 依赖嗅探)——两路独立产出，读不到清单才双双缺席
-fn bun_package_meta(resolved: &str) -> (Option<String>, Option<bool>) {
-    let Some(pkg) = parse_bun_link(resolved) else {
-        return (None, None);
-    };
+/// bun 包目录（软链目标剥到包名层）里的 package.json：读本地版本
+fn bun_package_meta(resolved: &str) -> Option<String> {
+    let pkg = parse_bun_link(resolved)?;
     let marker = "/install/global/node_modules/";
-    let Some(idx) = resolved.find(marker) else {
-        return (None, None);
-    };
+    let idx = resolved.find(marker)?;
     let dir = Path::new(&resolved[..idx + marker.len()]).join(&pkg);
     read_package_json_meta(&dir)
 }
 
-/// `<dir>/package.json` 的 (version, Agent 依赖嗅探)。两路结论**独立产出**：
-/// 读失败/解析失败才双双缺席；读到清单后 version 字段缺失只是版本未知，
-/// 嗅探照常（依赖段与 version 字段互不相干——2026-09-28 评审 P2-7：
-/// version 缺失曾把整组结论拖成 None，嗅探信号随之被丢）。
-fn read_package_json_meta(dir: &Path) -> (Option<String>, Option<bool>) {
-    let Ok(json) = std::fs::read_to_string(dir.join("package.json")) else {
-        return (None, None);
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else {
-        return (None, None);
-    };
-    let version = v["version"].as_str().map(str::to_string);
-    (version, Some(agent::package_json_sniffed(&v)))
+/// `<dir>/package.json` 的版本字段。读失败/解析失败 = None；读到清单后
+/// version 字段缺失同样只是版本未知（P2-7 的解耦语义保留：字段缺失与
+/// 读失败是两回事，调用方按 None 保旧）
+fn read_package_json_meta(dir: &Path) -> Option<String> {
+    let json = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&json).ok()?;
+    v["version"].as_str().map(str::to_string)
 }
 
 /// pipx venv 软链目标 → venv 目录（`…/pipx/venvs/<name>` 整段）
@@ -1049,8 +1023,6 @@ fn npx_collect_package(
         repository: None,
         install_cmd: None,
         cask: false,
-        // package.json 整份在手（读不到的目录上面已跳过），顺手做依赖嗅探
-        agent_sniffed: Some(agent::package_json_sniffed(&v)),
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -1103,9 +1075,6 @@ fn npm_bin_dir_of(root: &Path) -> Option<PathBuf> {
 pub(crate) struct NpmGlobalEntry {
     pub package: String,
     pub version: String,
-    /// package.json 依赖嗅探命中 LLM SDK 本名（agent.rs 中置信信号；
-    /// 名录判定在 full_scan 的 detect 阶段统一跑，与嗅探信号取高）
-    pub agent_sniffed: bool,
 }
 
 /// npm 全局清单（纯 fs 读 `<npm root -g>` 下的 package.json，比解析
@@ -1156,8 +1125,6 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
     if name == "npm" || name == "corepack" {
         return;
     }
-    // package.json 整份在手，顺手做依赖嗅探（agent.rs 中置信信号）
-    let agent_sniffed = agent::package_json_sniffed(&pkg);
     let mut push_bin = |bin: &str| {
         let bin = bin.trim();
         if !bin.is_empty() {
@@ -1166,7 +1133,6 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
                 NpmGlobalEntry {
                     package: name.clone(),
                     version: version.clone(),
-                    agent_sniffed,
                 },
             );
         }
@@ -1331,7 +1297,6 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
         bins: Vec<String>,
         installed_at_ms: Option<u64>,
         attribution: Option<Attribution>,
-        agent_sniffed: Option<bool>,
     }
     let mut merges: HashMap<usize, Merge> = HashMap::new();
     let mut absorbed: HashSet<usize> = HashSet::new();
@@ -1349,7 +1314,6 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             bins: Vec::new(),
             installed_at_ms: None,
             attribution: None,
-            agent_sniffed: None,
         };
         for &j in members {
             if j == lead {
@@ -1361,9 +1325,6 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if m.attribution.is_none() {
                 m.attribution = raw[j].attribution.clone();
             }
-            // 任一 bin 的包依赖嗅探命中都算包级信号（detect 阶段取高）；
-            // 三态按"有确定值优先、真值压过假值"折叠
-            m.agent_sniffed = or_sniff(m.agent_sniffed, raw[j].agent_sniffed);
         }
         merges.insert(lead, m);
     }
@@ -1379,22 +1340,11 @@ fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
             if t.attribution.is_none() {
                 t.attribution = m.attribution;
             }
-            t.agent_sniffed = or_sniff(t.agent_sniffed, m.agent_sniffed);
             t.bins = Some(m.bins);
         }
         out.push(t);
     }
     out
-}
-
-/// 嗅探三态的 OR 折叠：None（没读到）遇上确定值让位给确定值；
-/// 双确定值取真（任一 bin 命中即包级信号）
-fn or_sniff(a: Option<bool>, b: Option<bool>) -> Option<bool> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a || b),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    }
 }
 
 fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -1624,7 +1574,6 @@ fn aggregate_packages_merges_multibin() {
         repository: None,
         install_cmd: None,
         cask: false,
-        agent_sniffed: None,
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -1661,7 +1610,6 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         repository: None,
         install_cmd: None,
         cask: false,
-        agent_sniffed: None,
         agent_confidence: None,
         file_size: None,
         code_signed: None,
@@ -2447,7 +2395,6 @@ mod tests {
             NpmGlobalEntry {
                 package: "@scope/claude-code".to_string(),
                 version: "2.1.0".to_string(),
-                agent_sniffed: false,
             },
         )]);
         let path_env = format!("{}:{}", cargo.display(), npm.display());
@@ -2516,25 +2463,21 @@ mod tests {
         .unwrap();
         let target = pkg.join("bin/prettier.cjs").to_string_lossy().to_string();
         assert_eq!(parse_bun_link(&target), Some("prettier".into()));
-        // (版本, 嗅探)：无 SDK 依赖 → 读到且干净（Some(false)）
+        // 版本读包目录 package.json（依赖嗅探已删除，这里只保版本语义）
         assert_eq!(
             bun_package_meta(&target),
-            (Some("3.6.2".into()), Some(false)),
-            "bun 包目录的 package.json 元数据（版本 + 嗅探）"
+            Some("3.6.2".into()),
+            "bun 包目录的 package.json 版本"
         );
-        // P2-7：version 字段缺失只影响版本，嗅探照常产出——两路独立
-        let sniffish = dir.join("install/global/node_modules/sniffish");
-        std::fs::create_dir_all(&sniffish).unwrap();
-        std::fs::write(
-            sniffish.join("package.json"),
-            r#"{"name":"sniffish","dependencies":{"openai":"^4.0.0"}}"#,
-        )
-        .unwrap();
-        let sniff_target = sniffish.join("bin/x.js").to_string_lossy().to_string();
+        // version 字段缺失只是版本未知，不 panic 不硬猜
+        let nover = dir.join("install/global/node_modules/nover");
+        std::fs::create_dir_all(&nover).unwrap();
+        std::fs::write(nover.join("package.json"), r#"{"name":"nover"}"#).unwrap();
+        let nover_target = nover.join("bin/x.js").to_string_lossy().to_string();
         assert_eq!(
-            bun_package_meta(&sniff_target),
-            (None, Some(true)),
-            "version 缺失不再把嗅探结论拖成 None"
+            bun_package_meta(&nover_target),
+            None,
+            "version 缺失 = 版本未知"
         );
         // scoped 包两段
         let scoped = dir
@@ -2847,7 +2790,6 @@ mod tests {
         let entry = |package: &str| NpmGlobalEntry {
             package: package.to_string(),
             version: "9.9.9".to_string(),
-            agent_sniffed: false,
         };
         let npm_map = HashMap::from([
             ("mysql-mcp-server".to_string(), entry("mysql-mcp-server")),
@@ -2884,7 +2826,6 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
-            agent_sniffed: None,
             agent_confidence: None,
             file_size: None,
             code_signed: None,
@@ -2939,21 +2880,7 @@ mod tests {
         let entry = map.get("claude").unwrap();
         assert_eq!(entry.package, "@scope/claude-code");
         assert_eq!(entry.version, "2.1.263");
-        assert!(!entry.agent_sniffed, "无 SDK 依赖的包不嗅中");
         assert!(map.contains_key("claude-alt"));
-        // 依赖嗅探顺手收下：dependencies 出现 openai SDK → agent_sniffed
-        let agentish = dir.join("agentish");
-        std::fs::create_dir_all(&agentish).unwrap();
-        std::fs::write(
-            agentish.join("package.json"),
-            r#"{"name":"agentish","version":"0.1.0","bin":{"agentish":"x.js"},"dependencies":{"openai":"^4.0.0"}}"#,
-        )
-        .unwrap();
-        collect_npm_package(&agentish, &mut map);
-        assert!(
-            map.get("agentish").unwrap().agent_sniffed,
-            "SDK 依赖命中嗅探特征表"
-        );
         // Node 发行版自带（npm/corepack 及其借名 bin）不进清单
         for builtin in ["npm", "corepack"] {
             let d = dir.join(builtin);
@@ -3000,7 +2927,6 @@ mod tests {
             repository: None,
             install_cmd: None,
             cask: false,
-            agent_sniffed: None,
             agent_confidence: None,
             file_size: None,
             code_signed: None,

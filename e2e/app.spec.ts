@@ -213,7 +213,7 @@ test.describe("Agents 域", () => {
 
   test("空 Agent 详情的反向索引诚实陈述空态", async ({ app }) => {
     const { page } = app
-    // askdev（嗅探命中）没有归因到它的工具
+    // askdev（名录识别，无归因）没有归因到它的工具
     await page
       .locator("article")
       .filter({ has: page.getByText("askdev", { exact: true }) })

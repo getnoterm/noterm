@@ -304,10 +304,10 @@ impl Engine {
     }
 
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
-    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（四个名录
-    /// 命中——含 2026-09-28 扩充的 scoped 包名/裸 bin 形态——一个嗅探命中、
-    /// 反向索引、独立安装的文件大小/签名），供 UI 验收与二期动作联调——
-    /// 不动真实扫描结果、不写人工层。幂等：重复调用不产生重复条目。
+    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（名录命中
+    /// ——含 2026-09-28 扩充的 scoped 包名/裸 bin 形态、反向索引、独立安装
+    /// 的文件大小/签名），供 UI 验收与二期动作联调——不动真实扫描结果、
+    /// 不写人工层。幂等：重复调用不产生重复条目。
     pub fn seed_cli_demo(&self) {
         use crate::cli::{AgentConfidence, Attribution, AttributionKind, CliSource, CliTool};
         let now = crate::types::now_ms();
@@ -337,7 +337,6 @@ impl Engine {
                 cask: false,
                 installed_at_ms: Some(now - installed_days_ago * day),
                 agent_confidence: None,
-                agent_sniffed: None,
                 file_size: None,
                 code_signed: None,
                 description: None,
@@ -440,22 +439,6 @@ impl Engine {
         );
         codex.agent_confidence = Some(AgentConfidence::Known);
         tools.push(codex);
-        // 演示 Agent（嗅探命中形态）：包依赖里带 LLM SDK 的内部 CLI
-        let mut askdev = mk(
-            "npm:askdev:askdev",
-            "askdev",
-            "/opt/homebrew/bin/askdev",
-            CliSource::Npm,
-            Some("askdev"),
-            None,
-            Some("0.3.2"),
-            None,
-            5,
-            Attribution::unknown(),
-        );
-        askdev.agent_confidence = Some(AgentConfidence::Sniffed);
-        askdev.agent_sniffed = Some(true); // 演示形态与真实扫描管线同构
-        tools.push(askdev);
         // 演示 Agent（2026-09-28 名录扩充形态）：kimi——scoped 包名命中
         // （Kimi Code，@moonshot-ai/kimi-code）
         let mut kimi = mk(
@@ -1818,7 +1801,6 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
-            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -1906,7 +1888,6 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
-            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -2024,7 +2005,6 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
-            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -2055,8 +2035,8 @@ mod tests {
         let snap = engine.cli_snapshot();
         assert_eq!(
             snap.tools.len(),
-            9,
-            "九件套：gh/claude/ffmpeg/rg/dws + codex/askdev + kimi/dsh"
+            8,
+            "八件套：gh/claude/ffmpeg/rg/dws + codex + kimi/dsh"
         );
         let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpdateAvailable)));
@@ -2068,13 +2048,14 @@ mod tests {
         // 全部条目都以 demo: 键持有（apply_scan 保留依据）
         assert!(snap.tools.iter().all(|e| e.tool.key.starts_with("demo:")));
 
-        // Agents 域演示形态：四个名录命中（claude/codex/kimi/dsh）+ 一个嗅探命中
+        // Agents 域演示形态：四个名录命中（claude/codex/kimi/dsh）——依赖
+        // 嗅探已按 2026-09-29 裁定删除，识别不再有第三形态
         let agents: Vec<_> = snap
             .tools
             .iter()
             .filter(|e| e.tool.agent_confidence.is_some())
             .collect();
-        assert_eq!(agents.len(), 5);
+        assert_eq!(agents.len(), 4);
         let by_name = |n: &str| snap.tools.iter().find(|e| e.tool.name == n).unwrap();
         assert_eq!(
             by_name("claude").tool.agent_confidence,
@@ -2083,10 +2064,6 @@ mod tests {
         assert_eq!(
             by_name("codex").tool.agent_confidence,
             Some(AgentConfidence::Known)
-        );
-        assert_eq!(
-            by_name("askdev").tool.agent_confidence,
-            Some(AgentConfidence::Sniffed)
         );
         // 2026-09-28 扩充形态：kimi 走 scoped 包名（@moonshot-ai/kimi-code）、
         // dsh 走裸 bin（Standalone 无包名）
@@ -2121,7 +2098,7 @@ mod tests {
     fn purge_cli_demo_clears_seed_entries_idempotently() {
         let engine = Engine::new(None);
         engine.seed_cli_demo();
-        assert_eq!(engine.cli_snapshot().tools.len(), 9);
+        assert_eq!(engine.cli_snapshot().tools.len(), 8);
         assert!(engine.purge_cli_demo());
         assert!(
             engine.cli_snapshot().tools.is_empty(),
