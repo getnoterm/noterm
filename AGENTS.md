@@ -63,7 +63,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 同目录 `NoTerm Design System.md` — 设计规范（2026-09-11 起内容已整体替换为 v5 DESIGN-SPEC，与仓库 `docs/design/v5/DESIGN-SPEC.md` 一致，仓库内版本为权威）。写任何界面前必须读。
 - 同目录 `NoTerm-开发规划.md` — 开发 Phase 规划与验收标准。
 - 本仓库 `docs/design/v5/`（DESIGN-SPEC.md + 两张参考页）— **v5 为当前有效设计规范**（macOS 原生工具质感 + 平铺布局/通条工具栏）；`docs/design/noterm_prototype_vue_v4.html` 为历史稿。
-- 本仓库 `docs/design/UI-RULES.md` — **实现层规则**（布局骨架/交互约定/反馈语言/动效/一致性自检清单，2026-09 CLI 域五轮验收沉淀；2026-09-28 起跨版本生效，含 §3.1 动作归属三问）。写任何界面前与 DESIGN-SPEC 一起必读；新增页面须走其 §7 自检清单（data-parity 锚点 + 截图基准 + 约定契约）。
+- 本仓库 `docs/design/UI-RULES.md` — **实现层规则**（布局骨架/交互约定/反馈语言/动效/一致性自检清单，2026-09 CLI 域五轮验收沉淀；2026-09-28 起跨版本生效；§3.1 为 2026-09-29 v6 迁移定稿的动作归位模型：对象级高频驻详情页头动作行、TitleBar 只留记录级管理）。写任何界面前与 DESIGN-SPEC 一起必读；新增页面须走其 §7 自检清单（data-parity 锚点 + 截图基准 + 约定契约）。
 
 ## 产品不变量（不可违背的设计决策）
 
