@@ -4,16 +4,17 @@
  * 归因修正 sheet 全部内聚，不与项目画廊共享 selection/焦点状态（App.vue
  * 是巨石 + 焦点链四坑，工具域必须独立成盒，见架构设计文档）。
  *
- * domain=agents 时同一容器切换为 Agent 清单视图（Agents 模块 P0）：数据是
- * 工具快照的 agent_confidence 子集，详情复用工具详情结构并追加「由此
- * Agent 安装的工具」反向索引（归因数据的查询侧呈现）。两域共用一套卡片/
- * 列表/详情解剖（data-parity 锚点自然对齐）。
+ * Agent 语义在工具域内呈现（2026-09-29 IA 收敛：独立 Agents 域取消）——
+ * 识别为 Agent 的工具在详情里追加「由此 Agent 安装的工具」反向索引
+ * （归因数据的查询侧呈现），侧栏「Agents」分组（ProjectSidebar）承载
+ * 名录导航，条目点击经 openAgentDetail 落到同一详情。共用一套卡片/列表/
+ * 详情解剖（data-parity 锚点自然对齐）。
  *
  * 状态文案与人话原则见产品设计文档 §五；归因展示分级——列表只显高置信，
  * 推断/未知退到详情页。卡片↔详情走 View Transitions 形变（对齐项目画廊
  * 的编排契约，锚点类 .vt-cli-card 见 style.css）。
  */
-import { Cpu, Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
+import { Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
 // biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
@@ -31,19 +32,14 @@ import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
-const props = withDefaults(
-  defineProps<{
-    /** 工具栏搜索词（TitleBar 全局搜索下传；按名称/包名/备注过滤） */
-    search: string
-    /** 侧栏筛选：tools 域 all | updatable | ai | src:<tag>；agents 域 all | updatable | ai */
-    filter: string
-    /** 视图形态（复用 TitleBar 的全局卡片/列表切换） */
-    viewForm: "card" | "list"
-    /** 内容域：工具清单 / Agent 清单（同一份扫描数据的两个视图） */
-    domain?: "tools" | "agents"
-  }>(),
-  { domain: "tools" },
-)
+const props = defineProps<{
+  /** 工具栏搜索词（TitleBar 全局搜索下传；按名称/包名/备注过滤） */
+  search: string
+  /** 侧栏筛选：all | updatable | ai | src:<tag> */
+  filter: string
+  /** 视图形态（复用 TitleBar 的全局卡片/列表切换） */
+  viewForm: "card" | "list"
+}>()
 
 /** TitleBar 详情语境（对齐项目域"命令驻标题栏"原则）：返回键与操作组在
  *  TitleBar，本组件只上报语境、代理动作（App.vue 经 ref 调用）。 */
@@ -65,9 +61,6 @@ const emit = defineEmits<{
       agentState: "none" | "auto" | "manual"
     } | null,
   ]
-  /** Agent 详情反向索引行点击 → 工具详情的跨域跳转（App 切域后经
-   *  openToolDetail 落位，pane 跨两域常驻不卸载） */
-  "open-tool": [key: string]
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
@@ -98,19 +91,14 @@ const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls:
 }
 
 // ---------- 过滤 ----------
-/** 当前域的数据底表：Agent 域 = store.agents（识别出的 Agent 子集——
- *  agent_confidence 有值；人工 kind 已在引擎快照合并为终局值，这里只做
- *  子集过滤，判定单点在 store，本组件不重写第二份） */
-const domainTools = computed(() => (props.domain === "agents" ? store.agents : store.tools))
-
 const filtered = computed(() => {
-  let list = domainTools.value
+  let list = store.tools
   if (props.filter === "updatable") list = list.filter((e) => e.status === "update_available")
   else if (props.filter === "ai")
     list = list.filter(
       (e) => e.tool.attribution.kind === "agent" || e.tool.attribution.kind === "manual_ai",
     )
-  else if (props.domain === "tools" && props.filter.startsWith("src:")) {
+  else if (props.filter.startsWith("src:")) {
     const tag = props.filter.slice(4)
     list = list.filter((e) => e.tool.source === tag || cliSourceGroupTag(e.tool.source) === tag)
   }
@@ -221,7 +209,7 @@ function relDate(ms?: number): string {
   })
 }
 
-// ---------- Agent 域（反向索引与文件事实的呈现辅助） ----------
+// ---------- Agent 语义（反向索引、归因链接与识别事实的呈现辅助） ----------
 
 /** 「识别方式」信息行文案（详情信息表；agent_confidence 有值才渲染——
  *  未知留尊严，不猜）。manual 只会来自人工标记（引擎快照已把 kind 合并
@@ -234,16 +222,29 @@ const AGENT_CONF_LABEL: Record<AgentConfidence, MessageKey> = {
 
 /** 反向索引：归因为该 Agent 安装的工具（AttributionKind=agent 且上报名与
  *  Agent 名词边界感知匹配，见 lib/agentMatch.ts——上报名是 Agent 自由
- *  填写的字符串，误配由人眼兜底） */
+ *  填写的字符串，误配由人眼兜底）。选中工具识别为 Agent 时在详情呈现 */
 const installedByAgent = computed(() => {
   const s = selected.value
-  if (!s || props.domain !== "agents") return []
+  if (!s || s.tool.agent_confidence == null) return []
   return store.tools.filter(
     (e) =>
       e.tool.attribution.kind === "agent" &&
       agentNameMatches(s.tool.name, e.tool.attribution.agent ?? ""),
   )
 })
+
+/** 归因的 Agent 名 → 识别名录中该 Agent 工具的 key（同域跳转目标）。
+ *  上报名与名录词边界感知匹配；名录里没有的 Agent 不出链接——跳不到的
+ *  链接是死链接，宁可不链接 */
+function attribAgentKey(tool: CliTool): string | null {
+  if (tool.attribution.kind !== "agent") return null
+  const agent = tool.attribution.agent
+  if (!agent) return null
+  return (
+    store.tools.find((e) => e.tool.agent_confidence != null && agentNameMatches(e.tool.name, agent))
+      ?.tool.key ?? null
+  )
+}
 
 /** 文件大小人话化（1024 进制；B/KB/MB/GB——单位字符串双语通用不进字典） */
 function formatFileSize(bytes: number): string {
@@ -259,14 +260,11 @@ function formatFileSize(bytes: number): string {
   return `${v >= 100 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`
 }
 
-/** 空态三态文案：机器上什么工具都没有 / 有工具但没有 Agent（Agent 域）/
- *  有数据但筛选或搜索无命中（诚实陈述，不留引导语） */
+/** 空态两态文案：机器上什么工具都没有 / 有数据但筛选或搜索无命中
+ *  （诚实陈述，不留引导语） */
 const emptyState = computed(() => {
   if (store.tools.length === 0) return { title: t("cli.emptyTitle"), hint: t("cli.emptyHint") }
-  if (props.domain === "agents" && domainTools.value.length === 0)
-    return { title: t("agents.emptyTitle"), hint: t("agents.emptyHint") }
-  const noMatch = props.domain === "agents" ? "agents.noMatch" : "cli.noMatch"
-  return { title: t(noMatch, { query: props.search }), hint: "" }
+  return { title: t("cli.noMatch", { query: props.search }), hint: "" }
 })
 
 // ---------- 归因文案（分级） ----------
@@ -807,6 +805,12 @@ function openAttrFix() {
   attrFixOpen.value = true
 }
 
+/** 详情归因行的 ↗ 链接：跳归因 Agent 的工具详情（同域；目标见 attribAgentKey） */
+function openAttribAgent() {
+  const key = selected.value ? attribAgentKey(selected.value.tool) : null
+  if (key) void openToolDetail(key)
+}
+
 async function onAttrFixSave(choice: "mine" | "ai" | "unknown", agent: string) {
   attrFixOpen.value = false
   // 「不确定」= 清除人工归因：走显式 clear_attribution（null 会变成"不改动"）
@@ -905,15 +909,9 @@ async function closeDetail() {
   transitioningKey.value = null
 }
 
-/** Agent 详情反向索引行 → 工具详情的跨域跳转：emit 给 App 切域（pane 跨
- *  tools/agents 两域常驻不卸载），随后经 openToolDetail 落位目标详情 */
-function openToolFromAgent(key: string) {
-  emit("open-tool", key)
-}
-
-/** 跨域跳转的目标详情落位（App 切完域后经 ref 调用）：详情态下直达目标
- *  ——同名锚点 .vt-cli-card 让新旧详情交叉淡化（列表在详情态本就卸载，
- *  没有第二个锚点）；清单态则与常规打开同路径 */
+/** 反向索引行 / 归因链接的落位：详情态下直达目标——同名锚点 .vt-cli-card
+ *  让新旧详情交叉淡化（列表在详情态本就卸载，没有第二个锚点）；清单态
+ *  则与常规打开同路径 */
 async function openToolDetail(key: string) {
   if (selectedKey.value) {
     if (selectedKey.value === key) return
@@ -926,6 +924,14 @@ async function openToolDetail(key: string) {
   } else {
     await openDetail(key)
   }
+}
+
+/** 侧栏「Agents」分组条目 → 打开该 Agent 的详情（名录条目与列表行点击
+ *  同一行为：按名字找到识别出的 Agent 工具条目，走 openToolDetail 形变
+ *  落位）。找不到（快照尚未就绪等）静默不动 */
+async function openAgentDetail(name: string) {
+  const entry = store.tools.find((e) => e.tool.agent_confidence != null && e.tool.name === name)
+  if (entry) await openToolDetail(entry.tool.key)
 }
 
 /** Esc 关详情（window 级）：WKWebView 点击不保证落焦（AGENTS.md 四坑），
@@ -949,6 +955,7 @@ defineExpose({
   rescan,
   closeDetail,
   openToolDetail,
+  openAgentDetail,
   checkOneSelected,
   updateSelected,
   confirmUninstallSelected,
@@ -1143,15 +1150,26 @@ defineExpose({
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
               <!-- 归因即点即改（备注同款交互语言）：点击值区打开修正 sheet——
                    归因的编辑器是三选一表单，用 sheet 承载而非行内输入；
-                   hover 底色微亮与备注行同款 -->
-              <button
-                type="button"
-                class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left text-[13px] text-ink hover:bg-fill-hover"
-                :title="t('cli.attribEditHint')"
-                @click="openAttrFix()"
-              >
-                {{ attribDetail(selected.tool) }}
-              </button>
+                   hover 底色微亮与备注行同款。值区后随 ↗ 链接（registry 链接
+                   同款形制）：归因到识别名录中的 Agent 时跳该 Agent 详情
+                   （同域，与修正入口并存不互斥） -->
+              <span class="flex min-w-0 items-baseline gap-2">
+                <button
+                  type="button"
+                  class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left text-[13px] text-ink hover:bg-fill-hover"
+                  :title="t('cli.attribEditHint')"
+                  @click="openAttrFix()"
+                >
+                  {{ attribDetail(selected.tool) }}
+                </button>
+                <a
+                  v-if="attribAgentKey(selected.tool)"
+                  :href="`#agent-${attribAgentKey(selected.tool)}`"
+                  class="shrink-0 text-[11.5px] text-accent hover:underline"
+                  :title="t('cli.attribViewAgent')"
+                  @click.prevent="openAttribAgent()"
+                >↗</a>
+              </span>
             </div>
             <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
@@ -1241,11 +1259,12 @@ defineExpose({
             </div>
           </div>
 
-          <!-- 由此 Agent 安装的工具（Agent 域详情专属）：归因数据的反向索引
-               （AttributionKind=agent 且上报名匹配），行可点跳工具详情（跨域
-               跳转，见 openToolFromAgent）。空态诚实陈述，不留引导语 -->
-          <div v-if="domain === 'agents'" class="mt-5">
-            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("agents.installedBy") }}</h3>
+          <!-- 由此 Agent 安装的工具（识别为 Agent 的工具详情专属）：归因数据
+               的反向索引（AttributionKind=agent 且上报名匹配），行可点跳该
+               工具详情（同域，详情→详情直接形变落位）。空态诚实陈述，
+               不留引导语 -->
+          <div v-if="selected.tool.agent_confidence != null" class="mt-5">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.installedByAgent") }}</h3>
             <div
               v-if="installedByAgent.length > 0"
               class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg"
@@ -1256,7 +1275,7 @@ defineExpose({
                 type="button"
                 class="focus-ring flex w-full min-w-0 cursor-pointer items-baseline gap-3 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
                 :title="e.tool.name"
-                @click="openToolFromAgent(e.tool.key)"
+                @click="openToolDetail(e.tool.key)"
               >
                 <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{{ e.tool.name }}</span>
                 <span class="shrink-0 text-[11px] text-ink-muted">{{ t(cliSourceMeta(e.tool.source).label) }}</span>
@@ -1266,7 +1285,7 @@ defineExpose({
                 </span>
               </button>
             </div>
-            <p v-else class="text-[12px] text-ink-muted">{{ t("agents.installedByEmpty") }}</p>
+            <p v-else class="text-[12px] text-ink-muted">{{ t("cli.installedByEmpty") }}</p>
           </div>
 
           <!-- 帮助手册（TitleBar 📖 按需拉取）：实时执行 --help → -h → help
@@ -1382,8 +1401,7 @@ defineExpose({
     <div v-else-if="filtered.length === 0" class="flex flex-1 items-center justify-center p-8">
       <div class="flex flex-col items-center gap-1.5 text-center">
         <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[12px] bg-fill-active text-ink-muted">
-          <Cpu v-if="domain === 'agents'" class="h-6 w-6" :stroke-width="1.5" />
-          <Wrench v-else class="h-6 w-6" :stroke-width="1.5" />
+          <Wrench class="h-6 w-6" :stroke-width="1.5" />
         </div>
         <div class="text-[13px] font-medium text-ink-secondary">{{ emptyState.title }}</div>
         <p v-if="emptyState.hint" class="text-[12px] text-ink-muted">{{ emptyState.hint }}</p>
@@ -1468,7 +1486,9 @@ defineExpose({
             </div>
           </div>
 
-          <!-- 操作行：共享 .control-btn（v5 §6 中性钮）+ 归因（推断/未知不上卡） -->
+          <!-- 操作行：共享 .control-btn（v5 §6 中性钮）+ 归因（推断/未知不上卡）。
+               归因到识别名录中的 Agent 时整段可点 → 跳该 Agent 详情（同域）；
+               .stop 防止触发卡片自身的进详情，静态观感与纯文本一致 -->
           <div class="flex items-center gap-2 pt-2.5">
             <button
               type="button"
@@ -1483,7 +1503,15 @@ defineExpose({
             </button>
             <span class="flex min-w-0 items-center gap-1 truncate text-[11px] text-ink-muted">
               <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
-              {{ attribCard(entry.tool) }}
+              <button
+                v-if="attribAgentKey(entry.tool)"
+                type="button"
+                class="truncate hover:text-ink hover:underline hover:underline-offset-2"
+                :title="t('cli.attribViewAgent')"
+                tabindex="-1"
+                @click.stop="openToolDetail(attribAgentKey(entry.tool)!)"
+              >{{ attribCard(entry.tool) }}</button>
+              <span v-else class="truncate">{{ attribCard(entry.tool) }}</span>
             </span>
           </div>
         </article>

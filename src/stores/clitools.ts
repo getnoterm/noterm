@@ -48,22 +48,10 @@ export const useCliToolsStore = defineStore("clitools", () => {
       ).length,
   )
 
-  /** 识别出的 Agent 条目（Agents 域数据源；人工 kind 已在引擎快照合并为
-   *  agent_confidence=manual / 一票否决为 None，这里只做子集过滤） */
+  /** 识别出的 Agent 条目（工具快照的 agent_confidence 子集；人工 kind 已在
+   *  引擎快照合并为终局值，这里只做子集过滤，判定单点在引擎）。侧栏
+   *  「Agents」分组名录与工具详情的反向索引都以它为身份数据源 */
   const agents = computed(() => tools.value.filter((t) => t.tool.agent_confidence != null))
-
-  /** Agent 可更新数量（Agents 域侧栏计数） */
-  const agentsUpdatableCount = computed(
-    () => agents.value.filter((t) => t.status === "update_available").length,
-  )
-
-  /** AI 安装的 Agent 数量（Agents 域侧栏「AI 安装」分组） */
-  const agentsAiCount = computed(
-    () =>
-      agents.value.filter(
-        (t) => t.tool.attribution.kind === "agent" || t.tool.attribution.kind === "manual_ai",
-      ).length,
-  )
 
   /** 按来源计数（侧栏来源分组） */
   const sourceCounts = computed(() => {
@@ -207,8 +195,6 @@ export const useCliToolsStore = defineStore("clitools", () => {
     aiInstalledCount,
     sourceCounts,
     agents,
-    agentsUpdatableCount,
-    agentsAiCount,
     init,
     refresh,
     applyEvent,

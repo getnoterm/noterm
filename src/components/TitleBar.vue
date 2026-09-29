@@ -2,7 +2,6 @@
 import {
   ArrowDownToLine,
   BookOpen,
-  Cpu,
   ExternalLink,
   Folder,
   Loader2,
@@ -44,8 +43,8 @@ const props = defineProps<{
   batching?: boolean
   /** 批量执行进度：逐项播报"正在启动 2/5" */
   batchProgress?: { done: number; total: number; verb: "start" | "stop" } | null
-  /** 内容域语境：projects 隐藏「检查全部更新」显示「＋」；tools/agents 共用
-      清单域动作（同一份扫描数据，⟳ 检查全部更新对 Agent 同样成立） */
+  /** 内容域语境：projects 隐藏「检查全部更新」显示「＋」；tools 为
+      清单域动作（⟳ 检查全部更新） */
   contextDomain?: ContextDomain
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
@@ -110,13 +109,13 @@ const emit = defineEmits<{
       | "clearKind",
   ]
   rescanCli: []
-  /** 分段控制切域（项目 / 工具 / Agent） */
+  /** 分段控制切域（项目 / 工具） */
   switchDomain: [domain: ContextDomain]
 }>()
 
-/** 内容域（三域分段控制的序 = DOM 序） */
-export type ContextDomain = "projects" | "tools" | "agents"
-const DOMAINS: readonly ContextDomain[] = ["projects", "tools", "agents"] as const
+/** 内容域（两段分段控制的序 = DOM 序） */
+export type ContextDomain = "projects" | "tools"
+const DOMAINS: readonly ContextDomain[] = ["projects", "tools"] as const
 
 /** 分段控制 ←/→ 键盘模型（macOS 惯例）：方向键在段间移动并激活（夹取，
  *  不回绕）。焦点跟到目标段按钮（段按钮常驻 DOM，无需等渲染） */
@@ -159,13 +158,12 @@ async function showCreateMenu(e: MouseEvent) {
 }
 
 /** ⋯ 更多：域感知。项目域 = 视图/设置/批量启停（全跑 → Stop all）；
- *  工具/Agent 域 = 视图/设置/重新扫描——批量启停是项目语义，清单域没有
- *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）；Agent 与
- *  工具同源（同一份扫描），重新扫描语义相同。
+ *  工具域 = 视图/设置/重新扫描——批量启停是项目语义，清单域没有
+ *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）。
  *  视图项的快捷键随当前形态标注目标视图（⌘1 画廊 / ⌘2 列表） */
 async function showMoreMenu(e: MouseEvent) {
   const items: NativeMenuEntry[] =
-    props.contextDomain === "tools" || props.contextDomain === "agents"
+    props.contextDomain === "tools"
       ? [
           {
             type: "item",
@@ -369,10 +367,10 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
-           图标语义与侧栏一致（Folder=项目，Wrench=工具，Cpu=Agent）；激活段
-           白底浮起，切换时滑块平移（全局缓动 --ease-smooth，位移 = 段序×30px）。
+           图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
+           切换时滑块平移（全局缓动 --ease-smooth，位移 = 段序×30px）。
            提示随工具栏约定走 :title。键盘模型（macOS 分段控制惯例）：Tab 进
-           组、←/→ 移动并激活——这是进入工具/Agent 域的唯一键盘入口 -->
+           组、←/→ 移动并激活——这是进入工具域的唯一键盘入口 -->
       <div
         class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
@@ -409,18 +407,6 @@ onBeforeUnmount(() => {
           @click="emit('switchDomain', 'tools')"
         >
           <Wrench class="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          data-domain="agents"
-          class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
-          :class="contextDomain === 'agents' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
-          :title="t('agents.section')"
-          :aria-label="t('agents.section')"
-          :aria-pressed="contextDomain === 'agents'"
-          @click="emit('switchDomain', 'agents')"
-        >
-          <Cpu class="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -523,7 +509,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单）；
-           工具/Agent 域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
+           工具域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
       <div v-if="!detailTitle" class="flex shrink-0 items-center gap-0.5">
         <button
           v-if="contextDomain === 'projects'"

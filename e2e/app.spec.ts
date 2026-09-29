@@ -170,55 +170,64 @@ test.describe("CLI 工具域", () => {
   })
 })
 
-test.describe("Agents 域", () => {
+test.describe("工具域的 Agents 名录分组", () => {
   test.beforeEach(async ({ app }) => {
-    await app.page.getByRole("button", { name: "Agent", exact: true }).click()
-    await expect(app.page.getByText("全部 Agent")).toBeVisible()
+    await app.page.getByRole("button", { name: "工具", exact: true }).click()
+    await app.page.getByText("全部工具").click()
+    await expect(app.page.getByText("gh")).toBeVisible()
   })
 
-  test("清单只渲染识别出的 Agent；侧栏单域可见", async ({ app }) => {
+  test("侧栏 Agents 分组渲染识别出的 Agent 且计数正确（0 也如实显示）", async ({ app }) => {
     const { page } = app
-    await expect(page.getByText("codex", { exact: true }).first()).toBeVisible()
-    await expect(page.getByText("askdev", { exact: true })).toBeVisible()
-    await expect(page.getByText("claude", { exact: true }).first()).toBeVisible()
-    // 普通工具不进 Agent 清单（gh 是 Claude Code 装的，但不是 Agent）
-    await expect(page.locator("article", { hasText: "gh" })).toHaveCount(0)
-    // 侧栏只渲染激活域的分组（单域可见 = 无双激活）
-    await expect(page.getByText("全部工具")).toHaveCount(0)
-    await expect(page).toHaveScreenshot("agents-gallery-card.png")
+    // 组头 + 名录条目（独立 Agents 域已取消，并入工具域侧栏；zh 组头直接用 "Agents"）
+    await expect(page.getByText("Agents", { exact: true })).toBeVisible()
+    // 计数 = 归因到该 Agent 的工具数：codex 名下 dws（1）、claude 名下 gh（1）、
+    // askdev 无归因（0 也显示，不隐藏）
+    await expect(page.locator('[data-nav-key="agent:codex"] .nav-count')).toHaveText("1")
+    await expect(page.locator('[data-nav-key="agent:claude"] .nav-count')).toHaveText("1")
+    await expect(page.locator('[data-nav-key="agent:askdev"] .nav-count')).toHaveText("0")
   })
 
-  test("Agent 详情：反向索引行，点击跨域跳到工具详情", async ({ app }) => {
+  test("点击侧栏 Agent 条目打开该 Agent 详情：反向索引在场，全程同域", async ({ app }) => {
     const { page } = app
-    await page
-      .locator("article")
-      .filter({ has: page.getByText("codex", { exact: true }) })
-      .click()
+    await page.locator('[data-nav-key="agent:codex"]').click()
     await expect(page.getByText("由此 Agent 安装的工具")).toBeVisible()
     // dws 归因 Codex（上报名互含匹配）→ 反向索引行在场
     await expect(page.locator('button[title="dws"]')).toBeVisible()
-    await expect(page).toHaveScreenshot("agents-detail.png")
-    // 行点击 → 跳到工具域的 dws 详情（详情→详情，域随跳转切换）
+    await expect(page).toHaveScreenshot("tools-agent-detail.png")
+    // 同域：工具段始终激活（跨域跳转已不存在）
+    await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    // 反向索引行点击 → 该工具详情（同 pane 形变落位，无域切换）
     await page.locator('button[title="dws"]').click()
     await expect(page.getByText("可执行文件")).toBeVisible()
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveText("dws")
+    // dws 不是识别出的 Agent → 反向索引块随之消失（随选中条目条件渲染）
     await expect(page.getByText("由此 Agent 安装的工具")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     )
-    // 返回清单落在工具域（侧栏分组随域）
+    // 返回清单落在工具域
     await page.getByRole("button", { name: "返回画廊" }).click()
     await expect(page.getByText("全部工具")).toBeVisible()
   })
 
-  test("空 Agent 详情的反向索引诚实陈述空态", async ({ app }) => {
+  test("归因链接同域跳转：卡片「Claude Code 装的」→ claude 详情", async ({ app }) => {
     const { page } = app
-    // askdev（名录识别，无归因）没有归因到它的工具
-    await page
-      .locator("article")
-      .filter({ has: page.getByText("askdev", { exact: true }) })
-      .click()
-    await expect(page.getByText("还没有工具归因到这个 Agent")).toBeVisible()
+    // gh 卡的归因行（attribution 命中识别名录 → 可点链接；.stop 不进 gh 详情）
+    const ghCard = page.locator("article").filter({ has: page.getByText("gh", { exact: true }) })
+    await ghCard.getByText("Claude Code 装的").click()
+    await expect(page.getByText("可执行文件")).toBeVisible()
+    // 打开的是 claude 的详情，不是 gh 的
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveText("claude")
+    // 同域：工具段仍激活
+    await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
   })
 })
 
