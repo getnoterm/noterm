@@ -1097,7 +1097,7 @@ describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
   })
 })
 
-describe("侧栏工具域的 Agents 名录分组", () => {
+describe("侧栏工具域的 Agents 筛选项", () => {
   function mountSidebar(props: Record<string, unknown>) {
     return mount(ProjectSidebar, {
       props: {
@@ -1112,44 +1112,32 @@ describe("侧栏工具域的 Agents 名录分组", () => {
     })
   }
 
-  it("组头 + 条目 + 计数（0 也如实显示）；选中态随 agentsSelected；点击 emit openAgent", async () => {
-    const wrapper = mountSidebar({
-      toolsAgents: [
-        { name: "askdev", count: 0 },
-        { name: "claude", count: 2 },
-        { name: "codex", count: 1 },
-      ],
-      agentsSelected: null,
-    })
+  it("Agents 筛选项：计数渲染；选中态随 toolsFilter；点击 emit selectTools（可再点取消）", async () => {
+    const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "all" })
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).toContain(t("cli.agentsGroup"))
-    expect(wrapper.text()).toContain("askdev")
-    expect(wrapper.find('[data-nav-key="agent:askdev"] .nav-count').text()).toBe("0")
-    expect(wrapper.find('[data-nav-key="agent:claude"] .nav-count').text()).toBe("2")
-    expect(wrapper.find('[data-nav-key="agent:codex"] .nav-count').text()).toBe("1")
+    expect(wrapper.find('[data-nav-key="tool:agents"] .nav-count').text()).toBe("3")
+    expect(wrapper.text()).toContain(t("cli.navAgents"))
     // 非激活态
-    expect(wrapper.find('[data-nav-key="agent:codex"]').classes()).not.toContain("is-active")
-    // 详情打开 → 该名录条目选中
-    await wrapper.setProps({ agentsSelected: "codex" })
-    expect(wrapper.find('[data-nav-key="agent:codex"]').classes()).toContain("is-active")
-    // 点击 → openAgent（动作语义：打开详情，不是筛选、无再点取消）
-    await wrapper.find('[data-nav-key="agent:codex"]').trigger("click")
-    const events = wrapper.emitted("openAgent")
-    expect(events?.at(-1)?.[0]).toBe("codex")
+    expect(wrapper.find('[data-nav-key="tool:agents"]').classes()).not.toContain("is-active")
+    // 非激活态点击 → selectTools("agents")（形式同「可更新」）
+    await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
+    expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("agents")
+    // 模拟 App 应用筛选回流：激活态出现，再点取消回 "all"（筛选项通用交互）
+    await wrapper.setProps({ toolsFilter: "agents" })
+    expect(wrapper.find('[data-nav-key="tool:agents"]').classes()).toContain("is-active")
+    await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
+    expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("all")
     wrapper.unmount()
   })
 
-  it("无识别结果整组隐藏（不渲染空组头）；键盘导航 data-nav-key 随条目在场", async () => {
-    const wrapper = mountSidebar({ toolsAgents: [] })
+  it("AI 安装位已由 Agents 取代：旧键与旧条目不在场；键盘导航键序含 tool:agents", async () => {
+    const wrapper = mountSidebar({ toolsAgentsCount: 0 })
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).not.toContain(t("cli.agentsGroup"))
+    expect(wrapper.text()).not.toContain("AI 安装")
+    expect(wrapper.find('[data-nav-key="tool:ai"]').exists()).toBe(false)
     expect(wrapper.find('[data-nav-key^="agent:"]').exists()).toBe(false)
+    // 键序含 Agents 筛选项（游标不断链）
+    expect(wrapper.find('[data-nav-key="tool:agents"]').exists()).toBe(true)
     wrapper.unmount()
-
-    // 有名录：条目带 data-nav-key（游标不断链）
-    const withAgents = mountSidebar({ toolsAgents: [{ name: "codex", count: 1 }] })
-    await new Promise((r) => setTimeout(r, 0))
-    expect(withAgents.find('[data-nav-key="agent:codex"]').exists()).toBe(true)
-    withAgents.unmount()
   })
 })
