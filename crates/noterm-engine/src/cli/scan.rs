@@ -20,7 +20,8 @@
 //!
 //! PATH 之外还有一路：npx 缓存（`~/.npm/_npx`）——服务经 `npx pkg` 拉起时
 //! 版本事实在缓存 package.json 里（npx 裸调用会一直用缓存不跟进新版，
-//! npm/cli#700），作为 npm 系第四类证据源独立收集。
+//! npm/cli#700），作为 npm 系第四类证据源独立收集；与 npm 全局清单同包时
+//! 只留真全局一条（见 npx_cache_tools 的去重说明）。
 //!
 //! 版本两层获取：
 //! 1. **包管理器元数据优先**（brew 链接 / npm 清单 / cargo list / pnpm 软链 /
@@ -186,6 +187,7 @@ pub async fn full_scan(
     let shell = shell_path.to_string();
     let home_scan = home.clone();
     let (raw, npx_extra, npm_map, cargo_map) = tokio::task::spawn_blocking(move || {
+        // npm 全局清单先收集：npx 缓存收集要拿它对"真全局已认领的包名"去重
         let npm_map = read_npm_global_map(npm_root.as_deref().unwrap_or(Path::new("")));
         let raw = discover(
             &shell,
@@ -195,7 +197,12 @@ pub async fn full_scan(
             &cargo_map,
             &home_scan,
         );
-        (raw, npx_cache_tools(&home_scan), npm_map, cargo_map)
+        (
+            raw,
+            npx_cache_tools(&home_scan, &npm_map),
+            npm_map,
+            cargo_map,
+        )
     })
     .await
     .unwrap_or_else(|_| (Vec::new(), Vec::new(), HashMap::new(), HashMap::new()));
@@ -908,7 +915,12 @@ async fn enrich_go_tools(raw: &mut [RawTool], shell_path: &str) {
 /// 调用的目标包，实际版本在 node_modules 里。同包多个 hash 目录（历史多次
 /// npx 拉过不同版本）取最新目录。这些不在 PATH 上——npx 裸调用永远用缓存
 /// 那份（npm/cli#700），所以"当前版本"的事实就在缓存 package.json 里。
-fn npx_cache_tools(home: &str) -> Vec<RawTool> {
+/// `npm_map`（npm 全局清单，本轮先于 npx 收集）用于去重：包名已被 npm 全局
+/// 认领的缓存条目不收（真全局与 npx 缓存同包并存时只留真全局一条——
+/// 2026-09-28 真机：mysql-mcp-server 双身份重复；scoped 名精确全等才算同包）。
+fn npx_cache_tools(home: &str, npm_map: &HashMap<String, NpmGlobalEntry>) -> Vec<RawTool> {
+    let global_packages: std::collections::HashSet<&str> =
+        npm_map.values().map(|e| e.package.as_str()).collect();
     let root = PathBuf::from(format!("{home}/.npm/_npx"));
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
@@ -945,6 +957,11 @@ fn npx_cache_tools(home: &str) -> Vec<RawTool> {
             .map(|d| d.as_millis() as u64);
         let node_modules = dir.join("node_modules");
         for pkg in deps.keys() {
+            // npm 全局已认领同包：缓存条目是同一份安装的另一重身份，不收
+            //（包名精确全等，scoped 名整体比对；npx 独有包不受影响）
+            if global_packages.contains(pkg.as_str()) {
+                continue;
+            }
             if !seen_pkg.insert(pkg.clone()) {
                 continue;
             }
@@ -1086,7 +1103,7 @@ fn npm_bin_dir_of(root: &Path) -> Option<PathBuf> {
 pub(crate) struct NpmGlobalEntry {
     pub package: String,
     pub version: String,
-    /// package.json 依赖嗅探命中 LLM/MCP SDK（agent.rs 中置信信号；
+    /// package.json 依赖嗅探命中 LLM SDK 本名（agent.rs 中置信信号；
     /// 名录判定在 full_scan 的 detect 阶段统一跑，与嗅探信号取高）
     pub agent_sniffed: bool,
 }
@@ -2773,7 +2790,8 @@ mod tests {
         .unwrap();
 
         let home = dir.to_string_lossy().to_string();
-        let tools = npx_cache_tools(&home);
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let tools = npx_cache_tools(&home, &empty_npm);
         assert_eq!(tools.len(), 1, "传递依赖与旧缓存都不收");
         let t = &tools[0];
         assert_eq!(t.name, "pas");
@@ -2781,6 +2799,73 @@ mod tests {
         assert_eq!(t.package.as_deref(), Some("pas"));
         assert_eq!(t.version.as_deref(), Some("0.4.0"), "同包取最新 hash 目录");
         assert!(t.path.contains("_npx"), "路径指向缓存里的 shim");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// npx 缓存与 npm 全局的同包去重（2026-09-28 真机：mysql-mcp-server 同时
+    /// 有 npm 真全局与 npx 缓存两条身份）：包名被全局清单认领的缓存条目不收
+    /// （scoped 名精确全等），npx 独有包不受影响
+    #[test]
+    fn npx_cache_skips_packages_claimed_by_npm_global() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-npxdup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let npx_root = dir.join(".npm/_npx");
+        let mk_cache = |pkg: &str, version: &str| {
+            // hash 目录名不含斜杠（真身是内容 hash；scoped 名用 + 连接即可）
+            let hash = format!("hash-{}", pkg.replace('/', "+"));
+            let hash_dir = npx_root.join(&hash).join("node_modules");
+            let pkg_dir = if let Some(rest) = pkg.strip_prefix('@') {
+                let (scope, name) = rest.split_once('/').unwrap();
+                hash_dir.join(scope).join(name)
+            } else {
+                hash_dir.join(pkg)
+            };
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(
+                npx_root.join(&hash).join("package.json"),
+                format!(r#"{{"dependencies":{{"{pkg}":"^{version}"}}}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                pkg_dir.join("package.json"),
+                format!(
+                    r#"{{"name":"{pkg}","version":"{version}","bin":{{"{}":"x.js"}}}}"#,
+                    { pkg.rsplit('/').next().unwrap() }
+                ),
+            )
+            .unwrap();
+        };
+        // mysql-mcp-server：npm 全局真身 + npx 缓存并存（真机受害形态）
+        mk_cache("mysql-mcp-server", "0.2.1");
+        // scoped 同名：全局 @scope/dup 与缓存 @scope/dup（精确全等才过滤）
+        mk_cache("@scope/dup", "1.0.0");
+        // npx 独有：全局没有，必须照常收
+        mk_cache("npx-only-tool", "3.1.4");
+        // scoped 名相邻不误伤：全局 @scope/dup 挡不住缓存 @scope/dup-extra
+        mk_cache("@scope/dup-extra", "0.9.0");
+
+        let entry = |package: &str| NpmGlobalEntry {
+            package: package.to_string(),
+            version: "9.9.9".to_string(),
+            agent_sniffed: false,
+        };
+        let npm_map = HashMap::from([
+            ("mysql-mcp-server".to_string(), entry("mysql-mcp-server")),
+            ("dup".to_string(), entry("@scope/dup")),
+        ]);
+        let home = dir.to_string_lossy().to_string();
+        let mut tools = npx_cache_tools(&home, &npm_map);
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["dup-extra", "npx-only-tool"],
+            "全局认领的包（普通名 + scoped 全等）被滤，npx 独有照收"
+        );
+        assert!(
+            tools.iter().all(|t| t.source == CliSource::Npx),
+            "过滤只作用于 npx 缓存条目"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
