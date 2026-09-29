@@ -60,6 +60,14 @@ export interface CliTool {
   file_size?: number
   /** 独立安装工具的代码签名（undefined = 不可判定，不渲染） */
   code_signed?: boolean
+  /** Agent 登录态（引擎 agent_meta 家目录配置探测）：true/false = 已探得
+   *  （已登录/未登录）；undefined = 未适配或配置文件缺失（凭据可能在
+   *  Keychain——未知留尊严，不渲染） */
+  login_state?: boolean
+  /** Agent 挂载的 MCP server 名单（配置文件 mcpServers/mcp_servers 键名）：
+   *  空数组 = 读了配置但没有挂载（诚实空态）；undefined = 未适配/无配置文件。
+   *  名单含 "noterm" = 该 Agent 已接入 NoTerm（自举通道，前端出徽标） */
+  mcp_servers?: string[]
   /** 注册表简介（server 查回后写入；undefined = 未查到） */
   description?: string
   /** 注册表许可证（同上） */

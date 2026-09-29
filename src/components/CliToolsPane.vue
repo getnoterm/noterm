@@ -25,6 +25,7 @@ import {
   ChevronDown,
   FolderOpen,
   Loader2,
+  Package,
   Pin,
   RefreshCw,
   Sparkles,
@@ -1213,6 +1214,25 @@ defineExpose({
               <small>{{ t("cli.infoAgentConfidence") }}</small>
               <div class="fval">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</div>
             </div>
+            <!-- 登录态（Agent 元数据探测，引擎 agent_meta.rs）：识别为 Agent 且
+                 已探得（true/false）才渲染——配置文件缺失（凭据可能在 Keychain
+                 等）= undefined 不渲染（未知留尊严，色点+文字语言同代码签名行） -->
+            <div
+              v-if="selected.tool.agent_confidence != null && selected.tool.login_state != null"
+              class="fcell"
+            >
+              <small>{{ t("cli.infoLoginState") }}</small>
+              <div
+                class="fval inline-flex items-center gap-[6px]"
+                :class="selected.tool.login_state ? 'text-status-running-deep' : 'text-ink-muted'"
+              >
+                <span
+                  class="h-[7px] w-[7px] shrink-0 rounded-full"
+                  :class="selected.tool.login_state ? 'bg-status-running' : 'bg-ink-muted'"
+                />
+                {{ t(selected.tool.login_state ? "cli.loggedIn" : "cli.loggedOut") }}
+              </div>
+            </div>
             <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
                  仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
             <div v-if="selected.repo_url || !selected.checkable" class="fcell">
@@ -1348,6 +1368,37 @@ defineExpose({
                 </CopyValue>
               </div>
             </div>
+          </div>
+
+          <!-- MCP 挂载（Agent 元数据探测，独立区块；fgrid 后、反向索引前）：
+               识别为 Agent 且 mcp_servers 有值才渲染——undefined（未适配/无配置
+               文件）不渲染；Some([]) 渲染区块 + 诚实空态。行 = server 名（mono），
+               名单含 noterm = 该 Agent 已接入 NoTerm（自举通道：我们自己的
+               MCP server 挂进去的，权威数据点）→ 右缘 accent 文字徽标
+               （密集区禁胶囊） -->
+          <div
+            v-if="selected.tool.agent_confidence != null && selected.tool.mcp_servers != null"
+            class="mt-5"
+          >
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.mcpMounts") }}</h3>
+            <div
+              v-if="(selected.tool.mcp_servers?.length ?? 0) > 0"
+              class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg"
+            >
+              <div
+                v-for="server in selected.tool.mcp_servers ?? []"
+                :key="server"
+                class="flex items-center gap-[6px] border-b-[0.5px] border-hairline px-4 py-2 last:border-b-0"
+              >
+                <Package class="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{{ server }}</span>
+                <span
+                  v-if="server === 'noterm'"
+                  class="shrink-0 text-[11px] font-medium text-accent"
+                >{{ t("cli.mcpNoterm") }}</span>
+              </div>
+            </div>
+            <p v-else class="text-[12px] text-ink-muted">{{ t("cli.mcpEmpty") }}</p>
           </div>
 
           <!-- 由此 Agent 安装的工具（识别为 Agent 的工具详情专属）：归因数据

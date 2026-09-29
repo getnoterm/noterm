@@ -1097,6 +1097,86 @@ describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
   })
 })
 
+describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
+  it("登录态三态：true=绿点已登录、false=灰点未登录、undefined 不渲染", async () => {
+    // true：绿点 + 已登录（色点+文字，同代码签名行语言）
+    const signedIn = await mountWithTools([agentEntry({ tool: { login_state: true } })])
+    await signedIn.find("article").trigger("click")
+    expect(signedIn.text()).toContain(t("cli.infoLoginState"))
+    expect(signedIn.text()).toContain(t("cli.loggedIn"))
+    const cellTrue = signedIn
+      .findAll(".fcell")
+      .find((c) => c.find("small").text() === t("cli.infoLoginState"))
+    expect(cellTrue?.find(".fval").classes()).toContain("text-status-running-deep")
+    signedIn.unmount()
+
+    // false：灰点 + 未登录
+    const signedOut = await mountWithTools([agentEntry({ tool: { login_state: false } })])
+    await signedOut.find("article").trigger("click")
+    expect(signedOut.text()).toContain(t("cli.loggedOut"))
+    const cellFalse = signedOut
+      .findAll(".fcell")
+      .find((c) => c.find("small").text() === t("cli.infoLoginState"))
+    expect(cellFalse?.find(".fval").classes()).toContain("text-ink-muted")
+    signedOut.unmount()
+
+    // undefined（未适配/配置文件缺失）：行不渲染（未知留尊严）
+    const unknown = await mountWithTools([agentEntry({ tool: { login_state: undefined } })])
+    await unknown.find("article").trigger("click")
+    expect(unknown.text()).not.toContain(t("cli.infoLoginState"))
+    unknown.unmount()
+  })
+
+  it("MCP 挂载三态：名单渲染（noterm 行带徽标）/ 空名单诚实空态 / undefined 不渲染", async () => {
+    const mounted = await mountWithTools([agentEntry({ tool: { mcp_servers: ["exa", "noterm"] } })])
+    await mounted.find("article").trigger("click")
+    const section = mounted.findAll("h3").find((h) => h.text() === t("cli.mcpMounts"))
+    expect(section).toBeTruthy()
+    const container = section?.element.nextElementSibling as HTMLElement | undefined
+    const rows = Array.from(container?.children ?? [])
+    expect(rows).toHaveLength(2)
+    // noterm 徽标只落在 noterm 行（自举通道：名单含 noterm = 已接入）
+    const notermRow = rows.find((r) => r.textContent?.includes("noterm"))
+    expect(notermRow?.textContent).toContain(t("cli.mcpNoterm"))
+    const exaRow = rows.find((r) => r.textContent?.includes("exa"))
+    expect(exaRow?.textContent).not.toContain(t("cli.mcpNoterm"))
+    // 行首图标真实渲染（模板引用未导入的组件会静默渲染为空——AGENTS.md 已知坑）
+    expect(rows.every((r) => r.querySelector("svg") !== null)).toBe(true)
+    mounted.unmount()
+
+    // Some([])：区块渲染 + 诚实空态（读了配置、没有挂载）
+    const empty = await mountWithTools([agentEntry({ tool: { mcp_servers: [] } })])
+    await empty.find("article").trigger("click")
+    expect(empty.text()).toContain(t("cli.mcpMounts"))
+    expect(empty.text()).toContain(t("cli.mcpEmpty"))
+    empty.unmount()
+
+    // undefined（未适配/无配置文件）：区块不渲染
+    const none = await mountWithTools([agentEntry({ tool: { mcp_servers: undefined } })])
+    await none.find("article").trigger("click")
+    expect(none.text()).not.toContain(t("cli.mcpMounts"))
+    none.unmount()
+  })
+
+  it("非 Agent 工具不渲染登录态行与 MCP 区块（即使字段有值）", async () => {
+    const plain = await mountWithTools([
+      entry({
+        tool: {
+          key: "brew:gh:gh",
+          name: "gh",
+          agent_confidence: undefined,
+          login_state: true,
+          mcp_servers: ["noterm"],
+        },
+      }),
+    ])
+    await plain.find("article").trigger("click")
+    expect(plain.text()).not.toContain(t("cli.infoLoginState"))
+    expect(plain.text()).not.toContain(t("cli.mcpMounts"))
+    plain.unmount()
+  })
+})
+
 describe("侧栏工具域的 Agents 筛选项", () => {
   function mountSidebar(props: Record<string, unknown>) {
     return mount(ProjectSidebar, {
