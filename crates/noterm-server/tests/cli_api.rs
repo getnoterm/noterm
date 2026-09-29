@@ -814,3 +814,139 @@ async fn check_latest_once_carries_description_and_license() {
     );
     assert_eq!(plain.tool.license.as_deref(), Some("MIT"));
 }
+
+/// 更新来源校验闭环（P1 循环 C）：独立工具经人工层 repo_url 绑定仓库后，
+/// 单工具 check 按版本来源分派走 GitHost 通道（GitHub API 桩）。查到 =
+/// 绑定有效（latest 写回、状态翻"有新版本"）；绑定到查不到的仓库 =
+/// 结果缺席保旧——latest 与 checked_at 都不动，诚实停在「未检查」（前端
+/// 仓库格副文案据此解释"绑定后无结果"，不新造错误 UI）。
+#[tokio::test]
+async fn repo_url_binding_validates_via_githost_check() {
+    // GitHub API 桩：o/valid 有 release；其余 404（404 会兜底 ls-remote 打
+    // 真网，所以无效绑定不用 GitHub 形，用通用 host git.invalid——RFC 2606
+    // 保留域，DNS 必败、离线也稳）。owner/repo 是两段路径，axum 参数不跨
+    // 斜杠，得用两个段参数拼回
+    let app = Router::new().route(
+        "/repos/{owner}/{repo}/releases/latest",
+        get(
+            |axum::extract::Path((owner, repo)): axum::extract::Path<(String, String)>| async move {
+                match (owner.as_str(), repo.as_str()) {
+                    ("o", "valid") => (
+                        axum::http::StatusCode::OK,
+                        "{\"tag_name\":\"v2.0.0\"}".to_string(),
+                    ),
+                    _ => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()),
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Arc::new(
+        Registry::with_bases(
+            format!("http://{addr}/npm"),
+            format!("http://{addr}/crates"),
+            format!("http://{addr}/formula"),
+        )
+        .with_github_api(format!("http://{addr}")),
+    );
+
+    let engine = Arc::new(Engine::new(None));
+    let standalone = |key: &str| noterm_engine::CliTool {
+        key: key.into(),
+        name: "dws".into(),
+        path: "/Users/x/.local/bin/dws".into(),
+        source: noterm_engine::CliSource::Standalone,
+        package: None,
+        bins: None,
+        version: Some("1.0.0".into()),
+        latest: None,
+        checked_at_ms: None,
+        repository: None,
+        install_cmd: None,
+        cask: false,
+        installed_at_ms: None,
+        agent_confidence: None,
+        file_size: None,
+        code_signed: None,
+        login_state: None,
+        mcp_servers: None,
+        description: None,
+        license: None,
+        version_history: None,
+        used_by: None,
+        attribution: noterm_engine::Attribution::unknown(),
+    };
+    engine.seed_cli_tools([standalone("bin:dws:dws"), standalone("bin:bad:bad")]);
+
+    // 绑定前：独立无源 → 不可查、无状态可陈述
+    let snap = engine.cli_snapshot();
+    assert!(
+        !snap
+            .tools
+            .iter()
+            .find(|t| t.tool.key == "bin:dws:dws")
+            .unwrap()
+            .checkable
+    );
+
+    // 人工层绑定（GUI 保存回调的语义：set_user 落地 repo_url）
+    assert!(engine.cli_set_user(
+        "bin:dws:dws",
+        noterm_engine::CliUserPatch {
+            repo_url: Some("github.com/o/valid".into()),
+            ..Default::default()
+        }
+    ));
+    assert!(engine.cli_set_user(
+        "bin:bad:bad",
+        noterm_engine::CliUserPatch {
+            repo_url: Some("https://git.invalid/o/none".into()),
+            ..Default::default()
+        }
+    ));
+
+    // 绑定即获版本追踪：checkable 亮起、版本来源 = GitHost（引擎单点
+    // version_source，server 的分派键与它同源）
+    let snap = engine.cli_snapshot();
+    let dws = snap
+        .tools
+        .iter()
+        .find(|t| t.tool.key == "bin:dws:dws")
+        .unwrap();
+    assert!(dws.checkable, "绑定后可查");
+    assert_eq!(
+        noterm_engine::cli::status::version_source(&dws.tool, dws.repo_url.as_deref()),
+        Some(VersionSource::GitRepo {
+            host: noterm_engine::GitHostKind::GitHub,
+            repo: "o/valid".into()
+        })
+    );
+
+    // 绑定即验证：单工具检查（force=true，GUI 语义）走 GitHost 通道
+    check_latest_once(
+        &engine,
+        &registry,
+        Some(&["bin:dws:dws".to_string(), "bin:bad:bad".to_string()]),
+        true,
+    )
+    .await;
+
+    let snap = engine.cli_snapshot();
+    let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
+    // 有效绑定：latest 写回、时间戳刷新、状态翻"有新版本"（绑定验证通过）
+    let dws = by_key("bin:dws:dws");
+    assert_eq!(dws.tool.latest.as_deref(), Some("2.0.0"));
+    assert!(dws.tool.checked_at_ms.is_some(), "有效检查盖时间戳");
+    assert_eq!(dws.status, Some(noterm_engine::CliStatus::UpdateAvailable));
+    // 无效绑定：查不到 = 缺席保旧 → 停在「未检查」，不假装验证过
+    let bad = by_key("bin:bad:bad");
+    assert_eq!(bad.tool.latest, None);
+    assert_eq!(bad.tool.checked_at_ms, None, "失败不盖时间戳");
+    assert_eq!(bad.status, Some(noterm_engine::CliStatus::NotChecked));
+}
