@@ -260,6 +260,34 @@ function onCheckCliUpdates() {
   cliPaneRef.value?.checkAll()
 }
 
+// ---------- 跨域跳转（Tools×Projects 依赖索引的两个消费方向） ----------
+// 纪律：走 App 编排（域切换与详情开合的唯一持有者），瞬时落位——起点域的
+// 形变锚点不在场（工具卡片 / 项目卡片都不在屏），不引入新形变命名（VT 铁律）。
+
+/** 工具详情「被项目使用」行 → 项目详情：pane 随 activeSnapshot 落位卸载
+ *  （onUnmounted 自清详情语境），项目详情直接打开；transitioningId 预挂
+ *  让随后 Esc/返回的画廊卡片带上锚点（与常规 openDetail 的返回形态一致） */
+function onCliOpenProject(projectName: string) {
+  const target = projects.snapshots.find((s) => s.config.name === projectName)
+  if (!target) return
+  domain.value = "projects"
+  detailTab.value = "info"
+  clearSelection()
+  focusedId.value = target.config.id
+  transitioningId.value = target.config.id
+  activeId.value = target.config.id
+}
+
+/** 项目详情「本地工具」行 → 工具详情：先收项目详情（activeId 置空让
+ *  CliToolsPane 挂载），pane 落 DOM 后直达目标详情（openToolDetailDirect
+ *  不走形变——卡片锚点不在场） */
+async function onDetailOpenTool(toolKey: string) {
+  activeId.value = null
+  domain.value = "tools"
+  await nextTick()
+  cliPaneRef.value?.openToolDetailDirect(toolKey)
+}
+
 const filteredSnapshots = computed(() => {
   let list = projects.snapshots
   if (sidebarFilter.value.group === "tag") {
@@ -1437,6 +1465,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             :filter="toolsFilter"
             :view-form="viewForm"
             @detail-change="cliDetail = $event"
+            @open-project="onCliOpenProject"
           />
 
           <!-- 详情页（View Transitions 目标）：两页签；v6 动作归位——对象级高频
@@ -1450,6 +1479,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             @stop="runDetailAction('stop')"
             @restart="runDetailAction('restart')"
             @update:tab="detailTab = $event"
+            @open-tool="onDetailOpenTool"
           />
         </main>
     </div>

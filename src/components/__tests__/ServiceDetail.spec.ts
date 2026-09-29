@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import ServiceDetail from "@/components/ServiceDetail.vue"
 import { t } from "@/lib/i18n"
 import type { ServiceSnapshot, ServiceStatus } from "@/lib/types"
+import { useCliToolsStore } from "@/stores/clitools"
 
 // Tauri IPC / 事件层 mock：ServiceDetail 树内的 CopyValue（剪贴板）、
 // DetailLiveRail（liveDetail 轮询）与 openExternal 都不触真实壳
@@ -155,6 +156,43 @@ describe("ServiceDetail 信息块 fgrid（v6 迁移）", () => {
     expect(text).toContain("••••••") // 默认打码
     // 环境变量不在 fgrid 格子里（独立 section 承载）
     expect(wrapper.find('[data-parity="detail-fgrid"]').text()).not.toContain("API_KEY")
+    wrapper.unmount()
+  })
+})
+
+describe("本地工具（Tools×Projects 依赖索引，fgrid 后独立区块）", () => {
+  it("有命中渲染（名 mono + 来源文字），点击 emit open-tool 携带身份键", async () => {
+    const clitools = useCliToolsStore()
+    clitools.projectTools = [
+      { project_id: "demo-api", project_name: "演示 API 服务", tools: [["brew:gh:gh", "gh"]] },
+    ]
+    clitools.tools = [
+      {
+        tool: {
+          key: "brew:gh:gh",
+          name: "gh",
+          path: "/opt/homebrew/bin/gh",
+          source: "homebrew",
+          attribution: { kind: "unknown" },
+        },
+        status: null,
+        pinned: false,
+      },
+    ]
+    const wrapper = mountDetail(snapshot())
+    expect(wrapper.text()).toContain(t("detail.localTools"))
+    const row = wrapper.find(`button[title="${t("detail.localToolsJump", { name: "gh" })}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toContain("gh")
+    expect(row.text()).toContain(t("cli.srcHomebrew"))
+    await row.trigger("click")
+    expect(wrapper.emitted("open-tool")?.at(-1)).toEqual(["brew:gh:gh"])
+    wrapper.unmount()
+  })
+
+  it("无命中不渲染区块（空清单是没查到，不是查过没有）", async () => {
+    const wrapper = mountDetail(snapshot())
+    expect(wrapper.text()).not.toContain(t("detail.localTools"))
     wrapper.unmount()
   })
 })

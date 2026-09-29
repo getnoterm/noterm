@@ -23,6 +23,8 @@
 import {
   ArrowDownToLine,
   ChevronDown,
+  ChevronRight,
+  Folder,
   FolderOpen,
   Loader2,
   Package,
@@ -40,7 +42,14 @@ import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
 import { agentNameMatches } from "@/lib/agentMatch"
 import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
-import type { AgentConfidence, CliEntry, CliStatus, CliTool, CliUserPatch } from "@/lib/cliTypes"
+import type {
+  AgentConfidence,
+  CliEntry,
+  CliStatus,
+  CliTool,
+  CliUserPatch,
+  VersionPoint,
+} from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
@@ -77,6 +86,9 @@ const emit = defineEmits<{
       agentState: "none" | "auto" | "manual"
     } | null,
   ]
+  /** 跨域跳转（Tools×Projects 依赖索引）：「被项目使用」行点击 → App 编排
+   *  切项目域并开该项目详情（瞬时落位，不引入新形变命名） */
+  "open-project": [projectName: string]
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
@@ -220,6 +232,32 @@ function relDate(ms?: number): string {
     m: d.getMonth() + 1,
     d: d.getDate(),
   })
+}
+
+// ---------- 版本历史时间线（v6 .tl 形态：左色点 + 连线，行 = 版本 + 相对时间 + 标记） ----------
+
+/** ISO 发布时间 → 毫秒（解析失败返回 undefined → 相对时间留空，不猜） */
+function histTimeMs(iso: string): number | undefined {
+  const v = Date.parse(iso)
+  return Number.isNaN(v) ? undefined : v
+}
+
+/** 行标记：当前安装版 =「当前安装」（中性）；最高位（时间线首行）且 ≠ 当前
+ *  =「最新」（accent）。首行就是当前版时只标「当前安装」——页头胶囊已说
+ *  "已是最新"，不重复两个徽标 */
+function histMark(point: VersionPoint, index: number): "current" | "latest" | null {
+  const version = selected.value?.tool.version
+  if (version && point.version === version) return "current"
+  if (index === 0) return "latest"
+  return null
+}
+
+/** 色点：最新 = accent、当前安装 = 运行绿、其余 = hairline-strong（v6 mockup
+ *  .tl 的 dot 配方） */
+function histDot(mark: "current" | "latest" | null): string {
+  if (mark === "latest") return "bg-accent"
+  if (mark === "current") return "bg-status-running"
+  return "bg-hairline-strong"
 }
 
 // ---------- Agent 语义（反向索引、归因链接与识别事实的呈现辅助） ----------
@@ -961,6 +999,15 @@ async function openToolDetail(key: string) {
   }
 }
 
+/** 跨域直达（项目详情「本地工具」行 → 工具详情，App 编排）：直接落详情态。
+ *  起点是项目域（工具卡片不在场），没有形变锚点可配对——不走 withViewTransition，
+ *  瞬时落位（VT 铁律：跨域切换不引入新形变命名） */
+function openToolDetailDirect(key: string) {
+  noteEditing.value = false
+  transitioningKey.value = null
+  selectedKey.value = key
+}
+
 /** 侧栏「Agents」分组条目 → 打开该 Agent 的详情（名录条目与列表行点击
  *  同一行为：按名字找到识别出的 Agent 工具条目，走 openToolDetail 形变
  *  落位）。找不到（快照尚未就绪等）静默不动 */
@@ -990,6 +1037,7 @@ defineExpose({
   rescan,
   closeDetail,
   openToolDetail,
+  openToolDetailDirect,
   openAgentDetail,
   confirmUninstallSelected,
   toggleIgnoreSelected,
@@ -1370,6 +1418,28 @@ defineExpose({
             </div>
           </div>
 
+          <!-- 被项目使用（Tools×Projects 依赖索引）：used_by 有值才渲染——
+               None / 空数组 = 没有已登记项目把它装进依赖（引擎每轮扫描重算），
+               不出空态不出引导语。行 = 文件夹图标 + 项目名，点击经 App 编排
+               跨域跳该项目详情（瞬时落位） -->
+          <div v-if="(selected.tool.used_by?.length ?? 0) > 0" class="mt-5">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.usedByTitle") }}</h3>
+            <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg">
+              <button
+                v-for="projectName in selected.tool.used_by ?? []"
+                :key="projectName"
+                type="button"
+                class="focus-ring flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
+                :title="t('cli.usedByJump', { name: projectName })"
+                @click="emit('open-project', projectName)"
+              >
+                <Folder class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{{ projectName }}</span>
+                <ChevronRight class="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
           <!-- MCP 挂载（Agent 元数据探测，独立区块；fgrid 后、反向索引前）：
                识别为 Agent 且 mcp_servers 有值才渲染——undefined（未适配/无配置
                文件）不渲染；Some([]) 渲染区块 + 诚实空态。行 = server 名（mono），
@@ -1399,6 +1469,52 @@ defineExpose({
               </div>
             </div>
             <p v-else class="text-[12px] text-ink-muted">{{ t("cli.mcpEmpty") }}</p>
+          </div>
+
+          <!-- 版本历史时间线（v6 .tl 形态）：version_history 有值才渲染——
+               brew/git 源没有逐版发布时间，引擎恒 None（诚实降级，不拿安装
+               时间冒充发布时间）。行 = 版本号(mono 600) + 相对时间(muted) +
+               标记（当前安装=中性 / 首位且≠当前=最新 accent 文字）；左侧
+               色点 + 竖连线（末行无连线）。条目服务端 8 条封顶，区块内 max-h
+               兜底可滚（滚动条隐藏是全局约定） -->
+          <div v-if="(selected.tool.version_history?.length ?? 0) > 0" class="mt-5">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.versionHistory") }}</h3>
+            <div class="max-h-[288px] overflow-y-auto rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-2.5">
+              <div
+                v-for="(point, i) in selected.tool.version_history ?? []"
+                :key="point.version"
+                class="flex gap-2.5"
+              >
+                <!-- 色点 + 连线列（.tldot）：点按标记着色，连线 hairline、末行断开。
+                     w-px 而非 0.5px：hairline 本就是 16% 透明度，1px 同等视觉重量，
+                     且 DPR 1（e2e）下 0.5px 元素宽度会塌陷成 0 -->
+                <div class="flex flex-col items-center" aria-hidden="true">
+                  <span class="mt-[5px] h-2 w-2 shrink-0 rounded-full" :class="histDot(histMark(point, i))" />
+                  <span
+                    v-if="i < (selected.tool.version_history?.length ?? 0) - 1"
+                    class="my-[3px] w-px flex-1 bg-hairline"
+                  />
+                </div>
+                <!-- 末行收紧行距（pb-1）用条件类而不是 last: 变体——body div 是
+                     行内的最后一个子元素，last: 在每一行都命中（踩过：全线行距
+                     塌成 4px，连线被挤没） -->
+                <div
+                  class="min-w-0 flex-1"
+                  :class="i === (selected.tool.version_history?.length ?? 0) - 1 ? 'pb-1' : 'pb-3.5'"
+                >
+                  <span class="font-mono text-[12.5px] font-semibold text-ink">{{ point.version }}</span>
+                  <span class="ml-2 text-[11.5px] text-ink-muted">{{ relDate(histTimeMs(point.iso_time)) }}</span>
+                  <span
+                    v-if="histMark(point, i) === 'latest'"
+                    class="ml-2 text-[11px] font-medium text-accent"
+                  >{{ t("cli.tlLatest") }}</span>
+                  <span
+                    v-else-if="histMark(point, i) === 'current'"
+                    class="ml-2 text-[11px] text-ink-secondary"
+                  >{{ t("cli.tlCurrent") }}</span>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- 由此 Agent 安装的工具（识别为 Agent 的工具详情专属）：归因数据
