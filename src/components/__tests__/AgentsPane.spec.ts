@@ -140,7 +140,7 @@ describe("Agents 域清单（CliToolsPane domain=agents）", () => {
           key: "npm:askdev:askdev",
           name: "askdev",
           package: "askdev",
-          agent_confidence: "sniffed",
+          agent_confidence: "known",
           attribution: { kind: "agent", agent: "Codex" },
         },
       }),
@@ -184,7 +184,7 @@ describe("Agents 域清单（CliToolsPane domain=agents）", () => {
             key: "npm:askdev:askdev",
             name: "askdev",
             package: "askdev",
-            agent_confidence: "sniffed",
+            agent_confidence: "known",
             attribution: { kind: "agent", agent: "Codex" },
           },
         }),
@@ -512,10 +512,11 @@ describe("详情态 ⋯ 菜单的 Agent 标记（2026-09-28 评审 P1-2）", () 
 
 describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
   it("agent_confidence 有值渲染对应文案；None 不渲染（未知留尊严）", async () => {
+    // 识别只剩 manual（人工标记）/ known（内置名录）两态——依赖嗅探已按
+    // 2026-09-29 裁定删除，引擎不再产出 sniffed
     for (const [confidence, label] of [
       ["manual", t("cli.agentConfManual")],
       ["known", t("cli.agentConfKnown")],
-      ["sniffed", t("cli.agentConfSniffed")],
     ] as const) {
       const wrapper = await mountAgents([agentEntry({ tool: { agent_confidence: confidence } })])
       await wrapper.find("article").trigger("click")

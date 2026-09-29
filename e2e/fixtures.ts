@@ -121,7 +121,7 @@ export function cliToolFixtures(): CliEntry[] {
         package: "askdev",
         version: "0.3.2",
         installed_at_ms: now - 5 * 24 * HOUR,
-        agent_confidence: "sniffed",
+        agent_confidence: "known",
         attribution: { kind: "unknown" },
       },
       status: "not_checked",

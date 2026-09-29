@@ -278,18 +278,11 @@ pub struct CliTool {
     /// 扫描全收、无需回执过滤
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cask: bool,
-    /// Agent 识别置信度（扫描管线产出：名录 Known / 嗅探 Sniffed；人工层
-    /// kind 在快照合并时终局覆盖为 Manual / None）。None = 不是 Agent。
-    /// 识别器见 `agent` 模块（纯函数，只在扫描跑）
+    /// Agent 识别置信度（扫描管线产出：只认内置名录 Known；人工层 kind 在
+    /// 快照合并时终局覆盖为 Manual / None）。None = 不是 Agent。识别器见
+    /// `agent` 模块（纯函数，只在扫描跑；依赖嗅探已按 2026-09-29 裁定删除）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_confidence: Option<AgentConfidence>,
-    /// Agent 依赖嗅探的**本轮原始信号**（三态：None = 没读到 package.json，
-    /// Some = 读到及结论）。只参与 apply_scan 的保旧/降级裁决——None 的
-    /// fresh 结论保旧（瞬时读失败不打回），Some(false) 允许旧 Sniffed 降级；
-    /// 不序列化（缓存与前端快照里只有终局 agent_confidence，信号是轮内
-    /// 裁决用的中间量）
-    #[serde(skip)]
-    pub agent_sniffed: Option<bool>,
     /// 独立安装工具（无包管理器元数据）的文件大小（字节；discover 的
     /// fs metadata 顺手取）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,7 +325,7 @@ pub struct CliUserEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
     /// 人工层条目类别（Agent 识别兜底）：None = 跟随自动识别（扫描管线的
-    /// 名录/嗅探）；Some 为终局，快照合并时覆盖 agent_confidence 且不被
+    /// 内置名录）；Some 为终局，快照合并时覆盖 agent_confidence 且不被
     /// 扫描改写（对齐归因 Manual 的只升不降语义）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<CliKind>,
@@ -868,7 +861,6 @@ impl CliState {
             installed_at_ms: None,
             cask: false,
             agent_confidence: None,
-            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -956,18 +948,15 @@ impl CliState {
                 if new_tool.license.is_none() {
                     new_tool.license = old.license.clone();
                 }
-                // Agent 识别保旧/降级（2026-09-28 评审 P1-3）：嗅探三态信号
-                // 决定 None 结论的含义——信号 None（本轮没读到 package.json：
-                // 读失败或来源无此语义）时旧结论保住，瞬时失败不打回；信号
-                // Some(false)（读到且依赖干净）是干净的否定，允许旧 Sniffed
-                // 降级为 None。Known（名录证据）与人工 Manual（不在本层）
-                // 不受嗅探影响——依赖干净推翻不了名录命中
-                if new_tool.agent_confidence.is_none() {
-                    let sniff_vanished = old.agent_confidence == Some(AgentConfidence::Sniffed)
-                        && new_tool.agent_sniffed == Some(false);
-                    if !sniff_vanished {
-                        new_tool.agent_confidence = old.agent_confidence;
-                    }
+                // Agent 识别合并（2026-09-29 起识别 = 内置名录 + 人工标记，
+                // 依赖嗅探已删）：fresh 名录命中（Some(Known)）直接覆盖；
+                // fresh None 时旧值保旧，唯一例外是旧值 Sniffed——遗留嗅探
+                // 结论降级为 None 自愈清出（扫描管线已不再产出 Sniffed，存量
+                // 缓存条目靠首轮扫描自动清退，不需要迁移）；Known 旧值不动
+                if new_tool.agent_confidence.is_none()
+                    && old.agent_confidence != Some(AgentConfidence::Sniffed)
+                {
+                    new_tool.agent_confidence = old.agent_confidence;
                 }
                 if new_tool.file_size.is_none() {
                     new_tool.file_size = old.file_size;
@@ -1207,7 +1196,6 @@ mod tests {
             cask: false,
             installed_at_ms: None,
             agent_confidence: None,
-            agent_sniffed: None,
             file_size: None,
             code_signed: None,
             description: None,
@@ -2020,113 +2008,111 @@ mod tests {
         assert!(snap.tools[0].tool.description.is_some());
     }
 
-    /// 嗅探信号的保旧/降级矩阵（2026-09-28 评审 P1-3）：package.json 读到
-    /// 且依赖已移除（Some(false)）→ 旧 Sniffed 降级为 None（否定性结论要
-    /// 落地）；读不到（None，npm 瞬时失败/来源无此语义）→ 保旧不打回；
-    /// Known 是名录证据，不因依赖干净而降级
+    /// Agent 识别合并矩阵（2026-09-29 裁定：识别 = 内置名录 + 人工标记）：
+    /// fresh 名录命中（Known）覆盖旧值；fresh None 时旧 Known 保旧；旧值
+    /// Sniffed（遗留嗅探结论）遇 fresh None 降级为 None 自愈清出
     #[test]
-    fn apply_scan_sniff_signal_downgrade_and_keep() {
-        let mk = |confidence, sniff| {
+    fn apply_scan_agent_confidence_merge_matrix() {
+        let mk = |confidence: Option<AgentConfidence>| {
             let mut t = tool("npm:askdev:askdev", "askdev");
             t.source = CliSource::Npm;
             t.package = Some("askdev".into());
             t.agent_confidence = confidence;
-            t.agent_sniffed = sniff;
             t
         };
-        // 起点：嗅探命中（读到且依赖在场）
+
+        // fresh Known 覆盖旧 Sniffed：包后来进了内置名录，名录证据说了算
         let state = CliState::new(None, None);
         state.apply_scan(HashMap::from([(
             "npm:askdev:askdev".into(),
-            mk(Some(AgentConfidence::Sniffed), Some(true)),
-        )]));
-
-        // 依赖已移除（读到且干净）：Sniffed 降级为 None——否定性结论落地
-        state.apply_scan(HashMap::from([(
-            "npm:askdev:askdev".into(),
-            mk(None, Some(false)),
-        )]));
-        assert_eq!(
-            state.snapshot().tools[0].tool.agent_confidence,
-            None,
-            "嗅探消失后 Sniffed 降级，不赖在 Agent 清单里"
-        );
-
-        // 读失败（信号 None）：瞬时失败保旧——用重新建立的 Sniffed 验证
-        state.apply_scan(HashMap::from([(
-            "npm:askdev:askdev".into(),
-            mk(Some(AgentConfidence::Sniffed), Some(true)),
+            mk(Some(AgentConfidence::Sniffed)),
         )]));
         state.apply_scan(HashMap::from([(
             "npm:askdev:askdev".into(),
-            mk(None, None),
-        )]));
-        assert_eq!(
-            state.snapshot().tools[0].tool.agent_confidence,
-            Some(AgentConfidence::Sniffed),
-            "package.json 读不到时旧嗅探结论保住"
-        );
-
-        // Known 不受嗅探影响：依赖干净也降不了名录命中
-        state.apply_scan(HashMap::from([(
-            "npm:askdev:askdev".into(),
-            mk(Some(AgentConfidence::Known), None),
-        )]));
-        state.apply_scan(HashMap::from([(
-            "npm:askdev:askdev".into(),
-            mk(None, Some(false)),
+            mk(Some(AgentConfidence::Known)),
         )]));
         assert_eq!(
             state.snapshot().tools[0].tool.agent_confidence,
             Some(AgentConfidence::Known),
-            "名录证据不因依赖干净降级"
+            "fresh 名录命中覆盖旧值"
         );
+
+        // fresh None + 旧 Known：保旧（识别=名录，旧结论不是嗅探产物，不打回）
+        state.apply_scan(HashMap::from([("npm:askdev:askdev".into(), mk(None))]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Known),
+            "Known 旧值不受 fresh None 影响"
+        );
+
+        // fresh None + 旧 Sniffed：降级 None——扫描管线已不产出 Sniffed，
+        // 存量缓存条目靠这条自愈降级在首轮扫描清出去
+        let state2 = CliState::new(None, None);
+        state2.apply_scan(HashMap::from([(
+            "npm:askdev:askdev".into(),
+            mk(Some(AgentConfidence::Sniffed)),
+        )]));
+        assert_eq!(
+            state2.snapshot().tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Sniffed),
+            "遗留条目在重扫前仍按缓存呈现"
+        );
+        state2.apply_scan(HashMap::from([("npm:askdev:askdev".into(), mk(None))]));
+        assert_eq!(
+            state2.snapshot().tools[0].tool.agent_confidence,
+            None,
+            "遗留 Sniffed 随首轮扫描降级，不赖在 Agent 清单里"
+        );
+
+        // fresh None + 旧 None：保持 None
+        let state3 = CliState::new(None, None);
+        state3.apply_scan(HashMap::from([("npm:askdev:askdev".into(), mk(None))]));
+        state3.apply_scan(HashMap::from([("npm:askdev:askdev".into(), mk(None))]));
+        assert_eq!(state3.snapshot().tools[0].tool.agent_confidence, None);
     }
 
-    /// MCP server 误报的自愈链路（2026-09-28 真机裁决）：嗅探表删除 MCP
-    /// SDK 后，存量 Sniffed 条目（chrome-devtools-mcp / mysql-mcp-server 这类
-    /// 纯 MCP server）在下一轮扫描读到"依赖里只有 MCP SDK"的 package.json
-    /// → 扫描管线产出干净否定（Some(false)）→ 快照合并层把 Sniffed 降级为
-    /// None——不需要任何迁移，存量误报随重扫自愈
+    /// 旧缓存含遗留 "sniffed" 置信度的反序列化兼容 + 自愈链路（2026-09-29
+    /// 裁定删嗅探层）：旧 cli-cache.json 的 Sniffed 条目必须能载入（删
+    /// variant 会炸旧档），重扫前照常呈现，首轮扫描（fresh 无名录命中）
+    /// 即降级清出——不需要迁移
     #[test]
-    fn mcp_only_package_downgrades_legacy_sniffed() {
-        let pkg: serde_json::Value = serde_json::from_str(
-            r#"{"name":"mysql-mcp-server","dependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#,
+    fn legacy_cache_with_sniffed_confidence_loads_and_self_heals() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("cache.json");
+        std::fs::write(
+            &cache,
+            r#"{
+                "version": 1,
+                "tools": [{
+                    "key": "npm:askdev:askdev", "name": "askdev", "path": "/opt/homebrew/bin/askdev",
+                    "source": "npm", "package": "askdev", "version": "0.3.2",
+                    "agent_confidence": "sniffed",
+                    "attribution": {"kind": "unknown"}
+                }]
+            }"#,
         )
         .unwrap();
-        // 扫描管线侧：MCP-only 依赖产出干净否定（嗅探表不再认 MCP SDK）
-        assert!(!agent::package_json_sniffed(&pkg));
+        let state = CliState::new(Some(cache), None);
         assert_eq!(
-            agent::detect("mysql-mcp-server", Some("mysql-mcp-server"), Some(false)),
-            None,
-            "读到了包且依赖无 LLM SDK 精确命中 → 干净的 None"
+            state.snapshot().tools[0].tool.agent_confidence,
+            Some(AgentConfidence::Sniffed),
+            "旧档的遗留 Sniffed 反序列化不炸"
         );
 
-        // 合并侧：存量 Sniffed 遇上干净否定即降级
-        let state = CliState::new(None, None);
-        let mut old = tool("npm:mysql-mcp-server:mysql-mcp-server", "mysql-mcp-server");
-        old.source = CliSource::Npm;
-        old.package = Some("mysql-mcp-server".into());
-        old.agent_confidence = Some(AgentConfidence::Sniffed);
-        old.agent_sniffed = Some(true);
-        state.apply_scan(HashMap::from([(
-            "npm:mysql-mcp-server:mysql-mcp-server".into(),
-            old,
-        )]));
-        let mut fresh = tool("npm:mysql-mcp-server:mysql-mcp-server", "mysql-mcp-server");
+        // 首轮重扫（工具仍在，但名录无命中）→ 遗留结论降级清出
+        let mut fresh = tool("npm:askdev:askdev", "askdev");
         fresh.source = CliSource::Npm;
-        fresh.package = Some("mysql-mcp-server".into());
-        // fresh 的信号是扫描管线的真实产出（上面断言过的 package_json_sniffed）
-        fresh.agent_sniffed = Some(agent::package_json_sniffed(&pkg));
-        state.apply_scan(HashMap::from([(
-            "npm:mysql-mcp-server:mysql-mcp-server".into(),
-            fresh,
-        )]));
+        fresh.package = Some("askdev".into());
+        fresh.version = Some("0.3.2".into());
+        state.apply_scan(HashMap::from([("npm:askdev:askdev".into(), fresh)]));
         assert_eq!(
             state.snapshot().tools[0].tool.agent_confidence,
             None,
-            "MCP-only 的干净否定落地，存量误报随重扫自愈"
+            "存量误报随首轮扫描自愈"
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// serde 旧缓存兼容：无新字段（agent_confidence/file_size/code_signed/
