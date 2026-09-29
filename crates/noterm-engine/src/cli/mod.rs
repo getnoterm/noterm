@@ -806,14 +806,22 @@ impl CliState {
     /// 锁序铁律：全程 **tools → user**（与 snapshot 相反方向的锁序曾是
     /// AB-BA 死锁——GUI 写备注与 HTTP 清单并发会双双永久挂起）
     pub fn set_user(&self, key: &str, patch: CliUserPatch) -> bool {
-        {
+        // 自动层推断的仓库要先取到：生效绑定 = 人工层 repo_url > 自动层
+        // repository（与 snapshot 合并同一公式），下方"绑定是否变了"的比较
+        // 要拿它给解绑（人工层清空回退自动层）兜底
+        let auto_repo = {
             let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
             if !tools.contains_key(key) && patch != CliUserPatch::default() {
                 return false;
             }
-        }
+            tools.get(key).and_then(|t| t.repository.clone())
+        };
         let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
         let entry = user.entry(key.to_string()).or_default();
+        // 补丁应用前留档：旧人工层绑定（生效绑定比较的输入）+ 本次是否动了
+        // repo_url（下方循环会把字段 move 出 patch）
+        let old_user_repo = entry.repo_url.clone();
+        let repo_touched = patch.repo_url.is_some();
         if let Some(note) = patch.note {
             entry.note = if note.trim().is_empty() {
                 None
@@ -848,7 +856,28 @@ impl CliState {
         if let Some(pinned) = patch.pinned {
             entry.pinned = pinned;
         }
+        // 绑定诚实语义（P2-1，2026-09-29 评审）：生效版本源变了（改绑到
+        // 新仓库，或解绑——人工层清除后回退自动层/无源），旧 latest 是对着
+        // 别的仓库查的结论，一并作废：清 latest、清 checked_at（回「未检
+        // 查」），下轮检查/保存后的验证检查重填。同值保存（表单原样落盘）
+        // 不触发——不能把已查到的结论反复抹掉。解绑同样清：无源不可查时
+        // 留着旧 latest 只会展示过期对比。
+        let binding_changed = repo_touched
+            && ({
+                let effective =
+                    |manual: &Option<String>| manual.clone().or_else(|| auto_repo.clone());
+                effective(&entry.repo_url) != effective(&old_user_repo)
+            });
         drop(user);
+        if binding_changed {
+            // 锁序铁律保持单向：user 已释放再取 tools（绝不同时持有反向序）
+            let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = tools.get_mut(key) {
+                t.latest = None;
+                t.checked_at_ms = None;
+            }
+            drop(tools);
+        }
         self.persist_user();
         self.bump();
         true
@@ -1448,6 +1477,77 @@ mod tests {
                 .repo_url
                 .as_deref()
                 .is_some_and(|u| u.contains("cnb.cool"))
+        );
+    }
+
+    /// 绑定诚实语义（P2-1）：改绑/解绑使生效版本源变化 → 旧 latest 与
+    /// checked_at 一并作废（状态回「未检查」，结论重查重填）；同值保存
+    /// 不触发——表单原样落盘不能抹掉已查到的结论
+    #[test]
+    fn repo_rebinding_invalidates_stale_latest() {
+        let state = CliState::new(None, None);
+        let key = "bin:tman:tman";
+        state.apply_scan(HashMap::from([(key.into(), tool(key, "tman"))]));
+        let checked = |state: &CliState| {
+            let e = &state.snapshot().tools[0];
+            (e.tool.latest.clone(), e.tool.checked_at_ms, e.status)
+        };
+
+        // 旧绑定（github.com/a/b）下已查到、已盖时间戳
+        state.set_user(
+            key,
+            CliUserPatch {
+                repo_url: Some("github.com/a/b".into()),
+                ..Default::default()
+            },
+        );
+        state.set_latest(HashMap::from([(key.to_string(), Some("0.4.0".into()))]));
+        let (latest, at, status) = checked(&state);
+        assert_eq!(latest.as_deref(), Some("0.4.0"));
+        assert!(at.is_some(), "查到即盖检查时间戳");
+        assert_eq!(status, Some(CliStatus::UpToDate));
+
+        // 改绑（新值非空且 ≠ 旧值）：latest/checked_at 清空、状态回未检查
+        state.set_user(
+            key,
+            CliUserPatch {
+                repo_url: Some("github.com/other/tman".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            checked(&state),
+            (None, None, Some(CliStatus::NotChecked)),
+            "改绑后旧结论必须作废"
+        );
+
+        // 同值保存：不触发——已查到的结论不被原样落盘的表单反复抹掉
+        state.set_latest(HashMap::from([(key.to_string(), Some("0.5.0".into()))]));
+        state.set_user(
+            key,
+            CliUserPatch {
+                repo_url: Some("github.com/other/tman".into()),
+                ..Default::default()
+            },
+        );
+        let (latest, at, status) = checked(&state);
+        assert_eq!(latest.as_deref(), Some("0.5.0"));
+        assert!(at.is_some(), "同值保存不动检查时间戳");
+        assert_eq!(status, Some(CliStatus::UpToDate));
+
+        // 解绑（空串清除，无自动层可退 → 生效绑定归 None）：同样清——
+        // 无源不可查时留着旧 latest 只会展示过期对比
+        state.set_user(
+            key,
+            CliUserPatch {
+                repo_url: Some(String::new()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            checked(&state),
+            (None, None, None),
+            "解绑后无更新源，不出状态（更不能留旧对比）"
         );
     }
 
