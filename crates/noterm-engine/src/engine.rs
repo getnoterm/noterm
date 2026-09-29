@@ -304,10 +304,10 @@ impl Engine {
     }
 
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
-    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（两个名录
-    /// 命中的 Agent、一个嗅探命中、反向索引、独立安装的文件大小/签名），
-    /// 供 UI 验收与二期动作联调——不动真实扫描结果、不写人工层。
-    /// 幂等：重复调用不产生重复条目。
+    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（四个名录
+    /// 命中——含 2026-09-28 扩充的 scoped 包名/裸 bin 形态——一个嗅探命中、
+    /// 反向索引、独立安装的文件大小/签名），供 UI 验收与二期动作联调——
+    /// 不动真实扫描结果、不写人工层。幂等：重复调用不产生重复条目。
     pub fn seed_cli_demo(&self) {
         use crate::cli::{AgentConfidence, Attribution, AttributionKind, CliSource, CliTool};
         let now = crate::types::now_ms();
@@ -456,6 +456,38 @@ impl Engine {
         askdev.agent_confidence = Some(AgentConfidence::Sniffed);
         askdev.agent_sniffed = Some(true); // 演示形态与真实扫描管线同构
         tools.push(askdev);
+        // 演示 Agent（2026-09-28 名录扩充形态）：kimi——scoped 包名命中
+        // （Kimi Code，@moonshot-ai/kimi-code）
+        let mut kimi = mk(
+            "npm:@moonshot-ai/kimi-code:kimi",
+            "kimi",
+            "/opt/homebrew/bin/kimi",
+            CliSource::Npm,
+            Some("@moonshot-ai/kimi-code"),
+            None,
+            Some("1.0.6"),
+            None,
+            3,
+            Attribution::unknown(),
+        );
+        kimi.agent_confidence = Some(AgentConfidence::Known);
+        tools.push(kimi);
+        // 演示 Agent（2026-09-28 名录扩充形态）：dsh——DeepSeek Harness 的
+        // 裸 bin 命中（源码安装无包名；与工具域演示的 dws 是两个条目）
+        let mut dsh = mk(
+            "bin:dsh:/Users/demo/.local/bin",
+            "dsh",
+            "/Users/demo/.local/bin/dsh",
+            CliSource::Standalone,
+            None,
+            None,
+            None,
+            None,
+            7,
+            Attribution::unknown(),
+        );
+        dsh.agent_confidence = Some(AgentConfidence::Known);
+        tools.push(dsh);
         // 既有条目的 Agents 域增强：claude 也是名录成员（Known）；gh 带
         // registry 简介/License（详情行演示）；dws 换 Agent 归因（codex 详情
         // 的反向索引行）+ 独立安装的文件大小与未签名结论（警告点演示）
@@ -2015,8 +2047,8 @@ mod tests {
         let snap = engine.cli_snapshot();
         assert_eq!(
             snap.tools.len(),
-            7,
-            "七件套：gh/claude/ffmpeg/rg/dws + codex/askdev"
+            9,
+            "九件套：gh/claude/ffmpeg/rg/dws + codex/askdev + kimi/dsh"
         );
         let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpdateAvailable)));
@@ -2028,13 +2060,13 @@ mod tests {
         // 全部条目都以 demo: 键持有（apply_scan 保留依据）
         assert!(snap.tools.iter().all(|e| e.tool.key.starts_with("demo:")));
 
-        // Agents 域演示形态：两个名录命中（claude/codex）+ 一个嗅探命中
+        // Agents 域演示形态：四个名录命中（claude/codex/kimi/dsh）+ 一个嗅探命中
         let agents: Vec<_> = snap
             .tools
             .iter()
             .filter(|e| e.tool.agent_confidence.is_some())
             .collect();
-        assert_eq!(agents.len(), 3);
+        assert_eq!(agents.len(), 5);
         let by_name = |n: &str| snap.tools.iter().find(|e| e.tool.name == n).unwrap();
         assert_eq!(
             by_name("claude").tool.agent_confidence,
@@ -2048,6 +2080,14 @@ mod tests {
             by_name("askdev").tool.agent_confidence,
             Some(AgentConfidence::Sniffed)
         );
+        // 2026-09-28 扩充形态：kimi 走 scoped 包名（@moonshot-ai/kimi-code）、
+        // dsh 走裸 bin（Standalone 无包名）
+        let kimi = by_name("kimi");
+        assert_eq!(kimi.tool.agent_confidence, Some(AgentConfidence::Known));
+        assert_eq!(kimi.tool.package.as_deref(), Some("@moonshot-ai/kimi-code"));
+        let dsh = by_name("dsh");
+        assert_eq!(dsh.tool.agent_confidence, Some(AgentConfidence::Known));
+        assert_eq!(dsh.tool.package, None);
         // 反向索引数据在位：gh 归因 Claude Code、dws 归因 Codex（上报名互含
         // 匹配的前端查询侧呈现）；dws 带独立安装的文件大小与未签名结论
         assert_eq!(
