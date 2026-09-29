@@ -1918,9 +1918,14 @@ pub(crate) async fn run_child_streaming(
                 st = &mut wait => break st,
             }
         };
-        // 子进程先退时管道里可能还有未收块——继续收干净（on_chunk 不再调用：
-        // 调用方此时可能已开始收尾，尾巴完整性由留档通道兜底）
-        while let Ok((tag, bytes)) = rx.try_recv() {
+        // 子进程先退时管道里可能还有未收块——收到 channel 关闭为止
+        // （两读端 EOF 退出 + tx 已 drop → recv 返回 None，天然收尽，无
+        // try_recv 扫空漏块的时机竞态）。on_chunk 照常投喂：run future
+        // 未完成，调用方仍在 await，不存在"已开始收尾"——留档与返回值
+        // 共享同一份完整性（CI 翻车实录：小输出快退出的命令整块进 drain，
+        // try_recv 版既不投喂留档也可能漏收返回值，2026-09-29 main CI）
+        while let Some((tag, bytes)) = rx.recv().await {
+            on_chunk(bytes.clone());
             absorb(tag, &bytes, &mut stdout, &mut stderr);
         }
         match status {
