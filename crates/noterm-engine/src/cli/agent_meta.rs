@@ -79,6 +79,10 @@ pub(crate) fn probe(kind: AgentMetaKind, home: &Path) -> AgentMeta {
 /// spawn_blocking（对齐扫描既有写法，别占共享 runtime 线程）。
 pub(crate) async fn enrich(tools: &mut HashMap<String, CliTool>) {
     let home = std::env::var("HOME").unwrap_or_default();
+    // HOME 缺失/为空时退出而非拿空串当根——相对 CWD 的探测路径只会产垃圾读
+    if home.is_empty() {
+        return;
+    }
     enrich_with_home(tools, Path::new(&home)).await;
 }
 
@@ -160,7 +164,11 @@ fn toml_mcp_names(path: &Path) -> Option<Vec<String>> {
     for line in text.lines() {
         // 行内注释与小节名无关（裸键不含 #；TOML 里 # 起注释作用）
         let l = line.split('#').next().unwrap_or("").trim();
-        let Some(inner) = l.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        let Some(inner) = l
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .map(str::trim)
+        else {
             continue;
         };
         let Some(name) = inner.strip_prefix("mcp_servers.") else {
@@ -329,7 +337,9 @@ KEY = "v"
         );
         write(
             &home.join(".codex/config.toml"),
-            "[mcp_servers.noterm]\ncommand = \"noterm\"\n",
+            // 尾随空格的小节头：trim 后入名单（P2 加固锁——空格入名单会打穿
+            // noterm 自举的精确匹配）
+            "[mcp_servers.noterm ]\ncommand = \"noterm\"\n[mcp_servers.gh]\n",
         );
         let mk =
             |key: &str, name: &str, package: Option<&str>, conf: Option<AgentConfidence>| CliTool {
@@ -395,7 +405,11 @@ KEY = "v"
         enrich_with_home(&mut tools, &home).await;
         let codex = &tools["npm:@openai/codex:codex"];
         assert_eq!(codex.login_state, Some(true));
-        assert_eq!(codex.mcp_servers, Some(vec!["noterm".to_string()]));
+        // noterm 带尾随空格（trim 加固）+ 第二台 server 一并入名单
+        assert_eq!(
+            codex.mcp_servers,
+            Some(vec!["noterm".to_string(), "gh".to_string()])
+        );
         let codex_bin = &tools["bin:codex:/x/.local/bin"];
         assert_eq!(codex_bin.login_state, Some(true), "同家适配器共享结论");
         let kimi = &tools["npm:@moonshot-ai/kimi-code:kimi"];
