@@ -1,5 +1,5 @@
 import { type Browser, test as base, type Page } from "@playwright/test"
-import type { CliEntry } from "../src/lib/cliTypes"
+import type { CliEntry, ProjectLocalTools } from "../src/lib/cliTypes"
 import type { ServiceSnapshot } from "../src/lib/types"
 import { installTauriMock, type MockState } from "./tauri-mock"
 
@@ -55,6 +55,7 @@ export function projectFixtures(): ServiceSnapshot[] {
 
 export function cliToolFixtures(): CliEntry[] {
   const now = Date.now()
+  const isoDaysAgo = (d: number) => new Date(now - d * 24 * HOUR).toISOString()
   return [
     {
       tool: {
@@ -69,6 +70,15 @@ export function cliToolFixtures(): CliEntry[] {
         attribution: { kind: "agent", agent: "Claude Code", at_ms: now - 40 * 24 * HOUR },
         description: "GitHub 官方命令行工具",
         license: "MIT",
+        // Tools×Projects 依赖索引（工具侧）：被演示项目使用
+        used_by: ["演示 API 服务"],
+        // 版本历史（服务端 8 条封顶形状；当前安装 2.97.0 在第二位）
+        version_history: [
+          { version: "2.98.0", iso_time: isoDaysAgo(2) },
+          { version: "2.97.0", iso_time: isoDaysAgo(16) },
+          { version: "2.96.0", iso_time: isoDaysAgo(30) },
+          { version: "2.95.0", iso_time: isoDaysAgo(44) },
+        ],
       },
       status: "update_available",
       checkable: true,
@@ -175,6 +185,17 @@ export function cliToolFixtures(): CliEntry[] {
   ]
 }
 
+/** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；demo-api ↔ gh 一条关联） */
+export function projectToolsFixtures(): ProjectLocalTools[] {
+  return [
+    {
+      project_id: "demo-api",
+      project_name: "演示 API 服务",
+      tools: [["brew:gh:gh", "gh"]],
+    },
+  ]
+}
+
 export interface MockedApp {
   page: Page
   state: MockState
@@ -191,6 +212,7 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
     engineInfo: "noterm-engine 0.1.0 (mock)",
     projects: projectFixtures(),
     cliTools: cliToolFixtures(),
+    projectTools: projectToolsFixtures(),
   }
   const context = await browser.newContext({
     // freeze：截图稳定优先（reduce 让 View Transitions 直切）；动效契约测试
