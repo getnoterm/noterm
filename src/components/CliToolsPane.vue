@@ -382,6 +382,24 @@ async function checkAll() {
 
 const checkingKey = ref<string | null>(null)
 let checkingKeyTimer: ReturnType<typeof setTimeout> | undefined
+/** 当前单工具检查是否来自绑定校验（verifyRepoBinding）：校验路径的失败
+ *  降级静默（P2-3）——校验是探索性的，"查不到"是合法结果不是异常，仓库格
+ *  副文案是唯一反馈；手动检查（checkOne）的失败 toast 保持不变 */
+let checkingFromVerify = false
+
+/** 15s 兜底熄火（网络慢于兜底窗口时别让按钮一直转；单请求注册表超时 5s）。
+ *  超时 toast 只给手动检查：手动点了没反应，toast 是唯一可见通道；校验
+ *  路径的超时与副文案（repoNoResult）形成双信号会打架，吞掉（P2-3） */
+function armCheckingFallback() {
+  clearTimeout(checkingKeyTimer)
+  const fromVerify = checkingFromVerify
+  checkingKeyTimer = setTimeout(() => {
+    if (checkingKey.value) {
+      checkingKey.value = null
+      if (!fromVerify) toasts.push(t("cli.checkFailed"), "error")
+    }
+  }, 15_000)
+}
 
 /** 单工具检查（卡片/详情入口）：只查它，不惊动其余工具。
  *  有更新源 → 查注册表（异步：结果经 cli-event 回流，由下方 watch 熄灭
@@ -394,6 +412,7 @@ async function checkOne(entry: CliEntry) {
   // 无通道的哑路径先出局（状态徽章位的就近 spinner 由下方 busyLabel 驱动）
   if (!entry.checkable && !entry.check_cmd) return
   checkingKey.value = entry.tool.key
+  checkingFromVerify = false
   try {
     if (entry.checkable) {
       await store.checkUpdates(entry.tool.key)
@@ -408,15 +427,7 @@ async function checkOne(entry: CliEntry) {
     toasts.push(t("cli.checkFailed"), "error")
     return
   }
-  // 兜底：网络慢于 15s 时别让按钮一直转（单请求注册表超时 5s）；超时属于
-  // 失败落地——静默熄火等于"点了没反应"，toast 是唯一可见通道
-  clearTimeout(checkingKeyTimer)
-  checkingKeyTimer = setTimeout(() => {
-    if (checkingKey.value) {
-      checkingKey.value = null
-      toasts.push(t("cli.checkFailed"), "error")
-    }
-  }, 15_000)
+  armCheckingFallback()
 }
 
 /** 动作进行中的就近提示：状态徽章位（名称旁）转 spinner，完成后自然回到
@@ -846,27 +857,42 @@ async function saveCmdEdit() {
 }
 
 /** 绑定后的单工具验证：与 checkOne 同一 spinner/兜底机制（徽章位转检测中、
- *  15s 超时熄火 + toast），但不走 entry.checkable 的前置闸门——保存回调里
- *  的条目还是旧快照（事件未回流），可查性以引擎侧最新判定为准 */
+ *  15s 超时熄火），但不走 entry.checkable 的前置闸门——保存回调里的条目
+ *  还是旧快照（事件未回流），可查性以引擎侧最新判定为准。
+ *  失败降级静默（P2-3）：校验是探索性的，"查不到/查失败"是合法结果不是
+ *  异常——仓库格副文案（repoNoResult/未检查态）是唯一反馈，error toast
+ *  与它并出就是双重信号打架；手动检查的失败 toast 不变（checkOne）。
+ *  并发排队（P2-2）：绑定时恰有检查在跑不能直接 return 吞掉（绑定保存了
+ *  却没验证是静默漏洞），记下待验证键、当前检查结束（下方 watch 见
+ *  checkingKey 归零）后补发一次——单工具检查 force 幂等，重发无副作用 */
+let pendingVerifyKey: string | null = null
 async function verifyRepoBinding(key: string) {
-  if (checkingKey.value) return
+  if (checkingKey.value) {
+    pendingVerifyKey = key
+    return
+  }
   checkingKey.value = key
+  checkingFromVerify = true
   try {
     await store.checkUpdates(key)
   } catch {
-    // 失败已 toast，不能让 spinner 挂到兜底超时
+    // 校验失败静默（P2-3）：副文案是唯一反馈；但 spinner 不能挂着
     checkingKey.value = null
-    toasts.push(t("cli.checkFailed"), "error")
     return
   }
-  clearTimeout(checkingKeyTimer)
-  checkingKeyTimer = setTimeout(() => {
-    if (checkingKey.value) {
-      checkingKey.value = null
-      toasts.push(t("cli.checkFailed"), "error")
-    }
-  }, 15_000)
+  armCheckingFallback()
 }
+
+// P2-2 补发：当前检查结束（checkingKey 归零——结果落地 watch / 失败
+// catch / 15s 兜底都汇到这条）时补发排队的绑定验证。组件卸载后 watch 随
+// setup 作用域销毁，不会在域外重发
+watch(checkingKey, (now, prev) => {
+  if (prev && !now && pendingVerifyKey) {
+    const key = pendingVerifyKey
+    pendingVerifyKey = null
+    void verifyRepoBinding(key)
+  }
+})
 
 /** 仓库地址形状（引擎 parse_repo_url 的前端镜像校验，拦住明显误输；
  *  最终权威在引擎——解析不出只是不生效，不会存坏数据） */
