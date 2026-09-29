@@ -244,14 +244,13 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
 }
 
 /** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛）：启停/重启/打开已迁页头动作行，
- *  菜单收低频/破坏性——Finder 显示 / 终端打开 / 复制路径 / 编辑配置 /
- *  删除…（系统原生确认把关；复制路径与卡片右键同款静默复制） */
+ *  菜单收低频/破坏性——Finder 显示 / 终端打开 / 编辑配置 / 删除…
+ *  （复制路径走 CopyValue 就地交互不设菜单项，与工具域对称——§3.1） */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
       { type: "item", id: "reveal", label: t("detail.tipReveal") },
       { type: "item", id: "terminal", label: t("common.openInTerminal") },
-      { type: "item", id: "copy", label: t("ctx.copyPath") },
       { type: "separator" },
       { type: "item", id: "edit", label: t("detail.tipEdit") },
       { type: "separator" },
@@ -417,8 +416,8 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <!-- 项目详情态（v6 收敛）：对象级高频（启停/重启/打开/编辑）在页头动作行
-           与 ⋯ 菜单，TitleBar 只留 ⋯（Finder/终端/复制/编辑配置/删除…） -->
+      <!-- 项目详情态（v6 收敛）：对象级高频（启停/重启/打开）在页头动作行，
+           TitleBar 只留 ⋯（Finder/终端/编辑配置/删除…） -->
       <div v-if="detailTitle && detailStatus" class="flex shrink-0 items-center gap-0.5">
         <button type="button" class="icon-btn" :title="t('title.more')" @click="showDetailMoreMenu($event)">
           <MoreHorizontal class="h-4 w-4" />
