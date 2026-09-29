@@ -87,6 +87,9 @@ export function cliToolFixtures(): CliEntry[] {
         latest: "2.1.263",
         installed_at_ms: now - 10 * 24 * HOUR,
         agent_confidence: "known",
+        // Agent 元数据另一组形态：已登出（灰点）+ 读了配置但没有挂载（诚实空态）
+        login_state: false,
+        mcp_servers: [],
         attribution: { kind: "manual" },
       },
       status: "up_to_date",
@@ -105,6 +108,10 @@ export function cliToolFixtures(): CliEntry[] {
         latest: "0.50.0",
         installed_at_ms: now - 20 * 24 * HOUR,
         agent_confidence: "known",
+        // Agent 元数据（引擎 agent_meta 探测形状）：已登录 + MCP 挂载名单
+        // （含 noterm 自举形态——「已接入 NoTerm」徽标的数据源）
+        login_state: true,
+        mcp_servers: ["noterm", "exa", "playwright"],
         attribution: { kind: "unknown" },
       },
       status: "up_to_date",
