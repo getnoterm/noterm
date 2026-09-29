@@ -288,6 +288,71 @@ test.describe("工具域的 Agents 筛选项", () => {
   })
 })
 
+test.describe("Tools×Projects 依赖索引（跨域双向跳转）", () => {
+  test.beforeEach(async ({ app }) => {
+    await app.page.getByRole("button", { name: "工具", exact: true }).click()
+    await app.page.getByText("全部工具").click()
+    await expect(app.page.getByText("gh")).toBeVisible()
+  })
+
+  test("工具详情「被项目使用」→ 项目详情 →「本地工具」→ 工具详情，全程 App 编排瞬时落位", async ({
+    app,
+  }) => {
+    const { page } = app
+    // gh 详情：被项目使用区块（fixtures：demo-api 的依赖命中 gh）
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    await expect(page.getByText("被项目使用")).toBeVisible()
+    // 点击项目行 → 跨域切项目域并直达项目详情（无新形变命名，瞬时）
+    await page.locator("button").filter({ hasText: "演示 API 服务" }).click()
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveText("演示 API 服务")
+    // 项目段激活（域已切换）
+    await expect(page.getByRole("button", { name: "项目", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    // 同一索引的项目侧：本地工具区块（名 mono + 来源文字），点击回工具域直达详情
+    await expect(page.getByText("本地工具")).toBeVisible()
+    await page.locator('button[title="打开工具 gh 的详情"]').click()
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveText("gh")
+    await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    // 返回落在工具域清单
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await expect(page.getByText("全部工具")).toBeVisible()
+  })
+
+  test("版本历史时间线（v6 .tl 形态）：标记判定——最新（首位≠当前）/当前安装", async ({ app }) => {
+    const { page } = app
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    await expect(page.getByText("版本历史")).toBeVisible()
+    // 版本号与相对时间（2.98.0 在页头版本区也出现，用时间线独有的版本断言）
+    await expect(page.locator(".vt-cli-card").getByText("2.96.0")).toBeVisible()
+    await expect(page.locator(".vt-cli-card").getByText("16 天前")).toBeVisible()
+    // 标记各一枚：最新（首位 2.98.0 ≠ 当前 2.97.0）+ 当前安装（2.97.0 行）
+    await expect(page.getByText("最新", { exact: true })).toBeVisible()
+    await expect(page.getByText("当前安装", { exact: true })).toBeVisible()
+    // 新增详情形态进基准（UI-RULES §7.4）：滚到「被项目使用」起位，两区块 +
+    // 时间线 .tl 形态（色点/连线/标记）进帧——既有 cli-detail 视口盖不到这里
+    await page.getByText("被项目使用").scrollIntoViewIfNeeded()
+    await expect(page).toHaveScreenshot("cli-detail-dep-index.png")
+    // 无版本历史的工具（rg：cargo 源未配 history）不渲染区块——诚实降级
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("rg", { exact: true }) })
+      .click()
+    await expect(page.getByText("版本历史")).toHaveCount(0)
+  })
+})
+
 test.describe("工具详情增强（registry 元数据与文件事实）", () => {
   test.beforeEach(async ({ app }) => {
     await app.page.getByRole("button", { name: "工具", exact: true }).click()

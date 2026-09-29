@@ -12,7 +12,7 @@
  *
  * 未实现的命令直接 reject——漏 mock 会在测试里红出来，而不是静默 null。
  */
-import type { CliEntry } from "../src/lib/cliTypes"
+import type { CliEntry, ProjectLocalTools } from "../src/lib/cliTypes"
 import type { ServiceSnapshot } from "../src/lib/types"
 
 /** 浏览器侧可序列化的数据源（fixture 在测试里构造） */
@@ -20,6 +20,8 @@ export interface MockState {
   engineInfo: string
   projects: ServiceSnapshot[]
   cliTools: CliEntry[]
+  /** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；可选向后兼容） */
+  projectTools?: ProjectLocalTools[]
 }
 
 /**
@@ -98,7 +100,12 @@ export function installTauriMock(state: MockState): void {
       case "terminal_set_default":
         return null
       case "cli_snapshot":
-        return { tools: snapshot.cliTools, seq: cliSeq, scanning: false }
+        return {
+          tools: snapshot.cliTools,
+          seq: cliSeq,
+          scanning: false,
+          project_tools: snapshot.projectTools ?? [],
+        }
       case "cli_rescan":
         return true
       case "cli_fetch_help":
