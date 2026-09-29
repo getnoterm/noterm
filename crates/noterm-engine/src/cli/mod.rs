@@ -1980,6 +1980,52 @@ mod tests {
         );
     }
 
+    /// MCP server 误报的自愈链路（2026-09-28 真机裁决）：嗅探表删除 MCP
+    /// SDK 后，存量 Sniffed 条目（chrome-devtools-mcp / mysql-mcp-server 这类
+    /// 纯 MCP server）在下一轮扫描读到"依赖里只有 MCP SDK"的 package.json
+    /// → 扫描管线产出干净否定（Some(false)）→ 快照合并层把 Sniffed 降级为
+    /// None——不需要任何迁移，存量误报随重扫自愈
+    #[test]
+    fn mcp_only_package_downgrades_legacy_sniffed() {
+        let pkg: serde_json::Value = serde_json::from_str(
+            r#"{"name":"mysql-mcp-server","dependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#,
+        )
+        .unwrap();
+        // 扫描管线侧：MCP-only 依赖产出干净否定（嗅探表不再认 MCP SDK）
+        assert!(!agent::package_json_sniffed(&pkg));
+        assert_eq!(
+            agent::detect("mysql-mcp-server", Some("mysql-mcp-server"), Some(false)),
+            None,
+            "读到了包且依赖无 LLM SDK 精确命中 → 干净的 None"
+        );
+
+        // 合并侧：存量 Sniffed 遇上干净否定即降级
+        let state = CliState::new(None, None);
+        let mut old = tool("npm:mysql-mcp-server:mysql-mcp-server", "mysql-mcp-server");
+        old.source = CliSource::Npm;
+        old.package = Some("mysql-mcp-server".into());
+        old.agent_confidence = Some(AgentConfidence::Sniffed);
+        old.agent_sniffed = Some(true);
+        state.apply_scan(HashMap::from([(
+            "npm:mysql-mcp-server:mysql-mcp-server".into(),
+            old,
+        )]));
+        let mut fresh = tool("npm:mysql-mcp-server:mysql-mcp-server", "mysql-mcp-server");
+        fresh.source = CliSource::Npm;
+        fresh.package = Some("mysql-mcp-server".into());
+        // fresh 的信号是扫描管线的真实产出（上面断言过的 package_json_sniffed）
+        fresh.agent_sniffed = Some(agent::package_json_sniffed(&pkg));
+        state.apply_scan(HashMap::from([(
+            "npm:mysql-mcp-server:mysql-mcp-server".into(),
+            fresh,
+        )]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.agent_confidence,
+            None,
+            "MCP-only 的干净否定落地，存量误报随重扫自愈"
+        );
+    }
+
     /// serde 旧缓存兼容：无新字段（agent_confidence/file_size/code_signed/
     /// description/license/kind）的 cli-cache.json / cli-user.json 反序列化
     /// 不炸，新字段全为 None（additive 增量的回归锁）
