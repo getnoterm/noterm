@@ -61,14 +61,29 @@ async fn spawn_registry_stub() -> String {
     async fn npm_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        axum::Json(json!({ "version": "9.9.9", "description": "demo tool", "license": "MIT" }))
+        // 完整 registry doc 形状（P1 循环 B 起 latest 走 dist-tags、time 供版本历史）
+        axum::Json(json!({
+            "dist-tags": { "latest": "9.9.9" },
+            "description": "demo tool",
+            "license": "MIT",
+            "time": {
+                "created": "2020-01-01T00:00:00.000Z",
+                "9.9.8": "2026-09-01T00:00:00.000Z",
+                "9.9.9": "2026-09-20T00:00:00.000Z",
+                "modified": "2026-09-20T00:00:00.000Z"
+            }
+        }))
     }
     async fn crates_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        axum::Json(
-            json!({ "crate": { "max_stable_version": "1.2.3", "description": "a crate", "license": "Apache-2.0" } }),
-        )
+        axum::Json(json!({
+            "crate": { "max_stable_version": "1.2.3", "description": "a crate", "license": "Apache-2.0" },
+            "versions": [
+                { "num": "1.1.0", "created_at": "2026-08-01T00:00:00.000Z" },
+                { "num": "1.2.3", "created_at": "2026-09-10T00:00:00.000Z" }
+            ]
+        }))
     }
     async fn brew_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
@@ -84,7 +99,7 @@ async fn spawn_registry_stub() -> String {
         axum::Json(json!({ "version": "4.8.0.123,4.8.0" }))
     }
     let app = Router::new()
-        .route("/npm/{pkg}/latest", get(npm_latest))
+        .route("/npm/{pkg}", get(npm_latest))
         .route("/crates/{pkg}", get(crates_latest))
         .route("/formula/{pkg}", get(brew_latest))
         .route("/cask/{pkg}", get(cask_latest));
@@ -168,6 +183,12 @@ async fn registry_adapters_query_stub() {
     assert_eq!(npm_meta.version, "9.9.9");
     assert_eq!(npm_meta.description.as_deref(), Some("demo tool"));
     assert_eq!(npm_meta.license.as_deref(), Some("MIT"));
+    // 版本历史（P1 循环 B）：time 对象 → 排除元键、时间倒序
+    let hist = npm_meta.history.expect("npm doc 带 time → 有历史");
+    assert_eq!(hist.len(), 2);
+    assert_eq!(hist[0].version, "9.9.9");
+    assert_eq!(hist[1].version, "9.9.8");
+    assert!(hist[0].iso_time.starts_with("2026-09-20"));
     let cargo = registry
         .fetch_latest(&VersionSource::CratesIo, &["bar".to_string()])
         .await;
@@ -175,6 +196,9 @@ async fn registry_adapters_query_stub() {
     assert_eq!(cargo_meta.version, "1.2.3");
     assert_eq!(cargo_meta.description.as_deref(), Some("a crate"));
     assert_eq!(cargo_meta.license.as_deref(), Some("Apache-2.0"));
+    let hist = cargo_meta.history.expect("crates versions 数组 → 有历史");
+    assert_eq!(hist[0].version, "1.2.3", "created_at 倒序");
+    assert_eq!(hist[1].version, "1.1.0");
     let brew = registry
         .fetch_latest(&VersionSource::BrewApi, &["gh".to_string()])
         .await;
@@ -182,6 +206,9 @@ async fn registry_adapters_query_stub() {
     assert_eq!(brew_meta.version, "4.5.6");
     assert_eq!(brew_meta.description.as_deref(), Some("a formula"));
     assert_eq!(brew_meta.license.as_deref(), Some("MIT"));
+    // 降级表：brew formula/cask API 无逐版发布时间 → history 恒 None
+    //（前端不渲染时间线——不拿安装时间冒充发布时间）
+    assert_eq!(brew_meta.history, None);
     // cask 走姊妹端点，逗号重打包序号归一（与扫描侧同口径）；cask API 无
     // desc/license 字段 → None（引擎侧保旧值）
     let cask = registry
@@ -191,6 +218,7 @@ async fn registry_adapters_query_stub() {
     assert_eq!(cask_meta.version, "4.8.0.123");
     assert_eq!(cask_meta.description, None);
     assert_eq!(cask_meta.license, None);
+    assert_eq!(cask_meta.history, None, "cask 无逐版时间，诚实降级");
     // 无版本来源的工具（standalone 无仓库地址）在引擎侧 version_source 就
     // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
@@ -252,7 +280,7 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
     let hits = Arc::new(AtomicUsize::new(0));
     let h = Arc::clone(&hits);
     let app = Router::new().route(
-        "/npm/{pkg}/latest",
+        "/npm/{pkg}",
         get(move |_p: axum::extract::Path<String>| {
             let h = Arc::clone(&h);
             async move {
@@ -296,6 +324,8 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         mcp_servers: None,
         description: None,
         license: None,
+        version_history: None,
+        used_by: None,
         attribution: noterm_engine::Attribution::unknown(),
     });
 
@@ -436,7 +466,7 @@ async fn install_report_trims_and_caps_fields() {
 #[tokio::test]
 async fn fetch_latest_three_state_semantics() {
     let app = Router::new().route(
-        "/npm/{pkg}/latest",
+        "/npm/{pkg}",
         get(
             |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
                 match pkg.as_str() {
@@ -447,7 +477,7 @@ async fn fetch_latest_three_state_semantics() {
                     "gone" => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()),
                     _ => (
                         axum::http::StatusCode::OK,
-                        "{\"version\":\"9.9.9\"}".to_string(),
+                        "{\"dist-tags\":{\"latest\":\"9.9.9\"}}".to_string(),
                     ),
                 }
             },
@@ -510,12 +540,14 @@ async fn check_latest_failure_preserves_known_latest() {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: noterm_engine::Attribution::unknown(),
         }
     }
 
     let app = Router::new().route(
-        "/npm/{pkg}/latest",
+        "/npm/{pkg}",
         get(
             |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
                 match pkg.as_str() {
@@ -526,7 +558,7 @@ async fn check_latest_failure_preserves_known_latest() {
                     "gone" => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()),
                     _ => (
                         axum::http::StatusCode::OK,
-                        "{\"version\":\"9.9.9\"}".to_string(),
+                        "{\"dist-tags\":{\"latest\":\"9.9.9\"}}".to_string(),
                     ),
                 }
             },
@@ -603,7 +635,7 @@ async fn check_latest_failure_preserves_known_latest() {
 #[tokio::test]
 async fn check_latest_once_carries_description_and_license() {
     let app = Router::new().route(
-        "/npm/{pkg}/latest",
+        "/npm/{pkg}",
         get(
             |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
                 match pkg.as_str() {
@@ -611,11 +643,11 @@ async fn check_latest_once_carries_description_and_license() {
                     // 无简介的包）→ 引擎侧保旧值
                     "plain" => (
                         axum::http::StatusCode::OK,
-                        "{\"version\":\"2.0.0\"}".to_string(),
+                        "{\"dist-tags\":{\"latest\":\"2.0.0\"}}".to_string(),
                     ),
                     _ => (
                         axum::http::StatusCode::OK,
-                        "{\"version\":\"3.0.0\",\"description\":\"a tool\",\"license\":\"MIT\"}"
+                        "{\"dist-tags\":{\"latest\":\"3.0.0\"},\"description\":\"a tool\",\"license\":\"MIT\"}"
                             .to_string(),
                     ),
                 }
@@ -657,6 +689,8 @@ async fn check_latest_once_carries_description_and_license() {
         mcp_servers: None,
         description: Some("旧简介".into()),
         license: Some("MIT".into()),
+        version_history: None,
+        used_by: None,
         attribution: noterm_engine::Attribution::unknown(),
     };
     let mut rich = plain.clone();

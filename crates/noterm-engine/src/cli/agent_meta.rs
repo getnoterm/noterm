@@ -363,6 +363,8 @@ KEY = "v"
                 mcp_servers: None,
                 description: None,
                 license: None,
+                version_history: None,
+                used_by: None,
                 attribution: Attribution::unknown(),
             };
         let mut tools = HashMap::from([
@@ -461,6 +463,8 @@ KEY = "v"
                 code_signed: None,
                 description: None,
                 license: None,
+                version_history: None,
+                used_by: None,
                 attribution: Attribution::unknown(),
                 login_state: None,
                 mcp_servers: None,
