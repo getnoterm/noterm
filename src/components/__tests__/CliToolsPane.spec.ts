@@ -1466,6 +1466,143 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     expect(unbound.text()).not.toContain(t("cli.repoNoResult"))
     unbound.unmount()
   })
+
+  it("绑定时恰有检查在跑：验证排队，当前检查落地后补发（P2-2）", async () => {
+    // 单工具检查是全局单槽（checkingKey）：A 的手动检查在跑时保存 B 的
+    // 仓库绑定——验证必须排队等 A 落地后补发，不能被在跑的检查吞掉
+    //（吞掉即"绑定保存了却没验证"的静默漏洞）
+    const a = entry() // npm:demo:demo，checkable → 手动检查可发起
+    const b = repoEntry() // standalone 无源 → 仓库行可绑定
+    const snap = { tools: [a, b], seq: 1, running_actions: {} } as CliSnapshot
+    vi.mocked(api.cliSnapshot).mockImplementation(async () => structuredClone(snap) as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // A 的手动检查（卡片 ⟳）：在跑、不落地
+    await wrapper.find(".control-btn").trigger("click")
+    await flushPromises()
+    expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
+    expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("npm:demo:demo")
+
+    // 检查未落地时保存 B 的仓库绑定：绑定落库，验证排队（尚未补发）
+    const bCard = wrapper.findAll("article")[1]
+    await bCard.trigger("click")
+    await wrapper
+      .findAll("button")
+      .find((btn) => btn.text() === t("cli.repoHint"))
+      ?.trigger("click")
+    const input = wrapper.find(`input[placeholder="${t("cli.repoHint")}"]`)
+    await input.setValue("github.com/any/tman")
+    await input.trigger("keydown.enter")
+    await flushPromises()
+    expect(api.cliSetUser).toHaveBeenCalledWith("bin:tman:/Users/x/.local/bin", {
+      repo_url: "github.com/any/tman",
+    })
+    expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
+
+    // A 的检查落地（checked_at 刷新）→ 排队的 B 绑定验证补发
+    snap.seq = 2
+    snap.tools[0].tool.checked_at_ms = 1_234
+    await store.refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliCheckUpdates).toHaveBeenCalledTimes(2)
+    expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("bin:tman:/Users/x/.local/bin")
+    wrapper.unmount()
+  })
+
+  it("失败反馈分路：校验失败静默（副文案唯一反馈）、手动失败 toast（P2-3）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry(), repoEntry()],
+      seq: 1,
+    } as CliSnapshot)
+    vi.mocked(api.cliCheckUpdates).mockRejectedValue(new Error("net down"))
+    const store = useCliToolsStore()
+    await store.init()
+    const toasts = useToastsStore()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 手动检查失败：error toast 保留（点检查必须有可见反馈）
+    await wrapper.find(".control-btn").trigger("click")
+    await flushPromises()
+    expect(toasts.items).toHaveLength(1)
+    expect(toasts.items[0].kind).toBe("error")
+
+    // 绑定校验路径失败：不 toast——校验是探索性的，失败是合法结果，
+    // error toast 与仓库格副文案并出就是双重信号打架
+    await wrapper.findAll("article")[1].trigger("click")
+    await wrapper
+      .findAll("button")
+      .find((btn) => btn.text() === t("cli.repoHint"))
+      ?.trigger("click")
+    const input = wrapper.find(`input[placeholder="${t("cli.repoHint")}"]`)
+    await input.setValue("github.com/any/tman")
+    await input.trigger("keydown.enter")
+    await flushPromises()
+    expect(api.cliCheckUpdates).toHaveBeenCalledTimes(2)
+    // 校验失败不再加 toast（仍只有手动那条）
+    expect(toasts.items).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it("15s 兜底熄火分路：手动超时 toast、校验超时静默（P2-3）", async () => {
+    vi.useFakeTimers()
+    try {
+      const snap = {
+        tools: [entry(), repoEntry()],
+        seq: 1,
+        running_actions: {},
+      } as CliSnapshot
+      vi.mocked(api.cliSnapshot).mockImplementation(
+        async () => structuredClone(snap) as CliSnapshot,
+      )
+      const store = useCliToolsStore()
+      await store.init()
+      const toasts = useToastsStore()
+      const pushSpy = vi.spyOn(toasts, "push")
+      const wrapper = mount(CliToolsPane, {
+        props: { search: "", filter: "all", viewForm: "card" },
+        attachTo: document.body,
+      })
+      await flushPromises()
+
+      // 手动检查不落地：15s 兜底熄火 + error toast
+      await wrapper.find(".control-btn").trigger("click")
+      await flushPromises()
+      vi.advanceTimersByTime(15_000)
+      await flushPromises()
+      expect(pushSpy).toHaveBeenCalledWith(t("cli.checkFailed"), "error")
+
+      // 绑定校验同样不落地：兜底熄火但静默（副文案是唯一反馈）
+      pushSpy.mockClear()
+      await wrapper.findAll("article")[1].trigger("click")
+      await flushPromises()
+      await wrapper
+        .findAll("button")
+        .find((btn) => btn.text() === t("cli.repoHint"))
+        ?.trigger("click")
+      await flushPromises()
+      const input = wrapper.find(`input[placeholder="${t("cli.repoHint")}"]`)
+      await input.setValue("github.com/any/tman")
+      await input.trigger("keydown.enter")
+      await flushPromises()
+      expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("bin:tman:/Users/x/.local/bin")
+      vi.advanceTimersByTime(15_000)
+      await flushPromises()
+      expect(pushSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("版本历史时间线（v6 .tl 形态）", () => {

@@ -742,7 +742,11 @@ impl Engine {
             Ok(()) => {
                 // 清单即时移除（人工层保留：重装回来配置还在，与卸载语义一致）
                 self.cli.remove_tool(key);
-                // 重扫收尾（与卸载动作同链路：used_by 等派生索引一并重算）
+                // 重扫收尾（与卸载动作同链路：used_by 等派生索引一并重算）。
+                // 已知边界（评审 P2-4，窄竞态暂不修）：若删除瞬间恰有一轮扫描
+                // 在途，其 apply_scan 可能带着"已入 Trash 之前的盘点"把条目
+                // 重植回来（幽灵条目），下一轮扫描自然清掉——只影响一次刷新
+                // 的显示，文件本身不会被复活，不构成数据问题
                 self.run_cli_scan().await;
                 Ok(())
             }
@@ -872,7 +876,10 @@ impl Engine {
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
-                return Err(format!("命令执行超时（{timeout_secs} 秒）：{cmd}"));
+                return Err(format!(
+                    "命令执行超时（{}）：{cmd}",
+                    humanize_timeout_secs(timeout_secs)
+                ));
             }
             crate::cli::scan::ChildRun::SpawnFailed(e) => return Err(format!("无法执行命令：{e}")),
         };
@@ -916,7 +923,11 @@ impl Engine {
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
-                return Err(format!("{} 执行超时（{timeout_secs} 秒）", cmd.program));
+                return Err(format!(
+                    "{} 执行超时（{}）",
+                    cmd.program,
+                    humanize_timeout_secs(timeout_secs)
+                ));
             }
             crate::cli::scan::ChildRun::SpawnFailed(e) => {
                 return Err(format!("无法启动 {}：{e}", cmd.program));
@@ -1762,6 +1773,17 @@ fn short_detail(s: &str) -> String {
     s.chars().take(160).collect()
 }
 
+/// 超时秒数的人话表述（P2-5①）：整分钟用分钟（180 → "3 分钟"——超时参数
+/// 化后文案一度回退成"180 秒"），不足/非整分钟保留秒。两处超时报错
+/// （spawn_shell_command / spawn_cli_action）共用，改措辞只动这里。
+fn humanize_timeout_secs(secs: u64) -> String {
+    if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{} 分钟", secs / 60)
+    } else {
+        format!("{secs} 秒")
+    }
+}
+
 /// 进程组内任一成员的工作目录是否与项目路径吻合（接管身份核验）。
 /// spawn 时以项目路径为 cwd 启动，目录即身份；lsof 无匹配时返回 false。
 fn group_cwd_matches(pgid: u32, path: &str) -> bool {
@@ -1814,6 +1836,18 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         panic!("等待状态超时");
+    }
+
+    /// 超时文案人话化（P2-5①）：整分钟用分钟（180 → "3 分钟"，参数化后
+    /// 一度回退成"180 秒"），不足/非整分钟保留秒
+    #[test]
+    fn humanize_timeout_secs_prefers_minutes() {
+        assert_eq!(humanize_timeout_secs(180), "3 分钟");
+        assert_eq!(humanize_timeout_secs(300), "5 分钟");
+        assert_eq!(humanize_timeout_secs(60), "1 分钟");
+        assert_eq!(humanize_timeout_secs(30), "30 秒");
+        assert_eq!(humanize_timeout_secs(10), "10 秒");
+        assert_eq!(humanize_timeout_secs(90), "90 秒", "非整分钟不硬凑");
     }
 
     #[tokio::test(flavor = "multi_thread")]
