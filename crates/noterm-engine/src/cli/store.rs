@@ -82,7 +82,6 @@ mod tests {
                 cask: false,
                 installed_at_ms: Some(1),
                 agent_confidence: None,
-                agent_sniffed: None,
                 file_size: None,
                 code_signed: None,
                 description: None,
