@@ -510,6 +510,14 @@ impl Engine {
             .apply_scan(tools.into_iter().map(|t| (t.key.clone(), t)).collect());
     }
 
+    /// NOTERM_SEED_DEMO 未设时的启动净化：清掉历史验收会话烙进档的 `demo:`
+    /// 前缀假条目——演示条目只在带 env 的会话里存在（seed 后跨扫描保留），
+    /// 无 env 的会话（含正式包）不能让假数据混在真实清单里。壳 setup 在
+    /// 首扫前调用。返回是否清掉了条目。
+    pub fn purge_cli_demo(&self) -> bool {
+        self.cli.purge_demo_entries()
+    }
+
     /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
     /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
     pub async fn run_cli_scan(self: Arc<Self>) {
@@ -2105,5 +2113,22 @@ mod tests {
         // registry 元数据演示（详情简介行/License 行）
         assert!(by_name("gh").tool.description.is_some());
         assert_eq!(by_name("gh").tool.license.as_deref(), Some("MIT"));
+    }
+
+    /// 启动净化（2026-09-28 真机反馈）：无 env 会话必须能清掉带 env 会话
+    /// 烙进档的演示条目；env 在时 seed 行为不变（上方九件套断言即回归锁）
+    #[test]
+    fn purge_cli_demo_clears_seed_entries_idempotently() {
+        let engine = Engine::new(None);
+        engine.seed_cli_demo();
+        assert_eq!(engine.cli_snapshot().tools.len(), 9);
+        assert!(engine.purge_cli_demo());
+        assert!(
+            engine.cli_snapshot().tools.is_empty(),
+            "净化后清单里没有任何 demo 条目"
+        );
+        // 幂等：重复净化无条目可清（返回 false）
+        assert!(!engine.purge_cli_demo());
+        assert!(engine.cli_snapshot().tools.is_empty());
     }
 }

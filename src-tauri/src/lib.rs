@@ -747,6 +747,12 @@ pub fn run() {
                 // 演示 CLI 工具（demo: 前缀键，跨真实扫描保留）：
                 // 全来源/状态/多 bin/归因形态各一，供工具域与二期动作验收
                 engine.seed_cli_demo();
+            } else {
+                // 无 env 的会话（含正式包）：首扫前清掉历史验收会话烙进
+                // cli-cache.json 的 demo: 前缀假条目——演示条目只在带 env 的
+                // 会话存在，不能永久混进真实清单（2026-09-28 真机踩过）。
+                // 缓存层与内存态都清；无 demo 条目时幂等不动档。
+                engine.purge_cli_demo();
             }
 
             // 退出清理：Ctrl+C（SIGINT）/ kill（SIGTERM）时先停掉全部托管服务再退出，
