@@ -1035,6 +1035,45 @@ impl CliState {
         true
     }
 
+    /// 启动净化：清除全部 `demo:` 前缀的演示条目（NOTERM_SEED_DEMO 未设时
+    /// setup 阶段、首扫前调用）。seed_cli_demo 注入的假条目在带 env 的会话里
+    /// 设计为跨扫描保留，会烙进 cli-cache.json——env 不在的后续会话（含正式
+    /// 包）不能让验收假数据混在真实清单里（首扫前 UI 已从缓存呈现清单，等
+    /// 首扫落地才清会漏出假数据）。缓存层与内存态都清；人工层 cli-user.json
+    /// 理论上不会有 demo 键，发现即一并清。返回是否清掉了条目（无 demo 条目
+    /// 时幂等：不动档、不广播）。
+    pub fn purge_demo_entries(&self) -> bool {
+        let mut changed = false;
+        {
+            // 锁序铁律：tools → last_logs / user（与 apply_scan / set_user 同向）
+            let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            let before = tools.len();
+            tools.retain(|k, _| !k.starts_with("demo:"));
+            if tools.len() != before {
+                changed = true;
+                // 消失工具的动作输出留档一并清（内存驻留不比工具活得久）
+                self.last_logs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|k, _| !k.starts_with("demo:"));
+            }
+        }
+        {
+            let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
+            let before = user.len();
+            user.retain(|k, _| !k.starts_with("demo:"));
+            if user.len() != before {
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_cache();
+            self.persist_user();
+            self.bump();
+        }
+        changed
+    }
+
     /// 消失工具的同名真身认领旧人工层配置：只填空缺字段（note/归因/仓库/
     /// 自定义命令），布尔标记只在旧值为真时带入。认领方覆盖身份键变更的
     /// 旧键与被收编的 pending 存根键两种来源；认领目标在多个同名真身间
@@ -1649,6 +1688,70 @@ mod tests {
         let snap = state.snapshot();
         assert_eq!(snap.tools.len(), 1);
         assert_eq!(snap.tools[0].tool.name, "gh");
+    }
+
+    /// 启动净化（2026-09-28 真机反馈）：带 env 的验收会话把 demo: 假条目烙进
+    /// cli-cache.json 后，无 env 的后续会话必须在首扫前清掉——真实数据保留、
+    /// 人工层 demo 键（理论不会有，防御性清理）一并清；无 demo 条目时幂等
+    #[test]
+    fn purge_demo_entries_clears_seed_data_and_keeps_real() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+        // 真实条目 + 验收会话烙进档的 demo 条目（= 带 env 会话首轮扫描后的
+        // 缓存终态：真扫描结果 + keep_demo 保留的演示条目并存）
+        let mut real = tool("brew:gh", "gh");
+        real.source = CliSource::Homebrew;
+        real.package = Some("gh".into());
+        state.apply_scan_with(
+            HashMap::from([
+                ("brew:gh".into(), real),
+                ("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh")),
+            ]),
+            true,
+        );
+        // demo 键上的人工层配置（防御性清理的清理对象）+ 真实键的正常配置
+        assert!(state.set_user(
+            "demo:brew:gh:gh",
+            CliUserPatch {
+                note: Some("假数据".into()),
+                ..Default::default()
+            },
+        ));
+        assert!(state.set_user(
+            "brew:gh",
+            CliUserPatch {
+                note: Some("真工具".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(state.snapshot().tools.len(), 2);
+
+        // 无 env 会话的启动净化
+        assert!(state.purge_demo_entries());
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1, "demo 清掉，真实条目保留");
+        assert_eq!(snap.tools[0].tool.key, "brew:gh");
+        // 人工层 demo 键一并清，真实键不受影响
+        let user: store::CliUserFile =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("user.json")).unwrap()).unwrap();
+        assert!(!user.entries.contains_key("demo:brew:gh:gh"));
+        assert!(user.entries.contains_key("brew:gh"));
+        // 净化落档：重建实例后假数据不再复活
+        let state2 = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+        let keys: Vec<String> = state2
+            .snapshot()
+            .tools
+            .iter()
+            .map(|e| e.tool.key.clone())
+            .collect();
+        assert_eq!(keys, vec!["brew:gh".to_string()]);
+
+        // 幂等：无 demo 条目时不动档不广播
+        let seq = state2.snapshot().seq;
+        assert!(!state2.purge_demo_entries());
+        assert_eq!(state2.snapshot().seq, seq);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
