@@ -138,4 +138,39 @@ mod tests {
         let json = serde_json::to_string(&entry).unwrap();
         assert_eq!(json, "{}", "全默认条目序列化为空对象，存档不膨胀");
     }
+
+    /// 旧档兼容（2026-09-29 used_by 形状升级）：P1 循环 B 修复前的
+    /// cli-cache.json 里 used_by 是纯名字符串数组——untagged 反序列化收进
+    /// Name 形态（id 未知，跳转按名兜底），不拒档不丢数据；同批也能混读
+    /// 新旧两种元素形态（additive）
+    #[test]
+    fn cache_loads_legacy_string_used_by() {
+        let json = r#"{
+            "version": 1,
+            "tools": [{
+                "key": "npm:esbuild:esbuild",
+                "name": "esbuild",
+                "path": "/bin/esbuild",
+                "source": "npm",
+                "used_by": ["旧档项目", {"id": "p2", "name": "新档项目"}]
+            }]
+        }"#;
+        let cache: CliCacheFile = serde_json::from_str(json).unwrap();
+        assert_eq!(cache.tools.len(), 1);
+        assert_eq!(
+            cache.tools[0].used_by,
+            Some(vec![
+                crate::cli::UsedByProject::Name("旧档项目".into()),
+                crate::cli::UsedByProject::Project {
+                    id: "p2".into(),
+                    name: "新档项目".into()
+                },
+            ]),
+            "旧名字符串进 Name 形态、新对象进 Project 形态，同批混读"
+        );
+        assert_eq!(
+            cache.tools[0].used_by.as_deref().unwrap()[0].name(),
+            "旧档项目"
+        );
+    }
 }
