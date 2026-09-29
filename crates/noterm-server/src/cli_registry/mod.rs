@@ -32,24 +32,47 @@ const CONCURRENCY: usize = 4;
 /// （路由错配/恶意服务）最多耗这么多内存，超出按本次失败处理
 pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// 单包注册表元数据：版本 + additive 的简介/License（Agents 模块 P0 起
-/// 适配器一并解析，查不到的字段为 None——由引擎侧保旧值）。
+/// 版本历史条数上限：时间线区块 8 条封顶（v6 .tl 形态），适配器在此截断——
+/// 减少回填与落盘体积
+pub(crate) const HISTORY_CAP: usize = 8;
+
+/// 单包注册表元数据：版本 + additive 的简介/License + 版本历史（P1 循环 B
+/// 起 npm/crates.io 适配器一并解析；查不到的字段为 None——latest/description/
+/// license 由引擎侧按各自语义落值，history 与 latest 同批覆盖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageMeta {
     pub version: String,
     pub description: Option<String>,
     pub license: Option<String>,
+    /// 逐版发布历史（(版本, ISO 时间) → 时间倒序前 HISTORY_CAP 条）。
+    /// brew 与 git 源没有逐版发布时间，恒 None——不拿安装时间冒充发布时间
+    pub history: Option<Vec<noterm_engine::VersionPoint>>,
 }
 
 impl PackageMeta {
-    /// 只有版本的元数据（githost 等无简介/License 通道的源）
+    /// 只有版本的元数据（githost 等无简介/License/历史通道的源）
     pub fn version_only(version: String) -> Self {
         Self {
             version,
             description: None,
             license: None,
+            history: None,
         }
     }
+}
+
+/// (版本, ISO 时间) 对 → 时间倒序、版本去重、截前 HISTORY_CAP 条的发布
+/// 历史。同源时间字符串格式统一（npm `…Z` 毫秒形 / crates.io `…Z` 微秒形），
+/// 字典序即时间序；空输入返回空向量
+pub(crate) fn recent_history(pairs: Vec<(String, String)>) -> Vec<noterm_engine::VersionPoint> {
+    let mut pairs = pairs;
+    pairs.sort_by(|a, b| b.1.cmp(&a.1));
+    pairs.dedup_by(|a, b| a.0 == b.0);
+    pairs.truncate(HISTORY_CAP);
+    pairs
+        .into_iter()
+        .map(|(version, iso_time)| noterm_engine::VersionPoint { version, iso_time })
+        .collect()
 }
 
 /// 单项查询结果三分：`Some(Some(meta))` = 查到；`Some(None)` = 确认不存在
@@ -227,6 +250,7 @@ mod tests {
                     version: "1.0.0".to_string(),
                     description: Some("demo".to_string()),
                     license: Some("MIT".to_string()),
+                    history: None,
                 })),
                 "gone" => Some(None),
                 _ => None,

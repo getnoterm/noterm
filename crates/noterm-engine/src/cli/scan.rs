@@ -343,6 +343,11 @@ pub async fn full_scan(
                     mcp_servers: None,
                     description: None,
                     license: None,
+                    // 版本历史（server 查询产物）与 used_by（dep_index 挂载）
+                    // 同样不在扫描产出：前者保旧、后者由 run_cli_scan 的
+                    // dep_index 接线挂到 fresh 上
+                    version_history: None,
+                    used_by: None,
                     attribution,
                 },
             )

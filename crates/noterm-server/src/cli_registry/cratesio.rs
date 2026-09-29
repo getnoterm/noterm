@@ -1,10 +1,13 @@
 //! crates.io 适配器：`GET {base}/<crate>` →
-//! `{"crate": {"max_stable_version": "…", "description": "…", "license": "…"}}`。
+//! `{"crate": {"max_stable_version": "…", "description": "…", "license": "…"},
+//!    "versions": [{"num": "…", "created_at": "…"}, …]}`。
 //! crates.io 政策要求请求带 User-Agent（Registry 构造 client 时已统一设置）。
+//! versions 数组的 (num, created_at) 即逐版发布历史——时间倒序取最近
+//! [`HISTORY_CAP`] 条（数组顺序不假设，按 created_at 排）。
 
 use std::collections::HashMap;
 
-use super::{PackageMeta, bounded_fetch, read_body_capped};
+use super::{PackageMeta, bounded_fetch, read_body_capped, recent_history};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
@@ -34,12 +37,48 @@ pub(crate) async fn fetch(
                 .as_str()
                 .or_else(|| class["newest_version"].as_str())?
                 .to_string();
+            let history = body["versions"].as_array().map(|versions| {
+                let pairs: Vec<(String, String)> = versions
+                    .iter()
+                    .filter_map(|v| {
+                        Some((
+                            v["num"].as_str()?.to_string(),
+                            v["created_at"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect();
+                recent_history(pairs)
+            });
             Some(Some(PackageMeta {
                 version,
                 description: class["description"].as_str().map(str::to_string),
                 license: class["license"].as_str().map(str::to_string),
+                history: history.filter(|h| !h.is_empty()),
             }))
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// versions 数组 → 时间线：created_at 倒序（输入乱序）、8 条封顶
+    #[test]
+    fn versions_array_becomes_capped_desc_history() {
+        let mut pairs: Vec<(String, String)> = (1..=10)
+            .map(|i| {
+                (
+                    format!("0.{i}.0"),
+                    format!("2026-02-{:02}T08:00:00.123456Z", i),
+                )
+            })
+            .collect();
+        pairs.reverse();
+        let hist = recent_history(pairs);
+        assert_eq!(hist.len(), 8);
+        assert_eq!(hist[0].version, "0.10.0", "最新在前");
+        assert_eq!(hist[7].version, "0.3.0");
+    }
 }

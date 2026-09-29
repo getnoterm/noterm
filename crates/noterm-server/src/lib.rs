@@ -463,6 +463,10 @@ fn merge_latest(
                         latest: Some(pm.version.clone()),
                         description: pm.description.clone(),
                         license: pm.license.clone(),
+                        // 版本历史与 latest 同批同真相源：查到即写（覆盖）；
+                        // 404 分支 default() 的 history=None 同样覆盖——
+                        // 源没了/不存在时留着旧时间线是撒谎
+                        history: pm.history.clone(),
                     },
                     None => noterm_engine::CliRegistryMeta::default(),
                 },

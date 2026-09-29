@@ -16,6 +16,7 @@ pub mod action;
 pub mod agent;
 pub mod agent_meta;
 pub mod attribution;
+pub mod dep_index;
 pub mod scan;
 pub mod status;
 pub mod store;
@@ -237,6 +238,16 @@ pub enum ManualAttribution {
     },
 }
 
+/// 注册表的逐版发布记录（npm registry doc 的 `time` 对象 / crates.io 的
+/// `versions` 数组；brew 与 git 源无逐版时间，不产出——不拿安装时间冒充
+/// 发布时间）。server 查回后随 [`CliState::set_meta`] 写入工具条目
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPoint {
+    pub version: String,
+    /// 发布时间（ISO 8601 字符串原样保存；相对时间由前端计算）
+    pub iso_time: String,
+}
+
 /// 扫描事实（cli-cache.json 的条目；全部可再生，删档重扫即恢复）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliTool {
@@ -311,6 +322,18 @@ pub struct CliTool {
     /// 注册表许可证（同 description）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// 注册表版本历史（server 查回后经 [`CliState::set_meta`] 写入，**检查时
+    /// 覆盖**——与 latest 同批同 TTL：查询失败缺席保旧、404 与"源无逐版时间"
+    /// 都归 None。扫描不产出此字段（apply_scan 保旧，同 description）。
+    /// brew / git 源恒 None——前端不渲染区块（诚实降级）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_history: Option<Vec<VersionPoint>>,
+    /// 使用该工具（作为项目依赖）的已登记项目名（Tools×Projects 依赖索引，
+    /// 见 dep_index.rs）：每轮扫描由引擎在 apply_scan 前挂在 fresh 上重算
+    /// **整轮覆盖**（与 agent_meta 同语义非保旧——项目增删改后走下一轮扫描，
+    /// MVP 不做实时）。None = 没有已登记项目使用它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Vec<String>>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -402,12 +425,25 @@ pub struct CliEntry {
 /// latest 三态语义与 [`CliState::set_latest`] 一致：`Some(v)` = 查到；
 /// `None` = 确认不存在（404 等明确否定，覆盖为"未检查"）。description /
 /// license 的 None = 本次未拿到（失败/字段缺失）——**保旧值**，不用空值
-/// 抹掉已知的简介。
+/// 抹掉已知的简介。history 与 latest 同批**覆盖**：查到即写、404 归 None
+/// （版本历史是查询产物而非独立事实，跟 latest 走同一真相源）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliRegistryMeta {
     pub latest: Option<String>,
     pub description: Option<String>,
     pub license: Option<String>,
+    pub history: Option<Vec<VersionPoint>>,
+}
+
+/// Tools×Projects 依赖索引的项目侧视图（快照携带，前端项目详情「本地工具」
+/// 区块的数据源）。每轮扫描重算（dep_index.rs）；项目增删改后的更新走
+/// 下一轮扫描——MVP 不做实时
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectLocalTools {
+    pub project_id: String,
+    pub project_name: String,
+    /// 该项目依赖里命中全局清单的工具：(身份键, 显示名)，名称序
+    pub tools: Vec<(String, String)>,
 }
 
 /// 全量快照（清单域小，事件后整拉即可，不做增量协议）
@@ -419,6 +455,8 @@ pub struct CliSnapshot {
     pub scanning: bool,
     /// 进行中的动作（key → 动作；UI 局部 spinner 与禁用态依据，二期）
     pub running_actions: HashMap<String, action::CliAction>,
+    /// Tools×Projects 依赖索引的项目侧视图（每轮扫描重算；见 ProjectLocalTools）
+    pub project_tools: Vec<ProjectLocalTools>,
 }
 
 /// 清单变更事件：载荷只有 seq，消费方收到后拉全量快照
@@ -472,6 +510,8 @@ pub struct CliState {
     last_logs: StdMutex<HashMap<String, CliActionLog>>,
     seq: AtomicU64,
     scanning: AtomicBool,
+    /// Tools×Projects 依赖索引的项目侧视图（扫描轮重算；derived 数据不落盘）
+    project_tools: StdMutex<Vec<ProjectLocalTools>>,
     /// 进行中的动作（二期更新/卸载；UI 局部 spinner 依据）
     pub(crate) active_actions: action::ActiveActions,
     cache_path: Option<PathBuf>,
@@ -506,6 +546,7 @@ impl CliState {
             last_logs: StdMutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
+            project_tools: StdMutex::new(Vec::new()),
             active_actions: action::ActiveActions::default(),
             cache_path,
             user_path,
@@ -716,7 +757,25 @@ impl CliState {
             seq: self.seq.load(Ordering::SeqCst),
             scanning: self.scanning.load(Ordering::SeqCst),
             running_actions: self.active_actions.snapshot(),
+            project_tools: self
+                .project_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         }
+    }
+
+    /// Tools×Projects 依赖索引的项目侧视图写入（run_cli_scan 每轮调用；
+    /// derived 数据不落盘）。值变化才广播——同轮 apply_scan 通常也会 bump，
+    /// 这里只在"清单没变但项目索引变了"（如新登记项目带依赖）时补一枪事件
+    pub fn set_project_tools(&self, project_tools: Vec<ProjectLocalTools>) {
+        let mut slot = self.project_tools.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == project_tools {
+            return;
+        }
+        *slot = project_tools;
+        drop(slot);
+        self.bump();
     }
 
     /// 人工层写入（仅 GUI 走到；无 HTTP/MCP 入口）；true = 找到了工具。
@@ -788,10 +847,12 @@ impl CliState {
         self.bump();
     }
 
-    /// server 查回注册表**元数据**（版本 + 简介/License）后的"告知"入口：
-    /// latest 语义同 [`Self::set_latest`]（None = 确认不存在，仍刷 checked_at）；
-    /// description/license 缺席（None）保旧值——失败/字段缺失不清已知的简介，
-    /// 与 latest 三态里"查询失败保留旧值"同一精神。引擎自己不发网络请求。
+    /// server 查回注册表**元数据**（版本 + 简介/License + 版本历史）后的
+    /// "告知"入口：latest 语义同 [`Self::set_latest`]（None = 确认不存在，
+    /// 仍刷 checked_at）；description/license 缺席（None）保旧值——失败/字段
+    /// 缺失不清已知的简介，与 latest 三态里"查询失败保留旧值"同一精神；
+    /// history 与 latest 同批**覆盖**（版本历史跟着本次查询的真相源走，不
+    /// 跨检查周期拼接）。引擎自己不发网络请求。
     pub fn set_meta(&self, meta: HashMap<String, CliRegistryMeta>) {
         if meta.is_empty() {
             return;
@@ -808,6 +869,7 @@ impl CliState {
                 if m.license.is_some() {
                     t.license = m.license;
                 }
+                t.version_history = m.history;
             }
         }
         drop(tools);
@@ -880,6 +942,8 @@ impl CliState {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: Attribution::unknown(),
         });
         if version.is_some() && tool.version.is_none() {
@@ -954,14 +1018,18 @@ impl CliState {
                     // 成功读取永远覆盖，保鲜语义不变
                     new_tool.version = old.version.clone();
                 }
-                // 注册表元数据（简介/License）由 server 写入、扫描不产出：
-                // fresh 恒 None，保留旧值（与 latest 同理——重扫不能把查过
-                // 的简介抹掉）
+                // 注册表元数据（简介/License/版本历史）由 server 写入、扫描不
+                // 产出：fresh 恒 None，保留旧值（与 latest 同理——重扫不能把
+                // 查过的简介/历史抹掉）。used_by 不在此列：dep_index 在
+                // apply_scan 之前挂在 fresh 上，fresh 值即本轮重算结果
                 if new_tool.description.is_none() {
                     new_tool.description = old.description.clone();
                 }
                 if new_tool.license.is_none() {
                     new_tool.license = old.license.clone();
+                }
+                if new_tool.version_history.is_none() {
+                    new_tool.version_history = old.version_history.clone();
                 }
                 // Agent 识别合并（2026-09-29 起识别 = 内置名录 + 人工标记，
                 // 依赖嗅探已删）：fresh 名录命中（Some(Known)）直接覆盖；
@@ -1224,6 +1292,8 @@ mod tests {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: Attribution::unknown(),
         }
     }
@@ -1995,6 +2065,7 @@ mod tests {
                 latest: Some("2.0.0".into()),
                 description: Some("新简介".into()),
                 license: Some("Apache-2.0".into()),
+                ..Default::default()
             },
         )]));
         let snap = state.snapshot();
@@ -2011,6 +2082,7 @@ mod tests {
                 latest: Some("2.1.0".into()),
                 description: None,
                 license: None,
+                ..Default::default()
             },
         )]));
         let snap = state.snapshot();
@@ -2198,11 +2270,182 @@ mod tests {
         assert_eq!(t.mcp_servers, None);
         assert_eq!(t.description, None);
         assert_eq!(t.license, None);
+        assert_eq!(t.version_history, None);
+        assert_eq!(t.used_by, None);
 
         let user: store::CliUserFile = serde_json::from_str(
             r#"{"version": 1, "entries": {"brew:gh:gh": {"note": "x", "pinned": true}}}"#,
         )
         .unwrap();
         assert_eq!(user.entries["brew:gh:gh"].kind, None);
+    }
+
+    /// 版本历史（P1 循环 B）语义锁：随 set_meta **覆盖**（与 latest 同批——
+    /// 查到即写、404 归 None），apply_scan 保旧（server 写入的查询产物，
+    /// 扫描不产出、重扫不能抹掉）
+    #[test]
+    fn version_history_overwrites_on_check_and_survives_rescan() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:a:a", "a");
+        t.source = CliSource::Npm;
+        t.package = Some("a".into());
+        state.apply_scan(HashMap::from([("npm:a:a".into(), t)]));
+
+        // 检查查到：history 随 latest 一并写入
+        let hist = vec![
+            VersionPoint {
+                version: "2.0.0".into(),
+                iso_time: "2026-09-20T00:00:00.000Z".into(),
+            },
+            VersionPoint {
+                version: "1.0.0".into(),
+                iso_time: "2026-01-01T00:00:00.000Z".into(),
+            },
+        ];
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                latest: Some("2.0.0".into()),
+                history: Some(hist.clone()),
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(state.snapshot().tools[0].tool.version_history, Some(hist));
+
+        // 重扫（fresh 无 history）：保旧——重扫不能把查过的历史抹掉
+        let mut fresh = tool("npm:a:a", "a");
+        fresh.source = CliSource::Npm;
+        fresh.package = Some("a".into());
+        state.apply_scan(HashMap::from([("npm:a:a".into(), fresh)]));
+        assert!(
+            state.snapshot().tools[0].tool.version_history.is_some(),
+            "apply_scan 保旧"
+        );
+
+        // 404（确认不存在）：latest 与 history 一并归 None（同批同真相源）
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta::default(),
+        )]));
+        let snap = state.snapshot();
+        assert_eq!(snap.tools[0].tool.latest, None);
+        assert_eq!(snap.tools[0].tool.version_history, None);
+    }
+
+    /// Tools×Projects 依赖索引的引擎侧挂载语义：used_by 由 dep_index 挂在
+    /// fresh 上随 apply_scan 入表（每轮重算覆盖，不保旧）；项目侧
+    /// project_tools 随快照出、变化才广播
+    #[test]
+    fn dep_index_mounts_used_by_and_project_tools() {
+        let state = CliState::new(None, None);
+        let mut npm = tool("npm:esbuild:esbuild", "esbuild");
+        npm.source = CliSource::Npm;
+        npm.package = Some("esbuild".into());
+        let mut cargo_t = tool("cargo:ripgrep:rg", "rg");
+        cargo_t.source = CliSource::Cargo;
+        cargo_t.package = Some("ripgrep".into());
+        let mut fresh = HashMap::from([
+            ("npm:esbuild:esbuild".into(), npm.clone()),
+            ("cargo:ripgrep:rg".into(), cargo_t.clone()),
+        ]);
+        let projects = vec![
+            (
+                "p1".to_string(),
+                "前端项目".to_string(),
+                "/x/p1".to_string(),
+            ),
+            (
+                "p2".to_string(),
+                "Rust 项目".to_string(),
+                "/x/p2".to_string(),
+            ),
+        ];
+        // 模拟 run_cli_scan 的接线顺序：attach → set_project_tools → apply_scan
+        let local = dep_index::attach(&mut fresh, &projects);
+        state.set_project_tools(local);
+        state.apply_scan(fresh);
+
+        let snap = state.snapshot();
+        let esbuild = snap
+            .tools
+            .iter()
+            .find(|e| e.tool.name == "esbuild")
+            .unwrap();
+        assert_eq!(esbuild.tool.used_by, None, "没有项目使用时为 None");
+
+        // 有项目索引命中：双向挂载（工具侧 used_by + 项目侧 project_tools）
+        let mut fresh2 = HashMap::from([
+            ("npm:esbuild:esbuild".into(), npm),
+            ("cargo:ripgrep:rg".into(), cargo_t),
+        ]);
+        let index = HashMap::from([
+            (
+                "esbuild".to_string(),
+                vec![("p1".to_string(), "前端项目".to_string())],
+            ),
+            (
+                "ripgrep".to_string(),
+                vec![("p2".to_string(), "Rust 项目".to_string())],
+            ),
+        ]);
+        dep_index::mount_used_by(&mut fresh2, &index);
+        let local = dep_index::project_tools(&fresh2, &projects, &index);
+        let seq0 = snap.seq;
+        state.set_project_tools(local.clone());
+        let seq1 = state.snapshot().seq;
+        assert!(seq1 > seq0, "project_tools 变化要广播");
+        state.apply_scan(fresh2);
+
+        let snap = state.snapshot();
+        let esbuild = snap
+            .tools
+            .iter()
+            .find(|e| e.tool.name == "esbuild")
+            .unwrap();
+        assert_eq!(
+            esbuild.tool.used_by.as_deref(),
+            Some(&["前端项目".to_string()][..]),
+            "used_by 挂在工具上"
+        );
+        let rg = snap.tools.iter().find(|e| e.tool.name == "rg").unwrap();
+        assert_eq!(
+            rg.tool.used_by.as_deref(),
+            Some(&["Rust 项目".to_string()][..])
+        );
+        assert_eq!(snap.project_tools.len(), 2);
+        let p1 = snap
+            .project_tools
+            .iter()
+            .find(|p| p.project_id == "p1")
+            .unwrap();
+        assert_eq!(p1.project_name, "前端项目");
+        assert_eq!(
+            p1.tools,
+            vec![("npm:esbuild:esbuild".to_string(), "esbuild".to_string())]
+        );
+
+        // 下一轮项目不再使用（索引清空）：整轮覆盖回 None，不保旧
+        let mut fresh3 = HashMap::from([("npm:esbuild:esbuild".into(), {
+            let mut t = tool("npm:esbuild:esbuild", "esbuild");
+            t.source = CliSource::Npm;
+            t.package = Some("esbuild".into());
+            t
+        })]);
+        let local = dep_index::attach(&mut fresh3, &[]);
+        state.set_project_tools(local);
+        state.apply_scan(fresh3);
+        let snap = state.snapshot();
+        let esbuild = snap
+            .tools
+            .iter()
+            .find(|e| e.tool.name == "esbuild")
+            .unwrap();
+        assert_eq!(esbuild.tool.used_by, None, "整轮覆盖，不保旧");
+        assert!(snap.project_tools.is_empty());
+
+        // 幂等：同值重复写不广播
+        let seq = state.snapshot().seq;
+        state.set_project_tools(Vec::new());
+        assert_eq!(state.snapshot().seq, seq);
     }
 }
