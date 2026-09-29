@@ -37,7 +37,7 @@ async fn github_latest(
         return None;
     }
     // 有界读（与 npm/crates/brew 同一上限）：异常超大应答按失败处理
-    let bytes = super::read_body_capped(resp).await?;
+    let bytes = super::read_body_capped(resp).await.ok()?;
     let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     body["tag_name"].as_str().and_then(tag_to_version)
 }

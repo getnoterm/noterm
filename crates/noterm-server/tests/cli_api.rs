@@ -223,6 +223,100 @@ async fn registry_adapters_query_stub() {
     // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
 
+/// npm 超大 packument 回退链（2026-09-29 修复回归锁）：完整 doc 超 2MB
+/// 上限（typescript ≈15.7MB / vite ≈39MB / @angular/cli ≈3.3MB，
+/// registry.npmjs.org 实测量级）→ 二次请求 `GET /<pkg>/latest` 拿
+/// latest+简介/License，history=None（诚实降级，不冒充时间线）；/latest
+/// 也失败 → 缺席保旧；小包完整 doc 路径不回归
+#[tokio::test]
+async fn npm_oversized_packument_falls_back_to_latest() {
+    use axum::response::{IntoResponse, Response};
+
+    async fn npm_doc(axum::extract::Path(pkg): axum::extract::Path<String>) -> Response {
+        match pkg.as_str() {
+            // Content-Length 自动 = body 长度：2MB+1 已超 read_body_capped 的
+            // 上限（MAX_BODY_BYTES = 2MB），客户端在 Content-Length 检查即放弃
+            "huge" | "hugebroken" => vec![b'x'; 2 * 1024 * 1024 + 1].into_response(),
+            _ => axum::Json(json!({
+                "dist-tags": { "latest": "9.9.9" },
+                "description": "small tool",
+                "license": "MIT",
+                "time": {
+                    "9.9.9": "2026-09-20T00:00:00.000Z",
+                    "9.9.8": "2026-09-01T00:00:00.000Z"
+                }
+            }))
+            .into_response(),
+        }
+    }
+    async fn npm_latest_doc(axum::extract::Path(pkg): axum::extract::Path<String>) -> Response {
+        match pkg.as_str() {
+            // 完整 doc 已 200 证明包存在：/latest 5xx 按失败处理（缺席保旧），
+            // 不把已知存在的包判成"确认不存在"
+            "hugebroken" => (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "boom".to_string(),
+            )
+                .into_response(),
+            _ => axum::Json(json!({
+                "version": "5.9.3",
+                "description": "TypeScript is a language for application scale JavaScript",
+                "license": "Apache-2.0"
+            }))
+            .into_response(),
+        }
+    }
+    let app = Router::new()
+        .route("/npm/{pkg}", get(npm_doc))
+        .route("/npm/{pkg}/latest", get(npm_latest_doc));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    let registry = Registry::with_bases(
+        format!("http://{addr}/npm"),
+        format!("http://{addr}/crates"),
+        format!("http://{addr}/formula"),
+    );
+    let found = registry
+        .fetch_latest(
+            &VersionSource::NpmRegistry,
+            &[
+                "huge".to_string(),
+                "hugebroken".to_string(),
+                "small".to_string(),
+            ],
+        )
+        .await;
+    // 超限 → /latest 回退：latest + 简介/License 到手，history 诚实为 None
+    let huge = found
+        .get("huge")
+        .cloned()
+        .flatten()
+        .expect("超限回退 /latest 拿到确定答案");
+    assert_eq!(huge.version, "5.9.3");
+    assert_eq!(
+        huge.description.as_deref(),
+        Some("TypeScript is a language for application scale JavaScript")
+    );
+    assert_eq!(huge.license.as_deref(), Some("Apache-2.0"));
+    assert_eq!(huge.history, None, "/latest 无 time 对象 → 不冒充时间线");
+    // 回退通道也失败 → 缺席（上层保旧）
+    assert_eq!(found.get("hugebroken"), None, "回退失败缺席保旧");
+    // 正常小包：完整 doc 路径不回归（time 历史照常解析）
+    let small = found
+        .get("small")
+        .cloned()
+        .flatten()
+        .expect("小包走完整 doc 主路径");
+    assert_eq!(small.version, "9.9.9");
+    assert_eq!(small.description.as_deref(), Some("small tool"));
+    assert_eq!(small.history.expect("小包 time 对象照常解析").len(), 2);
+}
+
 #[tokio::test]
 async fn check_updates_accepts_optional_keys_body() {
     // 无 body（旧调用方/MCP）与带 keys（单工具检查）都接受；
