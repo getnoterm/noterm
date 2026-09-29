@@ -27,6 +27,14 @@ export default defineConfig({
     timeout: 120_000,
   },
   expect: {
-    toHaveScreenshot: { maxDiffPixelRatio: 0.005 },
+    toHaveScreenshot: {
+      // 双阈值收紧（2026-09-29，三次陈旧基准漏检后）：默认逐像素 threshold 0.2
+      // 会把近白背景上的真实改动（侧栏条目替换/详情布局换形）当噪声吸收，
+      // 像素差 10% 仍判过——0.1 让微差计入；maxDiffPixelRatio 0.5%→0.2%
+      // （1280×800 约 2k 像素预算，一条侧栏项替换必然超出）。
+      // CI 与本地同为 macOS runner，字体/AA 同源，收紧不引入跨环境抖动
+      maxDiffPixelRatio: 0.002,
+      threshold: 0.1,
+    },
   },
 })
