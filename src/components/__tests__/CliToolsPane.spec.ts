@@ -1230,14 +1230,17 @@ describe("被项目使用（Tools×Projects 依赖索引）", () => {
     await card.trigger("click")
   }
 
-  it("有值渲染项目行（图标+项目名），点击 emit open-project 携带项目名", async () => {
+  it("有值渲染项目行（图标+项目名），点击 emit open-project 携带稳定 id + 展示名", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry({
           tool: {
             key: "npm:esbuild:esbuild",
             name: "esbuild",
-            used_by: ["前端项目", "脚手架"],
+            used_by: [
+              { id: "p1", name: "前端项目" },
+              { id: "p2", name: "脚手架" },
+            ],
           },
         }),
       ],
@@ -1256,7 +1259,7 @@ describe("被项目使用（Tools×Projects 依赖索引）", () => {
     expect(row.exists()).toBe(true)
     expect(row.text()).toContain("前端项目")
     await row.trigger("click")
-    expect(wrapper.emitted("open-project")?.at(-1)).toEqual(["前端项目"])
+    expect(wrapper.emitted("open-project")?.at(-1)).toEqual([{ id: "p1", name: "前端项目" }])
     wrapper.unmount()
   })
 

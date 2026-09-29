@@ -49,6 +49,14 @@ export interface ProjectLocalTools {
   tools: [string, string][]
 }
 
+/** Tools×Projects 依赖索引的工具侧条目：id 是跳转键（项目名会重名/会改，
+ *  id 稳定），name 只管展示。旧档 untagged 兼容：id 缺省 = 旧缓存的名字
+ *  字符串形态，跳转回落按名解析（下一轮扫描重挂为新形态） */
+export interface UsedByProject {
+  id?: string
+  name: string
+}
+
 /** 扫描事实 + 人工层合并后的工具条目 */
 export interface CliTool {
   key: string
@@ -90,9 +98,9 @@ export interface CliTool {
   /** 注册表版本历史（server 查回后随检查覆盖；brew/git 源不产出——
    *  undefined = 未查到或源不支持，不渲染时间线） */
   version_history?: VersionPoint[]
-  /** 使用该工具（作为项目依赖）的已登记项目名（Tools×Projects 依赖索引，
+  /** 使用该工具（作为项目依赖）的已登记项目（Tools×Projects 依赖索引，
    *  每轮扫描重算；undefined = 没有项目使用，不渲染区块） */
-  used_by?: string[]
+  used_by?: UsedByProject[]
   /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
   attribution: Attribution
 }

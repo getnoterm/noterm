@@ -48,6 +48,7 @@ import type {
   CliStatus,
   CliTool,
   CliUserPatch,
+  UsedByProject,
   VersionPoint,
 } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
@@ -87,8 +88,9 @@ const emit = defineEmits<{
     } | null,
   ]
   /** 跨域跳转（Tools×Projects 依赖索引）：「被项目使用」行点击 → App 编排
-   *  切项目域并开该项目详情（瞬时落位，不引入新形变命名） */
-  "open-project": [projectName: string]
+   *  切项目域并开该项目详情（瞬时落位，不引入新形变命名）。载荷带稳定
+   *  id（跳转键）+ name（展示）；旧档形态 id 缺省，App 回落按名解析 */
+  "open-project": [project: UsedByProject]
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
@@ -1421,20 +1423,21 @@ defineExpose({
           <!-- 被项目使用（Tools×Projects 依赖索引）：used_by 有值才渲染——
                None / 空数组 = 没有已登记项目把它装进依赖（引擎每轮扫描重算），
                不出空态不出引导语。行 = 文件夹图标 + 项目名，点击经 App 编排
-               跨域跳该项目详情（瞬时落位） -->
+               跨域跳该项目详情（瞬时落位）；载荷带稳定 id（App 按 id 解析，
+               name 只管展示，旧档形态无 id 回落按名） -->
           <div v-if="(selected.tool.used_by?.length ?? 0) > 0" class="mt-5">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.usedByTitle") }}</h3>
             <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg">
               <button
-                v-for="projectName in selected.tool.used_by ?? []"
-                :key="projectName"
+                v-for="project in selected.tool.used_by ?? []"
+                :key="project.id ?? project.name"
                 type="button"
                 class="focus-ring flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
-                :title="t('cli.usedByJump', { name: projectName })"
-                @click="emit('open-project', projectName)"
+                :title="t('cli.usedByJump', { name: project.name })"
+                @click="emit('open-project', project)"
               >
                 <Folder class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{{ projectName }}</span>
+                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{{ project.name }}</span>
                 <ChevronRight class="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
               </button>
             </div>

@@ -248,6 +248,30 @@ pub struct VersionPoint {
     pub iso_time: String,
 }
 
+/// Tools×Projects 依赖索引的工具侧条目（[`CliTool::used_by`] 元素）：
+/// **id 是跳转键**（项目配置的稳定身份，改名/同名都不失联），name 只管展示。
+/// serde untagged 兼容旧档：P1 循环 B 修复（2026-09-29）前的 cli-cache.json
+/// 是纯名字符串数组——载入时进 [`UsedByProject::Name`]（id 未知，跳转按名
+/// 兜底解析），下一轮扫描重挂为 [`UsedByProject::Project`] 真身
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UsedByProject {
+    /// 现行形态：稳定项目 id + 展示名（dep_index 挂载产物）
+    Project { id: String, name: String },
+    /// 旧档形态：只有项目名（载入兼容专用，新代码不产出）
+    Name(String),
+}
+
+impl UsedByProject {
+    /// 展示名（跨域跳转行的文案；跳转键用 id，见 [`UsedByProject`]）
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Project { name, .. } => name,
+            Self::Name(name) => name,
+        }
+    }
+}
+
 /// 扫描事实（cli-cache.json 的条目；全部可再生，删档重扫即恢复）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliTool {
@@ -328,12 +352,12 @@ pub struct CliTool {
     /// brew / git 源恒 None——前端不渲染区块（诚实降级）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_history: Option<Vec<VersionPoint>>,
-    /// 使用该工具（作为项目依赖）的已登记项目名（Tools×Projects 依赖索引，
+    /// 使用该工具（作为项目依赖）的已登记项目（Tools×Projects 依赖索引，
     /// 见 dep_index.rs）：每轮扫描由引擎在 apply_scan 前挂在 fresh 上重算
     /// **整轮覆盖**（与 agent_meta 同语义非保旧——项目增删改后走下一轮扫描，
     /// MVP 不做实时）。None = 没有已登记项目使用它
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used_by: Option<Vec<String>>,
+    pub used_by: Option<Vec<UsedByProject>>,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -2404,13 +2428,23 @@ mod tests {
             .unwrap();
         assert_eq!(
             esbuild.tool.used_by.as_deref(),
-            Some(&["前端项目".to_string()][..]),
-            "used_by 挂在工具上"
+            Some(
+                &[UsedByProject::Project {
+                    id: "p1".into(),
+                    name: "前端项目".into()
+                }][..]
+            ),
+            "used_by 挂在工具上（id 是跳转键 + name 只管展示）"
         );
         let rg = snap.tools.iter().find(|e| e.tool.name == "rg").unwrap();
         assert_eq!(
             rg.tool.used_by.as_deref(),
-            Some(&["Rust 项目".to_string()][..])
+            Some(
+                &[UsedByProject::Project {
+                    id: "p2".into(),
+                    name: "Rust 项目".into()
+                }][..]
+            )
         );
         assert_eq!(snap.project_tools.len(), 2);
         let p1 = snap

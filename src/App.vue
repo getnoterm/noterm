@@ -266,9 +266,13 @@ function onCheckCliUpdates() {
 
 /** 工具详情「被项目使用」行 → 项目详情：pane 随 activeSnapshot 落位卸载
  *  （onUnmounted 自清详情语境），项目详情直接打开；transitioningId 预挂
- *  让随后 Esc/返回的画廊卡片带上锚点（与常规 openDetail 的返回形态一致） */
-function onCliOpenProject(projectName: string) {
-  const target = projects.snapshots.find((s) => s.config.name === projectName)
+ *  让随后 Esc/返回的画廊卡片带上锚点（与常规 openDetail 的返回形态一致）。
+ *  按稳定 id 解析（同名项目不跳错、改名不失联）；旧档形态（id 缺省）回落
+ *  按名——与修复前行为一致 */
+function onCliOpenProject(project: { id?: string; name: string }) {
+  const target = project.id
+    ? projects.snapshots.find((s) => s.config.id === project.id)
+    : projects.snapshots.find((s) => s.config.name === project.name)
   if (!target) return
   domain.value = "projects"
   detailTab.value = "info"
