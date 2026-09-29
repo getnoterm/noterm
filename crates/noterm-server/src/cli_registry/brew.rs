@@ -32,10 +32,13 @@ pub(crate) async fn fetch(
             let bytes = read_body_capped(resp).await?;
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             // 200 却没有 stable 字段属异常应答 → 失败（不当作"确认不存在"）
+            // brew formula API 无逐版发布时间（versions 只有 stable/devel
+            // 等当前位）——history 恒 None，前端不渲染时间线（诚实降级）
             Some(Some(PackageMeta {
                 version: body["versions"]["stable"].as_str()?.to_string(),
                 description: body["desc"].as_str().map(str::to_string),
                 license: body["license"].as_str().map(str::to_string),
+                history: None,
             }))
         }
     })
@@ -72,6 +75,7 @@ pub(crate) async fn fetch_cask(
                 version: raw.split(',').next().unwrap_or(raw).to_string(),
                 description: None,
                 license: None,
+                history: None,
             }))
         }
     })

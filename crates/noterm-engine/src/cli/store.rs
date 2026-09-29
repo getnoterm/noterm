@@ -88,6 +88,8 @@ mod tests {
                 mcp_servers: None,
                 description: None,
                 license: None,
+                version_history: None,
+                used_by: None,
                 attribution: Attribution::unknown(),
             }],
         };

@@ -303,6 +303,23 @@ impl Engine {
         self.cli.apply_scan(fresh);
     }
 
+    /// 演示用 ISO 8601 时间戳（now 起往前 n 天，UTC 零点整——形状真实即可；
+    /// 无 chrono 依赖，days→公历日期用 civil_from_days 算法手写）
+    fn iso_days_ago(now_ms: u64, days: u64) -> String {
+        let days_since_epoch = ((now_ms / 1000).saturating_sub(days * 86_400)) / 86_400;
+        let z = days_since_epoch as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{y:04}-{m:02}-{d:02}T00:00:00.000Z")
+    }
+
     /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
     /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（名录命中
     /// ——含 2026-09-28 扩充的 scoped 包名/裸 bin 形态、反向索引、独立安装
@@ -343,6 +360,8 @@ impl Engine {
                 mcp_servers: None,
                 description: None,
                 license: None,
+                version_history: None,
+                used_by: None,
                 attribution,
             }
         };
@@ -479,14 +498,31 @@ impl Engine {
         dsh.agent_confidence = Some(AgentConfidence::Known);
         tools.push(dsh);
         // 既有条目的 Agents 域增强：claude 也是名录成员（Known）；gh 带
-        // registry 简介/License（详情行演示）；dws 换 Agent 归因（codex 详情
-        // 的反向索引行）+ 独立安装的文件大小与未签名结论（警告点演示）
+        // registry 简介/License 与版本历史（详情行与时间线演示；brew 源在
+        // 真实链路无逐版时间——演示数据仅供视觉验收）；dws 换 Agent 归因
+        // （codex 详情的反向索引行）+ 独立安装的文件大小与未签名结论（警告点
+        // 演示）。used_by 不做演示（demo-http 项目在 /tmp，无依赖证据可索引；
+        // Tools×Projects 双向挂载的真实链路由测试与真机覆盖）
         for t in &mut tools {
             match t.name.as_str() {
                 "claude" => t.agent_confidence = Some(AgentConfidence::Known),
                 "gh" => {
                     t.description = Some("GitHub 官方命令行工具".into());
                     t.license = Some("MIT".into());
+                    t.version_history = Some(
+                        [
+                            ("2.98.0", 2),
+                            ("2.97.0", 16),
+                            ("2.96.0", 30),
+                            ("2.95.0", 44),
+                        ]
+                        .into_iter()
+                        .map(|(v, days_ago)| crate::cli::VersionPoint {
+                            version: v.into(),
+                            iso_time: Self::iso_days_ago(now, days_ago),
+                        })
+                        .collect(),
+                    );
                 }
                 "dws" => {
                     t.attribution = agent("Codex", 150);
@@ -537,8 +573,38 @@ impl Engine {
         // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
         // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
         crate::cli::agent_meta::enrich(&mut fresh).await;
+        // Tools×Projects 依赖索引（P1 循环 B，dep_index.rs）：项目目录的
+        // node_modules/.bin 软链 + Cargo.toml 声明 → 包名索引。used_by 挂在
+        // fresh 上随 apply_scan 一次性入表（每轮整轮覆盖）；项目侧
+        // ProjectLocalTools 存 CliState 随快照出。项目增删改的重算走下一轮
+        // 扫描（MVP 不做实时）；fs 读打包 spawn_blocking 对齐扫描纪律
+        let projects = self.project_refs();
+        let scan_projects = projects.clone();
+        let index =
+            tokio::task::spawn_blocking(move || crate::cli::dep_index::build(&scan_projects))
+                .await
+                .unwrap_or_default();
+        crate::cli::dep_index::mount_used_by(&mut fresh, &index);
+        let local = crate::cli::dep_index::project_tools(&fresh, &projects, &index);
+        self.cli.set_project_tools(local);
         self.cli.apply_scan(fresh);
         self.cli.set_scanning(false);
+    }
+
+    /// Tools×Projects 依赖索引的项目侧来源（注册序：(id, 名称, 根目录)）。
+    /// 只读配置三字段，不碰运行态
+    fn project_refs(&self) -> Vec<(String, String, String)> {
+        let services = self.services.lock().unwrap_or_else(|e| e.into_inner());
+        let order = self.order.lock().unwrap_or_else(|e| e.into_inner());
+        order
+            .iter()
+            .filter_map(|id| {
+                services.get(id).map(|m| {
+                    let config = m.config.lock().unwrap_or_else(|e| e.into_inner());
+                    (id.clone(), config.name.clone(), config.path.clone())
+                })
+            })
+            .collect()
     }
 
     /// 进行中的 CLI 动作（key → 动作）；UI 局部 spinner 依据
@@ -1817,6 +1883,8 @@ mod tests {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
@@ -1906,6 +1974,8 @@ mod tests {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:t:/bin".into();
@@ -2025,6 +2095,8 @@ mod tests {
             mcp_servers: None,
             description: None,
             license: None,
+            version_history: None,
+            used_by: None,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:fakew:x".into();
