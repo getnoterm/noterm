@@ -84,6 +84,8 @@ mod tests {
                 agent_confidence: None,
                 file_size: None,
                 code_signed: None,
+                login_state: None,
+                mcp_servers: None,
                 description: None,
                 license: None,
                 attribution: Attribution::unknown(),

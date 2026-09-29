@@ -19,6 +19,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::agent_meta::AgentMetaKind;
+
 /// Agent 识别置信度（高 → 低：Manual > Known）。
 /// `None` = 未识别为 Agent（或人工标记为普通工具）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,26 @@ pub fn is_known_agent(name: &str, package: Option<&str>) -> bool {
 /// 合并时终局覆盖，不经过这里。
 pub fn detect(name: &str, package: Option<&str>) -> Option<AgentConfidence> {
     is_known_agent(name, package).then_some(AgentConfidence::Known)
+}
+
+/// 名录条目 → 元数据探测适配器（P1 循环 A，探测实现见 `agent_meta` 模块）：
+/// 主流三家有家目录配置可探（登录态 + MCP 挂载），其余名录成员返回 None
+/// （不探、字段留 None）。匹配与识别同一身份语义（有包名认包名、无包名认
+/// bin 名）——探测看的是**家目录配置文件**而非安装产物，同一家的一切安装
+/// 形态（npm 包名 / brew token / curl|sh 落下的裸 bin，如 claude）共用同
+/// 一个适配器。
+pub(crate) fn meta_kind(name: &str, package: Option<&str>) -> Option<AgentMetaKind> {
+    let ident = package.unwrap_or(name);
+    match ident {
+        // Claude Code：npm @anthropic-ai/claude-code / brew cask token
+        // claude-code / 独立安装的裸 bin claude
+        "@anthropic-ai/claude-code" | "claude-code" | "claude" => Some(AgentMetaKind::ClaudeCode),
+        // Codex：npm @openai/codex / 独立安装或 brew 的 codex
+        "@openai/codex" | "codex" => Some(AgentMetaKind::Codex),
+        // Gemini CLI：npm @google/gemini-cli / brew formula token gemini-cli
+        "@google/gemini-cli" | "gemini-cli" => Some(AgentMetaKind::GeminiCli),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -242,5 +264,39 @@ mod tests {
     fn legacy_sniffed_variant_still_deserializes() {
         let c: AgentConfidence = serde_json::from_str(r#""sniffed""#).unwrap();
         assert_eq!(c, AgentConfidence::Sniffed);
+    }
+
+    /// 名录 → 元数据适配器映射矩阵：三家的全部身份形态（npm 包名 / brew
+    /// token / 裸 bin）各自归位；未适配的名录成员（kimi 等）与名录外工具
+    /// 返回 None。匹配语义与识别同构：有包名认包名
+    #[test]
+    fn meta_kind_maps_ident_forms_to_adapters() {
+        use crate::cli::agent_meta::AgentMetaKind as K;
+        // Claude Code 三形态
+        assert_eq!(
+            meta_kind("claude", Some("@anthropic-ai/claude-code")),
+            Some(K::ClaudeCode)
+        );
+        assert_eq!(
+            meta_kind("claude", Some("claude-code")),
+            Some(K::ClaudeCode)
+        );
+        assert_eq!(meta_kind("claude", None), Some(K::ClaudeCode));
+        // Codex 两形态
+        assert_eq!(meta_kind("codex", Some("@openai/codex")), Some(K::Codex));
+        assert_eq!(meta_kind("codex", None), Some(K::Codex));
+        // Gemini CLI 两形态（裸 bin gemini 不在名录，识别层已挡在前面）
+        assert_eq!(
+            meta_kind("gemini", Some("@google/gemini-cli")),
+            Some(K::GeminiCli)
+        );
+        assert_eq!(meta_kind("gemini", Some("gemini-cli")), Some(K::GeminiCli));
+        // 名录在册但无适配器：不探
+        assert_eq!(meta_kind("kimi", Some("@moonshot-ai/kimi-code")), None);
+        assert_eq!(meta_kind("dsh", None), None);
+        // 名录外：不探
+        assert_eq!(meta_kind("ripgrep", Some("ripgrep")), None);
+        // 有包名时认包名（与识别同构——借名/撞名 bin 不映射）
+        assert_eq!(meta_kind("claude", Some("@evil/claude-code")), None);
     }
 }
