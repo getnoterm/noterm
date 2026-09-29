@@ -52,6 +52,9 @@ const props = defineProps<{
     canRegistry: boolean
     /** 来源支持卸载 → ⋯ 菜单出「卸载…」（两步确认的第二步在页面弹确认框） */
     canUninstall: boolean
+    /** 独立工具可删（Standalone/Unknown 且无包语义——引擎侧资格镜像）→ ⋯
+     *  菜单出「删除工具…」（废纸篓语义，两步确认同卸载） */
+    canRemove: boolean
     /** Agent 标记态（2026-09-28 评审 P1-2）：none → 「标记为 Agent」；
      *  auto（自动识别）→ 「标记为普通工具」；manual → 「恢复自动识别」 */
     agentState?: "none" | "auto" | "manual"
@@ -77,6 +80,7 @@ const emit = defineEmits<{
   cliDetailAction: [
     id:
       | "uninstall"
+      | "remove"
       | "ignore"
       | "pin"
       | "terminal"
@@ -181,7 +185,8 @@ async function showMoreMenu(e: MouseEvent) {
 /** 工具详情态 ⋯ 更多（2026-09-29 v6 收敛）：对象级高频（更新/检查/Finder）
  *  已迁页头动作行，菜单只收低频/破坏性/因状态而异——在终端中打开 / 注册表
  *  页面 / 忽略更新检查（↔取消忽略）/ Agent 标记（三态各一项）/ 卸载…
- *  （两步确认的第一步意图，页面弹确认框；复制路径走 CopyValue 就地不设菜单项）。
+ *  / 删除工具…（独立工具，废纸篓语义；两个破坏性动作均两步确认，第一步
+ *  意图在此、页面弹确认框；复制路径走 CopyValue 就地不设菜单项）。
  *  Agent 标记按当前条目态条件出一项（2026-09-28 评审 P1-2）：与清单
  *  右键同一写入口 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
@@ -222,6 +227,13 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
       { type: "item", id: "uninstall", label: t("cli.uninstallMenu") },
     )
   }
+  // 独立工具删除（P1 循环 C）：与卸载互斥的破坏性动作（资格条件天然不相交
+  // ——可卸载 = 有包语义来源；可删 = Standalone/Unknown 且无包语义），沉底；
+  // 两步确认的第二步在页面弹确认框。红字形制受原生 NSMenu（tauri Menu API）
+  // 不支持——与项目域「删除…」同款纯文字，形制差异由确认框 danger 承担
+  if (d?.canRemove) {
+    items.push({ type: "separator" }, { type: "item", id: "remove", label: t("cli.removeMenu") })
+  }
   await popupNativeMenu(
     items,
     (id) => {
@@ -230,6 +242,7 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
         "cliDetailAction",
         id as
           | "uninstall"
+          | "remove"
           | "ignore"
           | "pin"
           | "terminal"

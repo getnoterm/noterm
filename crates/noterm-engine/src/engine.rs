@@ -614,10 +614,11 @@ impl Engine {
         self.cli.active_actions.snapshot()
     }
 
-    /// 执行 CLI 工具动作（更新/卸载）——**仅 GUI 入口**（无 HTTP/MCP 端点，
-    /// 产品设计 §八权限红线）。命令按来源构造（action::action_command），
-    /// 注入用户真实 PATH（与 launch_session 同链路）；成功后触发重扫让新
-    /// 版本立即可见。返回 Err(人话原因) 给前端 toast。
+    /// 执行 CLI 工具动作（更新/卸载/独立工具删除）——**仅 GUI 入口**（无
+    /// HTTP/MCP 端点，产品设计 §八权限红线）。命令按来源构造
+    /// （action::action_command），注入用户真实 PATH（与 launch_session 同
+    /// 链路）；成功后触发重扫让新版本立即可见。Remove 走废纸篓通道
+    /// （[`Self::run_cli_remove`]）。返回 Err(人话原因) 给前端 toast。
     pub async fn run_cli_action(
         self: Arc<Self>,
         key: &str,
@@ -630,6 +631,9 @@ impl Engine {
                 .cloned()
                 .ok_or_else(|| "工具不存在，可能已被卸载".to_string())?
         };
+        if action == crate::cli::action::CliAction::Remove {
+            return self.run_cli_remove(key, &tool).await;
+        }
         let pkg = tool
             .package
             .as_deref()
@@ -661,7 +665,7 @@ impl Engine {
         self.cli.begin_action_log(key, kind);
         let cli = &self.cli;
         let sink_key = key.to_string();
-        let result = Self::spawn_cli_action(&cmd, &path, move |bytes| {
+        let result = Self::spawn_cli_action(&cmd, &path, 180, move |bytes| {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await;
@@ -676,6 +680,69 @@ impl Engine {
                 // 先即时回填这一个工具的新版本（秒级可见），再走全量重扫
                 //（要数秒：shellenv + 取证大读 + 全 PATH 遍历）
                 self.refresh_cli_version_now(key, &path).await;
+                self.run_cli_scan().await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 删除独立工具（P1 循环 C，**仅 GUI 入口**——与更新/卸载同一权限红线）：
+    /// macOS **废纸篓**语义（osascript 请 Finder 移入 Trash，可恢复）。
+    /// 资格（action::removable_standalone）：仅 Standalone/Unknown 且无包名
+    /// ——有包管理器可退的工具走卸载矩阵，不归废纸篓管。
+    ///
+    /// 防护与收尾对齐动作命令模式：真实 PATH 注入（osascript 是系统二进制，
+    /// 无 jconsole 类陌生二进制副作用）、kill_on_drop + 进程组击杀、
+    /// stdin null、10s 超时（Finder 挪一个文件用不了更久；忙等即失败）。
+    /// **绝不 rm 兜底**：删除是不可逆级别的破坏性动作（Trash 可恢复、rm
+    /// 不能），osascript 失败时静默降级成 rm 等于把"可撤销"承诺偷换成
+    /// "不可撤销"——失败就失败，人话报错让用户重试。成功后：条目即时从
+    /// 清单移除（CliState::remove_tool，秒级可见）+ 全量重扫收尾（对齐卸载
+    /// 动作；扫描自然不再收录已入 Trash 的二进制）+ 动作输出留档
+    /// （kind="remove"，失败卡长驻的既有形态）。
+    async fn run_cli_remove(
+        self: Arc<Self>,
+        key: &str,
+        tool: &crate::cli::CliTool,
+    ) -> Result<(), String> {
+        if !crate::cli::action::removable_standalone(tool) {
+            return Err(
+                "仅独立安装/未知来源且无包管理器记录的工具支持删除；包管理器安装的请用「卸载」"
+                    .to_string(),
+            );
+        }
+        let cmd = crate::cli::action::trash_command(&tool.path)
+            .ok_or_else(|| "该工具没有可删除的可执行文件路径".to_string())?;
+
+        if !self
+            .cli
+            .active_actions
+            .insert_if_absent(key, crate::cli::action::CliAction::Remove)
+        {
+            return Err("该工具已有动作在执行".into());
+        }
+        self.cli.bump_event();
+
+        let path = crate::shellenv::shell_path().await;
+        self.cli.begin_action_log(key, "remove");
+        let cli = &self.cli;
+        let sink_key = key.to_string();
+        let result = Self::spawn_cli_action(&cmd, &path, 10, move |bytes| {
+            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
+        })
+        .await
+        .map_err(|e| format!("移到废纸篓失败（Finder 可能正忙，可稍后重试）：{e}"));
+        self.cli.end_action_log(key, result.is_ok());
+        self.cli.active_actions.remove(key);
+        // 动作登记清了必须有事件兜底：重扫无变化时不 bump，spinner 会挂
+        self.cli.bump_event();
+
+        match result {
+            Ok(()) => {
+                // 清单即时移除（人工层保留：重装回来配置还在，与卸载语义一致）
+                self.cli.remove_tool(key);
+                // 重扫收尾（与卸载动作同链路：used_by 等派生索引一并重算）
                 self.run_cli_scan().await;
                 Ok(())
             }
@@ -835,18 +902,21 @@ impl Engine {
     }
 
     /// 跑一个动作命令到结束（输出截尾带回；进程组击杀防超时留孤儿子进程
-    /// ——`run_child`：npm/brew 的 postinstall 拉起的孙进程也要一并清场）
+    /// ——`run_child`：npm/brew 的 postinstall 拉起的孙进程也要一并清场）。
+    /// timeout 由调用方给：包管理器动作 180s（brew 升级可以很慢），
+    /// 删除（osascript 挪一个文件）10s。
     async fn spawn_cli_action(
         cmd: &crate::cli::action::ActionCommand,
         path_env: &str,
+        timeout_secs: u64,
         on_chunk: impl FnMut(Vec<u8>) + Send,
     ) -> Result<(), String> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
-        let out = match crate::cli::scan::run_child_streaming(proc, 180, on_chunk).await {
+        let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
-                return Err(format!("{} 执行超时（3 分钟）", cmd.program));
+                return Err(format!("{} 执行超时（{timeout_secs} 秒）", cmd.program));
             }
             crate::cli::scan::ChildRun::SpawnFailed(e) => {
                 return Err(format!("无法启动 {}：{e}", cmd.program));
@@ -2050,6 +2120,189 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("包语义"), "实际：{err}");
+    }
+
+    /// 删除独立工具（P1 循环 C）：资格闸门（有包名/其它来源/无路径拒绝）+
+    /// 成功路径真跑 Finder 废纸篓（文件离开原位、清单即时移除、人工层保留、
+    /// 动作留档 kind=remove）。osascript → Finder 是 macOS 桌面环境真实
+    /// 通道（本仓库测试目标只有 macOS）。
+    #[tokio::test]
+    async fn cli_remove_trashes_standalone_and_rejects_guard_violations() {
+        let dir = std::env::temp_dir().join(format!("nt-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fakebin");
+        std::fs::write(&bin, "#!/bin/sh\necho fake\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut p = std::fs::metadata(&bin).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&bin, p).unwrap();
+        }
+        let bin_path = bin.display().to_string();
+
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let mk = |key: &str, source: crate::cli::CliSource, package: Option<&str>, path: &str| {
+            crate::cli::CliTool {
+                key: key.into(),
+                name: "fakebin".into(),
+                path: path.into(),
+                source,
+                package: package.map(str::to_string),
+                bins: None,
+                version: Some("1.0.0".into()),
+                latest: None,
+                checked_at_ms: None,
+                repository: None,
+                install_cmd: None,
+                cask: false,
+                installed_at_ms: None,
+                agent_confidence: None,
+                file_size: None,
+                code_signed: None,
+                login_state: None,
+                mcp_servers: None,
+                description: None,
+                license: None,
+                version_history: None,
+                used_by: None,
+                attribution: crate::cli::Attribution::unknown(),
+            }
+        };
+        let mut guards = HashMap::new();
+        // 有包名（包管理器可退的形状）→ 拒绝并引导走卸载
+        guards.insert(
+            "g1".to_string(),
+            mk(
+                "g1",
+                crate::cli::CliSource::Standalone,
+                Some("pkg"),
+                &bin_path,
+            ),
+        );
+        // 其它来源各有归属 → 拒绝
+        guards.insert(
+            "g2".to_string(),
+            mk("g2", crate::cli::CliSource::Homebrew, None, &bin_path),
+        );
+        // 无路径（pending 存根形状）→ 拒绝
+        guards.insert(
+            "g3".to_string(),
+            mk("g3", crate::cli::CliSource::Standalone, None, ""),
+        );
+        // 合法目标：standalone、无包名、有绝对路径
+        guards.insert(
+            "ok1".to_string(),
+            mk("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
+        );
+        engine.cli.apply_scan(guards);
+
+        let err = engine
+            .clone()
+            .run_cli_action("g1", CliAction::Remove)
+            .await
+            .unwrap_err();
+        assert!(err.contains("卸载"), "有包名的要引导走卸载：{err}");
+        let err = engine
+            .clone()
+            .run_cli_action("g2", CliAction::Remove)
+            .await
+            .unwrap_err();
+        assert!(err.contains("仅独立安装"), "brew 工具不可删：{err}");
+        let err = engine
+            .clone()
+            .run_cli_action("g3", CliAction::Remove)
+            .await
+            .unwrap_err();
+        assert!(err.contains("路径"), "无路径拒绝：{err}");
+        assert!(bin.exists(), "拒绝路径上文件绝不能被动");
+
+        // 人工层配置先写上：删除后要保留（重装回来配置还在）
+        engine.cli_set_user(
+            "ok1",
+            crate::cli::CliUserPatch {
+                note: Some("删了也会回来".into()),
+                ..Default::default()
+            },
+        );
+
+        let mut rx = engine.subscribe_cli_logs();
+        engine
+            .clone()
+            .run_cli_action("ok1", CliAction::Remove)
+            .await
+            .expect("合法目标删除成功");
+        // 文件离开原位（Finder 移入 Trash——真跑，不移就红）
+        assert!(!bin.exists(), "二进制应已移入废纸篓");
+        // 清单即时移除（不等重扫）
+        assert!(
+            !engine
+                .cli_snapshot()
+                .tools
+                .iter()
+                .any(|e| e.tool.key == "ok1"),
+            "条目随删除移除"
+        );
+        // 动作留档：kind=remove 的 begin/end 广播成对；成功路径上条目与
+        // 留档一并清（内存驻留不该比工具活得久——失败卡只在失败时长驻，
+        // 见下方失败分支）
+        let mut saw_begin = false;
+        let mut saw_end = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.key == "ok1" && ev.kind == "remove" {
+                if ev.running && ev.text.is_empty() {
+                    saw_begin = true;
+                }
+                if !ev.running {
+                    saw_end = true;
+                }
+            }
+        }
+        assert!(saw_begin && saw_end, "remove 动作广播 begin/end");
+        assert!(
+            engine.cli_action_log("ok1").is_none(),
+            "成功后留档随条目清（失败卡语义只在失败时长驻）"
+        );
+
+        // 失败分支：路径合法但文件不存在 → osascript 非零退出 → 人话报错、
+        // 失败留档长驻（kind=remove、ok=false）、条目与文件都不被动
+        engine.cli.apply_scan(HashMap::from([(
+            "bad1".to_string(),
+            mk(
+                "bad1",
+                crate::cli::CliSource::Standalone,
+                None,
+                "/nonexistent/fakebin",
+            ),
+        )]));
+        let err = engine
+            .clone()
+            .run_cli_action("bad1", CliAction::Remove)
+            .await
+            .unwrap_err();
+        assert!(err.contains("废纸篓"), "失败人话报错：{err}");
+        let log = engine.cli_action_log("bad1").expect("失败留档长驻");
+        assert_eq!(log.kind, "remove");
+        assert_eq!(log.ok, Some(false));
+        assert!(
+            engine
+                .cli_snapshot()
+                .tools
+                .iter()
+                .any(|e| e.tool.key == "bad1"),
+            "失败路径条目不动"
+        );
+
+        // 人工层保留：重扫（删除收尾已跑过）后同键重植条目，note 仍在
+        engine.cli.apply_scan(HashMap::from([(
+            "ok1".to_string(),
+            mk("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
+        )]));
+        let snap = engine.cli_snapshot();
+        let e = snap.tools.iter().find(|e| e.tool.key == "ok1").unwrap();
+        assert_eq!(e.note.as_deref(), Some("删了也会回来"), "人工层跨删除保留");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 升级后的即时版本回填（真机 dws 反馈）：二进制已被升级命令改写时，

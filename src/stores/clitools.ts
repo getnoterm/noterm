@@ -25,7 +25,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
   /** 扫描进行中：快照携带（引擎单点），rescan 触发时先乐观置真 */
   const scanning = ref(false)
   /** 进行中的动作（key → 动作；局部 spinner 与禁用态依据） */
-  const runningActions = ref<Record<string, "update" | "uninstall">>({})
+  const runningActions = ref<Record<string, "update" | "uninstall" | "remove">>({})
   /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
   const checking = ref(false)
   /** 动作输出尾巴（key → {kind, running, ok, text}）：实时事件追加，冷开经
@@ -174,8 +174,9 @@ export const useCliToolsStore = defineStore("clitools", () => {
     await api.cliSetUser(key, patch)
   }
 
-  /** 执行动作（更新/卸载）：进度经事件回流（runningActions），错误抛给调用方 toast */
-  async function runAction(key: string, action: "update" | "uninstall") {
+  /** 执行动作（更新/卸载/独立工具删除）：进度经事件回流（runningActions），
+   *  错误抛给调用方 toast */
+  async function runAction(key: string, action: "update" | "uninstall" | "remove") {
     await api.cliRunAction(key, action)
   }
 

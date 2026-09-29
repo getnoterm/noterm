@@ -918,6 +918,28 @@ impl CliState {
         self.bump();
     }
 
+    /// 删除动作成功后的清单移除（P1 循环 C）：立即摘除条目 + 清动作输出
+    /// 留档 + 广播，随后调用方还会跑一次全量重扫收尾。**人工层条目保留**——
+    /// 与卸载语义对齐（用户 note/自定义命令/归因在重装回来时还在；卸载消失
+    /// 走 apply_scan 的孤儿认领路径，不在这里动 user）。锁序：tools →
+    /// last_logs（与 apply_scan / purge_demo_entries 同向）。
+    pub fn remove_tool(&self, key: &str) -> bool {
+        let removed = {
+            let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            tools.remove(key).is_some()
+        };
+        if removed {
+            // 消失工具的动作输出留档一并清（内存驻留不该比工具活得久）
+            self.last_logs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(key);
+            self.persist_cache();
+            self.bump();
+        }
+        removed
+    }
+
     /// 帮助输出解析结果的缓存写入（详情页按需拉取后调用）。
     /// Some(vec) 落盘——包括空 vec（拉过但无可解析内容，不再重试）；
     /// 值相同不广播。
