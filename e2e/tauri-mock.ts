@@ -152,6 +152,21 @@ export function installTauriMock(state: MockState): void {
         if (patch.ignored !== undefined) {
           entry.status = patch.ignored ? "ignored" : "not_checked"
         }
+        // 仓库/自定义命令（P1 循环 C 起仓库绑定进入闭环测试）：空串清除，
+        // 镜像引擎语义——绑定仓库即 checkable 亮起、无状态条目翻「未检查」
+        //（状态机是引擎单点，mock 只模拟其结果形状）
+        if (typeof patch.repo_url === "string") {
+          const v = patch.repo_url.trim()
+          entry.repo_url = v === "" ? undefined : v
+          entry.checkable = Boolean(entry.repo_url) || Boolean(entry.check_cmd)
+          if (entry.repo_url && entry.status == null) entry.status = "not_checked"
+        }
+        if (typeof patch.check_cmd === "string") {
+          entry.check_cmd = patch.check_cmd.trim() === "" ? undefined : patch.check_cmd
+        }
+        if (typeof patch.update_cmd === "string") {
+          entry.update_cmd = patch.update_cmd.trim() === "" ? undefined : patch.update_cmd
+        }
         // Agent 识别的人工兜底：镜像引擎快照合并（kind=agent → manual；
         // kind=tool → 一票否决为 undefined；clear → 回退自动结论）。自动结论
         // 备份挂在条目的 _autoAgent（协议形状外的私有字段，structuredClone

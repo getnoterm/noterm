@@ -171,6 +171,13 @@ impl Registry {
         }
     }
 
+    /// 测试构造的链式补充：GitHub API base 也指向本地桩（默认真连
+    /// api.github.com；GitRepo 版本来源的桩测试需要盖掉它）
+    pub fn with_github_api(mut self, api: impl Into<String>) -> Self {
+        self.github_api = api.into();
+        self
+    }
+
     /// 按版本来源查一批目标（包名或仓库身份）的最新版与元数据。返回
     /// `ident → 元数据` 的映射**只含确定性答案**：`Some(meta)` = 查到；
     /// `None` = 确认不存在（404 等明确否定）。**查询失败的键不在映射里**——
