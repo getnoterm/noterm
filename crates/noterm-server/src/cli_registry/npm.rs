@@ -6,13 +6,22 @@
 //! - history：`time` 对象（每版本一个 ISO 时间；排除 `created`/`modified`
 //!   元键）按时间倒序取最近 [`HISTORY_CAP`] 条。
 //!
-//! 完整 doc 比 `/latest` 缩略文档大（含全部版本元数据与 readme），巨型包
-//! （千版级）可能撞 2MB 响应上限——按本次失败处理（保旧值待重查），不是
-//! 数据损坏；全局 CLI 安装场景里这种包是少数。
+//! **超大 packument 回退**（2026-09-29 修复）：主流包的完整 doc 实测远超
+//! [`MAX_BODY_BYTES`]=2MB（typescript ≈15.7MB / vite ≈39MB / @angular/cli
+//! ≈3.3MB，reqwest 未开压缩，registry.npmjs.org 实测 Content-Length）——
+//! read_body_capped 的 Content-Length 检查直接放弃，若按普通失败缺席保旧，
+//! 这些最常 `npm i -g` 的工具的 latest/description/license/history **永远
+//! 查不到**。修复：超限（明确知道"包太大"而非网络问题）时二次请求
+//! `GET /<pkg>/latest`（缩略文档，2KB 级）：解析 latest+description+license，
+//! **history=None（诚实降级——拿不到逐版 time 就不渲染时间线，不冒充）**。
+//! /latest 也失败（镜像不实现/网络抖动）仍走缺席保旧；网络失败（非超限）
+//! 一直是缺席保旧。
 
 use std::collections::HashMap;
 
-use super::{PackageMeta, bounded_fetch, read_body_capped, recent_history};
+use super::{
+    FetchOutcome, PackageMeta, ReadBodyError, bounded_fetch, read_body_capped, recent_history,
+};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
@@ -35,31 +44,76 @@ pub(crate) async fn fetch(
                 // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
                 _ => return None,
             }
-            let bytes = read_body_capped(resp).await?;
-            let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-            // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
-            let version = body["dist-tags"]["latest"]
-                .as_str()
-                .or_else(|| body["version"].as_str())?
-                .to_string();
-            let history = body["time"].as_object().map(|times| {
-                let pairs: Vec<(String, String)> = times
-                    .iter()
-                    // created/modified 是包级元键（首次发布/最后变更），不是版本
-                    .filter(|(k, _)| !matches!(k.as_str(), "created" | "modified"))
-                    .filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string())))
-                    .collect();
-                recent_history(pairs)
-            });
-            Some(Some(PackageMeta {
-                version,
-                description: body["description"].as_str().map(str::to_string),
-                license: body["license"].as_str().map(str::to_string),
-                history: history.filter(|h| !h.is_empty()),
-            }))
+            match read_body_capped(resp).await {
+                // 完整 doc 超限 → 换轻量端点拿确定性答案（history 诚实为 None）
+                Err(ReadBodyError::TooLarge) => {
+                    fetch_latest_doc(&http, &format!("{url}/latest")).await
+                }
+                // 网络失败：真相未知 → 缺席保旧（同既有语义）
+                Err(ReadBodyError::Network) => None,
+                Ok(bytes) => parse_full_doc(&bytes),
+            }
         }
     })
     .await
+}
+
+/// `GET /<pkg>/latest` 缩略文档（超限回退通道）：顶层 `version` +
+/// description/license，无 `time` 对象 → history=None。完整 doc 已 200 证明
+/// 包存在，/latest 异常（404/5xx/超限/无版本字段）都按**失败**处理——不把
+/// 已知存在的包判成"确认不存在"，缺席保旧待下轮重查
+async fn fetch_latest_doc(http: &reqwest::Client, url: &str) -> FetchOutcome {
+    let Ok(resp) = http.get(url).send().await else {
+        return None;
+    };
+    if !resp.status().is_success() {
+        return None;
+    }
+    let Ok(bytes) = read_body_capped(resp).await else {
+        return None;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return None;
+    };
+    // 缩略文档顶层 version（个别镜像 dist-tags 形态兜底，同完整 doc 口径）；
+    // 200 却没有版本字段属异常应答 → 失败
+    let version = body["version"]
+        .as_str()
+        .or_else(|| body["dist-tags"]["latest"].as_str())?
+        .to_string();
+    Some(Some(PackageMeta {
+        version: version.to_string(),
+        description: body["description"].as_str().map(str::to_string),
+        license: body["license"].as_str().map(str::to_string),
+        history: None,
+    }))
+}
+
+/// 完整 registry doc 解析（主路径）：dist-tags.latest + 元字段 + time 历史
+fn parse_full_doc(bytes: &[u8]) -> FetchOutcome {
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return None;
+    };
+    // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
+    let version = body["dist-tags"]["latest"]
+        .as_str()
+        .or_else(|| body["version"].as_str())?
+        .to_string();
+    let history = body["time"].as_object().map(|times| {
+        let pairs: Vec<(String, String)> = times
+            .iter()
+            // created/modified 是包级元键（首次发布/最后变更），不是版本
+            .filter(|(k, _)| !matches!(k.as_str(), "created" | "modified"))
+            .filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string())))
+            .collect();
+        recent_history(pairs)
+    });
+    Some(Some(PackageMeta {
+        version: version.to_string(),
+        description: body["description"].as_str().map(str::to_string),
+        license: body["license"].as_str().map(str::to_string),
+        history: history.filter(|h| !h.is_empty()),
+    }))
 }
 
 #[cfg(test)]

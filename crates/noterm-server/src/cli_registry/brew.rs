@@ -29,7 +29,7 @@ pub(crate) async fn fetch(
                 // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
                 _ => return None,
             }
-            let bytes = read_body_capped(resp).await?;
+            let bytes = read_body_capped(resp).await.ok()?;
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             // 200 却没有 stable 字段属异常应答 → 失败（不当作"确认不存在"）
             // brew formula API 无逐版发布时间（versions 只有 stable/devel
@@ -65,7 +65,7 @@ pub(crate) async fn fetch_cask(
                 // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
                 _ => return None,
             }
-            let bytes = read_body_capped(resp).await?;
+            let bytes = read_body_capped(resp).await.ok()?;
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
             let raw = body["version"]

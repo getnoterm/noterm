@@ -90,23 +90,35 @@ fn build_http() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// 有界读取的失败两分（[`read_body_capped`]）：**超限**（body 本身应答正常，
+/// 只是超过 [`MAX_BODY_BYTES`]——调用方明确知道"包太大"，可换轻量端点重试，
+/// 见 npm 适配器的 `/latest` 回退）与**网络失败**（发送/流读出错——真相未知，
+/// 缺席保旧）。默认处置不变：两种失败对 [`FetchOutcome`] 都是缺席
+pub(crate) enum ReadBodyError {
+    TooLarge,
+    Network,
+}
+
 /// 有界读取响应体，替代 `resp.json()` 的无界读入：Content-Length 已知超限
-/// 直接放弃；流式累计中途超限同样放弃。两者都按本次失败处理（不写回引擎）。
-pub(crate) async fn read_body_capped(mut resp: reqwest::Response) -> Option<Vec<u8>> {
+/// 直接放弃（TooLarge）；流式累计中途超限同样放弃（TooLarge）；网络/流读
+/// 出错归 Network。是否利用 TooLarge 信号换轻量端点是调用方的决策。
+pub(crate) async fn read_body_capped(
+    mut resp: reqwest::Response,
+) -> Result<Vec<u8>, ReadBodyError> {
     if resp
         .content_length()
         .is_some_and(|len| len as usize > MAX_BODY_BYTES)
     {
-        return None;
+        return Err(ReadBodyError::TooLarge);
     }
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
+    while let Some(chunk) = resp.chunk().await.map_err(|_| ReadBodyError::Network)? {
         if buf.len() + chunk.len() > MAX_BODY_BYTES {
-            return None;
+            return Err(ReadBodyError::TooLarge);
         }
         buf.extend_from_slice(&chunk);
     }
-    Some(buf)
+    Ok(buf)
 }
 
 pub struct Registry {
