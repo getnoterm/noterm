@@ -19,7 +19,7 @@ import { stackColor } from "@/lib/stacks"
  */
 
 export type SidebarFilter = { group: "all" | "tag" | "stack"; value: string }
-export type SidebarDomain = "projects" | "tools" | "agents"
+export type SidebarDomain = "projects" | "tools"
 
 const props = defineProps<{
   /** 激活域（域条目高亮与筛选组可见性） */
@@ -42,20 +42,20 @@ const props = defineProps<{
   toolsSources?: { tag: string; label: string; count: number }[]
   /** 工具域当前筛选（all | updatable | ai | src:<tag>） */
   toolsFilter?: string
-  /** ---- Agents 域 ---- */
-  agentsCount?: number
-  agentsUpdatable?: number
-  agentsAi?: number
-  /** Agents 域当前筛选（all | updatable | ai） */
-  agentsFilter?: string
+  /** Agents 名录分组（识别出的每个 Agent；count = 归因到它的工具数）。
+   *  与「AI 安装」分组语义不同：AI 安装=归因（谁装的），Agents=身份
+   *  （识别出是什么）。条目点击是打开详情的动作，不是筛选 */
+  toolsAgents?: { name: string; count: number }[]
+  /** 当前打开的 Agent 详情名（名录条目选中态；非 Agent 详情为 null） */
+  agentsSelected?: string | null
 }>()
 
 const emit = defineEmits<{
   select: [filter: SidebarFilter]
   /** 点工具域条目：应用筛选（域内） */
   selectTools: [filter: string]
-  /** 点 Agent 域条目：应用筛选（域内） */
-  selectAgents: [filter: string]
+  /** 点 Agents 名录条目：打开该 Agent 的详情（动作语义，App 侧落位） */
+  openAgent: [name: string]
 }>()
 
 function isActive(group: SidebarFilter["group"], value: string): boolean {
@@ -67,11 +67,6 @@ function toolActive(value: string): boolean {
   return props.toolsFilter === value
 }
 
-/** Agent 域条目是否选中 */
-function agentActive(value: string): boolean {
-  return props.agentsFilter === value
-}
-
 /** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」 */
 function pickTools(value: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
@@ -79,11 +74,11 @@ function pickTools(value: string, ev?: MouseEvent) {
   else emit("selectTools", value)
 }
 
-/** 点 Agent 域条目：落焦 + 再点取消回「全部 Agent」 */
-function pickAgents(value: string, ev?: MouseEvent) {
+/** 点 Agents 名录条目：落焦 + 通知 App 打开该 Agent 的详情（名录条目不是
+ *  筛选——没有「再点取消」语义，再点是再次打开同一详情） */
+function pickAgent(name: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
-  if (agentActive(value)) emit("selectAgents", "all")
-  else emit("selectAgents", value)
+  emit("openAgent", name)
 }
 
 /** 点项目域筛选项：落焦 + 再点取消回「全部项目」 */
@@ -104,11 +99,12 @@ function srcDotClass(tag: string): string {
 
 const stackDot = computed(() => (name: string) => stackColor(name))
 
-/** 键盘导航条目（键序 = DOM 序：激活域的筛选项；域切换已上移工具栏分段控制） */
+/** 键盘导航条目（键序 = DOM 序：激活域的条目；域切换已上移工具栏分段控制）。
+ *  Agents 名录条目的 kind=agent 携带名字（动作语义），与筛选条目分流 */
 type NavEntry =
   | { key: string; kind: "project"; filter: SidebarFilter }
   | { key: string; kind: "tool"; filter: string }
-  | { key: string; kind: "agent"; filter: string }
+  | { key: string; kind: "agent"; name: string }
 
 const navEntries = computed<NavEntry[]>(() => {
   if (props.activeDomain === "projects") {
@@ -131,13 +127,6 @@ const navEntries = computed<NavEntry[]>(() => {
     }
     return list
   }
-  if (props.activeDomain === "agents") {
-    return [
-      { key: "agent:all", kind: "agent", filter: "all" },
-      { key: "agent:updatable", kind: "agent", filter: "updatable" },
-      { key: "agent:ai", kind: "agent", filter: "ai" },
-    ]
-  }
   const list: NavEntry[] = [
     { key: "tool:all", kind: "tool", filter: "all" },
     { key: "tool:updatable", kind: "tool", filter: "updatable" },
@@ -145,6 +134,10 @@ const navEntries = computed<NavEntry[]>(() => {
   ]
   for (const src of props.toolsSources ?? []) {
     list.push({ key: `tool:src:${src.tag}`, kind: "tool", filter: `src:${src.tag}` })
+  }
+  // Agents 名录组殿后（键序随 DOM 序，游标不断链）
+  for (const agent of props.toolsAgents ?? []) {
+    list.push({ key: `agent:${agent.name}`, kind: "agent", name: agent.name })
   }
   return list
 })
@@ -165,18 +158,19 @@ function navButtons(): HTMLButtonElement[] {
   return Array.from(navRef.value?.querySelectorAll<HTMLButtonElement>(".nav-item") ?? [])
 }
 
-/** 游标兜底落点：当前激活条目（macOS 侧栏惯例——进区先亮选中项） */
+/** 游标兜底落点：当前激活条目（macOS 侧栏惯例——进区先亮选中项）。
+ *  Agents 详情开着时优先落该名录条目（详情是点击的直接产物） */
 function fallbackCursor(): string {
+  if (props.agentsSelected) {
+    const key = `agent:${props.agentsSelected}`
+    if (navKeys.value.includes(key)) return key
+  }
   if (props.activeDomain === "projects" && props.filter.group !== "all") {
     const key = `${props.filter.group}:${props.filter.value}`
     if (navKeys.value.includes(key)) return key
   }
   if (props.activeDomain === "tools" && props.toolsFilter && props.toolsFilter !== "all") {
     const key = `tool:${props.toolsFilter}`
-    if (navKeys.value.includes(key)) return key
-  }
-  if (props.activeDomain === "agents" && props.agentsFilter && props.agentsFilter !== "all") {
-    const key = `agent:${props.agentsFilter}`
     if (navKeys.value.includes(key)) return key
   }
   return navKeys.value[0] ?? ""
@@ -238,7 +232,7 @@ function onNavKeydown(e: KeyboardEvent) {
   const activate = (entry: NavEntry | undefined) => {
     if (!entry) return
     if (entry.kind === "project") emit("select", entry.filter)
-    else if (entry.kind === "agent") emit("selectAgents", entry.filter)
+    else if (entry.kind === "agent") emit("openAgent", entry.name)
     else emit("selectTools", entry.filter)
   }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -403,57 +397,35 @@ function onNavKeydown(e: KeyboardEvent) {
             <span class="nav-count">{{ src.count }}</span>
           </button>
         </template>
-      </template>
 
-      <!-- Agent 域筛选组（仅激活域可见；与工具域同一份扫描数据的子集视图，
-           无来源分组——Agent 的来源分布不是筛选语境） -->
-      <template v-else>
-        <div class="sidebar-label">{{ t("agents.section") }}</div>
-        <button
-          type="button"
-          tabindex="-1"
-          class="nav-item"
-          :class="{ 'is-active': agentActive('all'), 'is-cursor': isCursor('agent:all') }"
-          :aria-current="agentActive('all')"
-          data-nav-key="agent:all"
-          @click="pickAgents('all', $event)"
-        >
-          <span class="flex min-w-0 items-center gap-2">
-            <Cpu class="nav-icon" aria-hidden="true" />
-            <span class="truncate">{{ t("agents.navAll") }}</span>
-          </span>
-          <span class="nav-count">{{ agentsCount ?? 0 }}</span>
-        </button>
-        <button
-          type="button"
-          tabindex="-1"
-          class="nav-item"
-          :class="{ 'is-active': agentActive('updatable'), 'is-cursor': isCursor('agent:updatable') }"
-          :aria-current="agentActive('updatable')"
-          data-nav-key="agent:updatable"
-          @click="pickAgents('updatable', $event)"
-        >
-          <span class="flex min-w-0 items-center gap-2">
-            <ArrowDownToLine class="nav-icon" aria-hidden="true" />
-            <span class="truncate">{{ t("cli.navUpdatable") }}</span>
-          </span>
-          <span class="nav-count">{{ agentsUpdatable ?? 0 }}</span>
-        </button>
-        <button
-          type="button"
-          tabindex="-1"
-          class="nav-item"
-          :class="{ 'is-active': agentActive('ai'), 'is-cursor': isCursor('agent:ai') }"
-          :aria-current="agentActive('ai')"
-          data-nav-key="agent:ai"
-          @click="pickAgents('ai', $event)"
-        >
-          <span class="flex min-w-0 items-center gap-2">
-            <Sparkles class="nav-icon" aria-hidden="true" />
-            <span class="truncate">{{ t("cli.navAiInstalled") }}</span>
-          </span>
-          <span class="nav-count">{{ agentsAi ?? 0 }}</span>
-        </button>
+        <!-- Agents 名录分组（2026-09-29 IA 收敛：独立 Agents 域并入工具域）。
+             条目 = 识别出的每个 Agent（身份语义，与「AI 安装」的归因语义
+             并存不混），尾随计数 = 归因到它的工具数（反向索引规模，0 也
+             如实显示）；点击打开该 Agent 的详情（动作语义，无再点取消）。
+             无识别结果整组隐藏（不渲染空组头） -->
+        <template v-if="toolsAgents && toolsAgents.length > 0">
+          <div class="sidebar-divider sidebar-label">{{ t("cli.agentsGroup") }}</div>
+          <button
+            v-for="agent in toolsAgents"
+            :key="`agent-${agent.name}`"
+            type="button"
+            tabindex="-1"
+            class="nav-item"
+            :class="{
+              'is-active': agent.name === agentsSelected,
+              'is-cursor': isCursor(`agent:${agent.name}`),
+            }"
+            :aria-current="agent.name === agentsSelected"
+            :data-nav-key="`agent:${agent.name}`"
+            @click="pickAgent(agent.name, $event)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <Cpu class="nav-icon" aria-hidden="true" />
+              <span class="truncate">{{ agent.name }}</span>
+            </span>
+            <span class="nav-count">{{ agent.count }}</span>
+          </button>
+        </template>
       </template>
     </div>
   </nav>

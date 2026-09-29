@@ -402,16 +402,10 @@ const zh = {
     markAsAgent: "标记为 Agent",
     markAsTool: "标记为普通工具",
     clearAgentMark: "恢复自动识别",
-  },
-  agents: {
-    section: "Agent",
-    navAll: "全部 Agent",
-    statusCount: "{n} 个 Agent · {m} 个可更新",
-    emptyTitle: "未发现编程 Agent",
-    emptyHint: "安装 Claude Code、Codex、Gemini CLI 等后，会自动识别并出现在这里",
-    noMatch: "没有匹配「{query}」的 Agent",
-    installedBy: "由此 Agent 安装的工具",
-    installedByEmpty: "还没有工具归因到这个 Agent",
+    agentsGroup: "Agents",
+    installedByAgent: "由此 Agent 安装的工具",
+    installedByEmpty: "暂无安装记录",
+    attribViewAgent: "查看该 Agent",
   },
 } as const
 
@@ -772,15 +766,10 @@ const en: Record<MessageKey, string> = {
   "cli.markAsAgent": "Mark as agent",
   "cli.markAsTool": "Mark as regular tool",
   "cli.clearAgentMark": "Restore auto detection",
-  "agents.section": "Agent",
-  "agents.navAll": "All agents",
-  "agents.statusCount": "{n} agents · {m} updatable",
-  "agents.emptyTitle": "No coding agents found",
-  "agents.emptyHint":
-    "Install Claude Code, Codex, Gemini CLI, etc. — they'll be recognized and appear here",
-  "agents.noMatch": 'No agents matching "{query}"',
-  "agents.installedBy": "Tools installed by this agent",
-  "agents.installedByEmpty": "No tools attributed to this agent yet",
+  "cli.agentsGroup": "Agents",
+  "cli.installedByAgent": "Tools installed by this agent",
+  "cli.installedByEmpty": "No install records yet",
+  "cli.attribViewAgent": "View this agent",
 }
 
 const DICTS: Record<Locale, Record<string, string>> = { zh: flatten(zh), en }

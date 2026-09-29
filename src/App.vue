@@ -19,6 +19,7 @@ import SubprojectPicker from "@/components/SubprojectPicker.vue"
 import type { ContextDomain } from "@/components/TitleBar.vue"
 import TitleBar from "@/components/TitleBar.vue"
 import ToastHost from "@/components/ToastHost.vue"
+import { agentNameMatches } from "@/lib/agentMatch"
 import { CLI_SOURCE_GROUP_ORDER, cliSourceMeta } from "@/lib/cliSources"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
@@ -39,10 +40,10 @@ const logs = useLogsStore()
 const toasts = useToastsStore()
 const clitools = useCliToolsStore()
 
-/** 内容域：项目画廊 / CLI 工具清单 / Agent 清单（侧栏平级三域，身份由侧栏承载） */
+/** 内容域：项目画廊 / CLI 工具清单（Agent 语义并入工具域：侧栏名录分组 +
+ *  工具详情的反向索引，2026-09-29 IA 收敛） */
 const domain = ref<ContextDomain>("projects")
 const toolsFilter = ref("all")
-const agentsFilter = ref("all")
 const cliPaneRef = ref<InstanceType<typeof CliToolsPane> | null>(null)
 
 /** 操作结果双通道：日志面板留全量历史，toast 保证不打开日志也能看见 */
@@ -249,6 +250,23 @@ const cliSourceGroups = computed(() => {
     .sort((a, b) => b.count - a.count)
 })
 
+/** 侧栏「Agents」名录分组（2026-09-29 IA 收敛：独立 Agents 域并入工具域）。
+ *  条目 = 识别出的每个 Agent（同名去重，按名称排序）；尾随计数 = 归因到
+ *  该 Agent 的工具数（与详情反向索引同一套词边界感知匹配，0 也如实显示） */
+const agentsRegistry = computed(() => {
+  const names = [...new Set(clitools.agents.map((a) => a.tool.name))]
+  return names
+    .map((name) => ({
+      name,
+      count: clitools.tools.filter(
+        (e) =>
+          e.tool.attribution.kind === "agent" &&
+          agentNameMatches(name, e.tool.attribution.agent ?? ""),
+      ).length,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+})
+
 /** 侧栏点工具域条目：切域 + 应用筛选（点项目域条目时 handleSidebarSelect 里回落 projects）。
  *  切域走 onSwitchDomain 统一收详情（详情态下侧栏导航是常驻出口） */
 function handleSidebarToolsSelect(value: string) {
@@ -256,32 +274,23 @@ function handleSidebarToolsSelect(value: string) {
   toolsFilter.value = value
 }
 
-/** 侧栏点 Agent 域条目：切域 + 应用筛选（同工具域） */
-function handleSidebarAgentsSelect(value: string) {
-  onSwitchDomain("agents")
-  agentsFilter.value = value
+/** 侧栏点 Agents 名录条目：切到工具域并打开该 Agent 的详情（与列表行点击
+ *  同一行为、同一 View Transitions 配方）。从项目域切来时 pane 尚未挂载，
+ *  等 nextTick 渲染完成再落位 */
+async function handleSidebarAgentOpen(name: string) {
+  onSwitchDomain("tools")
+  await nextTick()
+  void cliPaneRef.value?.openAgentDetail(name)
 }
 
 /** 侧栏域条目切换：只换域，各自保留上次的筛选；详情态下切域先收详情
- *  （详情态全屏，双域内容不能叠） */
+ *  （详情态全屏，两域内容不能叠）。工具详情开着切去项目域：随 pane 卸载
+ *  自清（onUnmounted 上报 null），无需显式收 */
 function onSwitchDomain(d: ContextDomain) {
   if (domain.value === d) return
-  // 项目详情开着：切去清单域（tools/agents）先收项目详情
+  // 项目详情开着：切去工具域先收项目详情
   if (activeSnapshot.value && d !== "projects") void closeDetail()
-  // CLI/Agent 详情开着：工具↔Agent 两域共用 CliToolsPane（不卸载），必须
-  // 显式收详情；切去项目域则随组件卸载自清
-  else if (cliDetail.value && d !== "projects") void cliPaneRef.value?.closeDetail()
   domain.value = d
-}
-
-/** Agent 详情 → 工具详情的跨域跳转（反向索引行点击）：App 切域（pane 跨
- *  tools/agents 常驻不卸载），目标详情由 pane 内部完成形变落位 */
-function onOpenToolFromAgent(key: string) {
-  if (domain.value !== "tools") {
-    domain.value = "tools"
-    toolsFilter.value = "all"
-  }
-  void cliPaneRef.value?.openToolDetail(key)
 }
 
 function onCheckCliUpdates() {
@@ -1314,13 +1323,11 @@ function isBlankArea(el: HTMLElement | null): boolean {
           :tools-ai="clitools.aiInstalledCount"
           :tools-sources="cliSourceGroups"
           :tools-filter="domain === 'tools' ? toolsFilter : undefined"
-          :agents-count="clitools.agents.length"
-          :agents-updatable="clitools.agentsUpdatableCount"
-          :agents-ai="clitools.agentsAiCount"
-          :agents-filter="domain === 'agents' ? agentsFilter : undefined"
+          :tools-agents="agentsRegistry"
+          :agents-selected="cliDetail?.name ?? null"
           @select="handleSidebarSelect"
           @select-tools="handleSidebarToolsSelect"
-          @select-agents="handleSidebarAgentsSelect"
+          @open-agent="handleSidebarAgentOpen"
         />
         <!-- 拖宽手柄：右缘 6px 热区，hover/拖拽显示 accent 线，双击复位 -->
         <div
@@ -1476,20 +1483,16 @@ function isBlankArea(el: HTMLElement | null): boolean {
             </div>
           </template>
 
-          <!-- CLI 工具 / Agent 清单（同一份扫描数据的两个视图：pane 跨
-               tools/agents 两域常驻，切换不卸载——跨域跳转（Agent 详情的
-               反向索引行 → 工具详情）靠这份常驻完成；自包含容器：不与画廊
-               共享 selection/焦点状态，详情语境上报告 TitleBar/侧栏，动作经
-               ref 代理回来） -->
+          <!-- CLI 工具清单（Agent 语义并入本域：侧栏名录分组 + 详情反向索引，
+               2026-09-29 IA 收敛；自包含容器：不与画廊共享 selection/焦点状态，
+               详情语境上报告 TitleBar/侧栏，动作经 ref 代理回来） -->
           <CliToolsPane
-            v-else-if="!activeSnapshot && (domain === 'tools' || domain === 'agents')"
+            v-else-if="!activeSnapshot && domain === 'tools'"
             ref="cliPaneRef"
             :search="search"
-            :filter="domain === 'agents' ? agentsFilter : toolsFilter"
-            :domain="domain === 'agents' ? 'agents' : 'tools'"
+            :filter="toolsFilter"
             :view-form="viewForm"
             @detail-change="cliDetail = $event"
-            @open-tool="onOpenToolFromAgent"
           />
 
           <!-- 详情页（View Transitions 目标）：纯内容两页签，命令在标题栏 -->
@@ -1511,11 +1514,9 @@ function isBlankArea(el: HTMLElement | null): boolean {
       {{
             domain === 'tools'
               ? t("cli.statusCount", { n: clitools.tools.length, m: clitools.updatableCount })
-              : domain === 'agents'
-                ? t("agents.statusCount", { n: clitools.agents.length, m: clitools.agentsUpdatableCount })
-                : selectedIds.length > 1
-                  ? t("status.selected", { n: selectedIds.length })
-                  : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
+              : selectedIds.length > 1
+                ? t("status.selected", { n: selectedIds.length })
+                : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
           }}
       <button
         v-if="errorCount > 0"

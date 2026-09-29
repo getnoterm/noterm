@@ -1,11 +1,12 @@
 /**
- * Agent 反向索引的名字匹配（Agents 域详情「由此 Agent 安装的工具」行的
- * 数据源函数）。上报名是 Agent 自由填写的字符串（MCP 上报的 agent 字段，
- * 无稳定契约），这里做**词边界感知的前缀匹配**——两侧按非字母数字字符与
- * 驼峰边界切词后，短词序列逐词对齐长词序列的**开头**（claude ↔ "Claude
- * Code"、qwen ↔ "Qwen Code"、codex ↔ "Codex CLI"；词内前缀也认，
- * codex ↔ "codex-cli"）。品牌词开头是硬假设：上报名把品牌放句首是绝大
- * 多数（"Claude Code" 而非 "Code by Claude"），跨位认领会收进误配。
+ * Agent 反向索引的名字匹配（工具详情「由此 Agent 安装的工具」区块与侧栏
+ * Agents 名录计数共用的数据源函数）。上报名是 Agent 自由填写的字符串
+ * （MCP 上报的 agent 字段，无稳定契约），这里做**词边界感知的前缀匹配**
+ * ——两侧按非字母数字字符与驼峰边界切词后，短词序列逐词对齐长词序列的
+ * **开头**（claude ↔ "Claude Code"、qwen ↔ "Qwen Code"、codex ↔ "Codex
+ * CLI"；词内前缀也认，codex ↔ "codex-cli"）。品牌词开头是硬假设：上报名
+ * 把品牌放句首是绝大多数（"Claude Code" 而非 "Code by Claude"），跨位认领
+ * 会收进误配。
  *
  * 拒绝的误配形态（2026-09-28 评审收紧，取代此前的子串互含）：
  * - 子词包含："go" ⊄ "cargo"、"rg" ⊄ "Ripgrep"（切词后无词关系）；
