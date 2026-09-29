@@ -129,6 +129,8 @@ const zh = {
     tabInfo: "信息",
     tabLogs: "日志",
     tabEnv: "环境变量",
+    localTools: "本地工具",
+    localToolsJump: "打开工具 {name} 的详情",
     errorLabel: "错误",
     stacksLabel: "技术栈与标签",
     emptyEnv: "未配置环境变量",
@@ -415,6 +417,11 @@ const zh = {
     installedByAgent: "由此 Agent 安装的工具",
     installedByEmpty: "暂无安装记录",
     attribViewAgent: "查看该 Agent",
+    usedByTitle: "被项目使用",
+    usedByJump: "打开项目 {name} 的详情",
+    versionHistory: "版本历史",
+    tlCurrent: "当前安装",
+    tlLatest: "最新",
   },
 } as const
 
@@ -500,6 +507,8 @@ const en: Record<MessageKey, string> = {
   "detail.tabInfo": "Info",
   "detail.tabLogs": "Logs",
   "detail.tabEnv": "Environment",
+  "detail.localTools": "Local tools",
+  "detail.localToolsJump": "Open tool {name} details",
   "detail.errorLabel": "Error",
   "detail.stacksLabel": "Stacks & tags",
   "detail.emptyEnv": "No environment variables",
@@ -788,6 +797,11 @@ const en: Record<MessageKey, string> = {
   "cli.installedByAgent": "Tools installed by this agent",
   "cli.installedByEmpty": "No install records yet",
   "cli.attribViewAgent": "View this agent",
+  "cli.usedByTitle": "Used by projects",
+  "cli.usedByJump": "Open project {name} details",
+  "cli.versionHistory": "Version history",
+  "cli.tlCurrent": "Current",
+  "cli.tlLatest": "Latest",
 }
 
 const DICTS: Record<Locale, Record<string, string>> = { zh: flatten(zh), en }

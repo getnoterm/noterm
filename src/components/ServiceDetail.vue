@@ -18,12 +18,14 @@ import CopyValue from "@/components/CopyValue.vue"
 import DetailLiveRail from "@/components/DetailLiveRail.vue"
 import SegGroup from "@/components/SegGroup.vue"
 import StatusBadge from "@/components/StatusBadge.vue"
+import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
 import { openExternal } from "@/lib/opener"
 import { stackBg, stackColor } from "@/lib/stacks"
 import type { ServiceSnapshot } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
 import { formatDateTime, formatUptime, portOfUrl, tildePath } from "@/lib/utils"
+import { useCliToolsStore } from "@/stores/clitools"
 import { useLogsStore } from "@/stores/logs"
 
 const props = defineProps<{
@@ -33,6 +35,12 @@ const props = defineProps<{
 }>()
 
 const logs = useLogsStore()
+
+// ---------- 本地工具（Tools×Projects 依赖索引的项目侧视图） ----------
+// 引擎每轮扫描重算（dep_index.rs：node_modules/.bin 软链 + Cargo.toml 声明
+// → 命中全局清单）；有命中才渲染区块。行点击经 App 跨域直达工具详情
+const clitools = useCliToolsStore()
+const localTools = computed(() => clitools.localToolsOf(props.snapshot.config.id))
 
 // ---------- 两页签：信息（合并节，高信息密度）/ 日志（全高主体） ----------
 // activeTab 受控（props.tab），App 监听 update:tab 持有状态——
@@ -44,6 +52,9 @@ const emit = defineEmits<{
   start: []
   stop: []
   restart: []
+  /** 跨域跳转（Tools×Projects 依赖索引）：「本地工具」行点击 → App 编排
+   *  切工具域并直达该工具详情（瞬时落位，不引入新形变命名） */
+  "open-tool": [toolKey: string]
 }>()
 const activeTab = computed({
   get: () => props.tab,
@@ -451,6 +462,29 @@ const breakablePath = computed(() =>
                   {{ tag }}
                 </span>
               </div>
+            </div>
+          </div>
+
+          <!-- 本地工具（Tools×Projects 依赖索引，fgrid 后独立区块）：该项目的
+               依赖里命中全局工具清单的工具（引擎每轮扫描重算）；无命中不渲染
+               （空清单是"没查到"不是"查过没有"）。行 = 名(mono) + 来源文字，
+               点击经 App 跨域直达工具详情——工具域详情的反向（used_by）同一索引 -->
+          <div v-if="localTools.length > 0" class="mt-6">
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("detail.localTools") }}</h3>
+            <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg">
+              <button
+                v-for="[toolKey, toolName] in localTools"
+                :key="toolKey"
+                type="button"
+                class="focus-ring flex w-full min-w-0 cursor-pointer items-baseline gap-3 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
+                :title="t('detail.localToolsJump', { name: toolName })"
+                @click="emit('open-tool', toolKey)"
+              >
+                <span class="min-w-0 flex-1 truncate font-mono text-[12.5px] font-semibold text-ink">{{ toolName }}</span>
+                <span class="shrink-0 text-[11px] text-ink-muted">
+                  {{ t(cliSourceMeta(clitools.tools.find((e) => e.tool.key === toolKey)?.tool.source ?? "unknown").label) }}
+                </span>
+              </button>
             </div>
           </div>
 

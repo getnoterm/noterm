@@ -34,6 +34,21 @@ export interface Attribution {
   at_ms?: number
 }
 
+/** 注册表的逐版发布记录（npm time / crates.io versions；brew 与 git 源不产出） */
+export interface VersionPoint {
+  version: string
+  /** ISO 8601 发布时间（相对时间由前端计算） */
+  iso_time: string
+}
+
+/** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；每轮扫描重算） */
+export interface ProjectLocalTools {
+  project_id: string
+  project_name: string
+  /** 该项目依赖里命中全局清单的工具：(身份键, 显示名)，名称序 */
+  tools: [string, string][]
+}
+
 /** 扫描事实 + 人工层合并后的工具条目 */
 export interface CliTool {
   key: string
@@ -72,6 +87,12 @@ export interface CliTool {
   description?: string
   /** 注册表许可证（同上） */
   license?: string
+  /** 注册表版本历史（server 查回后随检查覆盖；brew/git 源不产出——
+   *  undefined = 未查到或源不支持，不渲染时间线） */
+  version_history?: VersionPoint[]
+  /** 使用该工具（作为项目依赖）的已登记项目名（Tools×Projects 依赖索引，
+   *  每轮扫描重算；undefined = 没有项目使用，不渲染区块） */
+  used_by?: string[]
   /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
   attribution: Attribution
 }
@@ -101,6 +122,8 @@ export interface CliSnapshot {
   scanning: boolean
   /** 进行中的动作（key → update/uninstall；局部 spinner 与禁用态依据） */
   running_actions?: Record<string, "update" | "uninstall">
+  /** Tools×Projects 依赖索引的项目侧视图（项目详情「本地工具」区块） */
+  project_tools?: ProjectLocalTools[]
 }
 
 /** CLI 清单变更事件（载荷只有 seq，收到后全量重拉） */

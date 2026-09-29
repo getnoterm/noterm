@@ -1221,3 +1221,152 @@ describe("侧栏工具域的 Agents 筛选项", () => {
     wrapper.unmount()
   })
 })
+
+describe("被项目使用（Tools×Projects 依赖索引）", () => {
+  /** 打开指定名字工具的详情（卡片形态） */
+  async function openTool(wrapper: Awaited<ReturnType<typeof mount>>, name: string) {
+    const card = wrapper.findAll("article").find((a) => a.text().includes(name))
+    if (!card) throw new Error(`找不到工具卡片 ${name}`)
+    await card.trigger("click")
+  }
+
+  it("有值渲染项目行（图标+项目名），点击 emit open-project 携带项目名", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [
+        entry({
+          tool: {
+            key: "npm:esbuild:esbuild",
+            name: "esbuild",
+            used_by: ["前端项目", "脚手架"],
+          },
+        }),
+      ],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await openTool(wrapper, "esbuild")
+    expect(wrapper.text()).toContain(t("cli.usedByTitle"))
+    const row = wrapper.find(`button[title="${t("cli.usedByJump", { name: "前端项目" })}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toContain("前端项目")
+    await row.trigger("click")
+    expect(wrapper.emitted("open-project")?.at(-1)).toEqual(["前端项目"])
+    wrapper.unmount()
+  })
+
+  it("None 与空数组都不渲染区块（没有项目使用 = 无事可说，不出空态不出引导语）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [
+        entry({
+          status: "not_checked",
+          tool: { key: "n:none:none", name: "none", used_by: undefined },
+        }),
+        entry({
+          status: "not_checked",
+          tool: { key: "e:empty:empty", name: "empty", used_by: [] },
+        }),
+      ],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    for (const name of ["none", "empty"]) {
+      const wrapper = mount(CliToolsPane, {
+        props: { search: name, filter: "all", viewForm: "card" },
+        attachTo: document.body,
+      })
+      await new Promise((r) => setTimeout(r, 0))
+      await openTool(wrapper, name)
+      expect(wrapper.text()).not.toContain(t("cli.usedByTitle"))
+      wrapper.unmount()
+    }
+  })
+})
+
+describe("版本历史时间线（v6 .tl 形态）", () => {
+  const DAYS = 20
+  const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()
+  const history = [
+    { version: "2.98.0", iso_time: iso(DAYS) },
+    { version: "2.97.0", iso_time: iso(DAYS + 10) },
+    { version: "2.96.0", iso_time: iso(DAYS + 30) },
+  ]
+
+  async function mountHistoryDetail(tool: Record<string, unknown>) {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry({ tool: { key: "brew:gh:gh", name: "gh", ...tool } })],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const card = wrapper.find("article")
+    await card.trigger("click")
+    return wrapper
+  }
+
+  /** 时间线行的标记 span（按文案收窄） */
+  function tagSpans(wrapper: Awaited<ReturnType<typeof mount>>, text: string) {
+    return wrapper.findAll("span").filter((s) => s.text() === text)
+  }
+
+  it("有值渲染：版本号 + 相对时间 + 标记（首位≠当前=最新 accent、当前安装版=中性）", async () => {
+    const wrapper = await mountHistoryDetail({ version: "2.97.0", version_history: history })
+    expect(wrapper.text()).toContain(t("cli.versionHistory"))
+    expect(wrapper.text()).toContain("2.98.0")
+    // 相对时间（muted 文案，relDate 的天级措辞）
+    expect(wrapper.text()).toContain(t("cli.relDaysAgo", { n: DAYS }))
+    // 标记各恰好一枚：最新（首位且 ≠ 当前安装 2.97.0）、当前安装（2.97.0 行）
+    const latest = tagSpans(wrapper, t("cli.tlLatest"))
+    const current = tagSpans(wrapper, t("cli.tlCurrent"))
+    expect(latest).toHaveLength(1)
+    expect(current).toHaveLength(1)
+    // 顺序：最新（更新）在当前安装（更旧）之前——时间线按发布时间倒序
+    expect(
+      latest[0].element.compareDocumentPosition(current[0].element) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    // 色点配方（v6 mockup）：最新 = accent、当前安装 = 运行绿
+    const dotOf = (el: HTMLElement) => {
+      const dot = el.parentElement?.parentElement?.querySelector("span")
+      expect(dot, "时间线行里找不到色点").toBeTruthy()
+      return dot as HTMLElement
+    }
+    expect(dotOf(latest[0].element).className).toContain("bg-accent")
+    expect(dotOf(current[0].element).className).toContain("bg-status-running")
+    wrapper.unmount()
+  })
+
+  it("已是最新（首位即当前版）：只标「当前安装」，不重复出「最新」", async () => {
+    const wrapper = await mountHistoryDetail({ version: "2.98.0", version_history: history })
+    expect(tagSpans(wrapper, t("cli.tlCurrent"))).toHaveLength(1)
+    expect(tagSpans(wrapper, t("cli.tlLatest"))).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it("当前版不在最近条目里：只有「最新」，当前安装标记缺席（诚实）", async () => {
+    const wrapper = await mountHistoryDetail({ version: "1.0.0", version_history: history })
+    expect(tagSpans(wrapper, t("cli.tlLatest"))).toHaveLength(1)
+    expect(tagSpans(wrapper, t("cli.tlCurrent"))).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it("None 与空数组不渲染区块（brew/git 源无逐版时间——诚实降级）", async () => {
+    const none = await mountHistoryDetail({ version_history: undefined })
+    expect(none.text()).not.toContain(t("cli.versionHistory"))
+    none.unmount()
+    const empty = await mountHistoryDetail({ version_history: [] })
+    expect(empty.text()).not.toContain(t("cli.versionHistory"))
+    empty.unmount()
+  })
+})

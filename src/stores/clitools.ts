@@ -8,6 +8,7 @@ import type {
   CliEvent,
   CliSnapshot,
   CliUserPatch,
+  ProjectLocalTools,
 } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
 
@@ -18,6 +19,9 @@ import { api } from "@/lib/commands"
 export const useCliToolsStore = defineStore("clitools", () => {
   const tools = ref<CliEntry[]>([])
   const loaded = ref(false)
+  /** Tools×Projects 依赖索引的项目侧视图（快照携带；项目详情「本地工具」
+   *  区块数据源。每轮扫描重算——项目增删改后走下一轮扫描，MVP 不做实时） */
+  const projectTools = ref<ProjectLocalTools[]>([])
   /** 扫描进行中：快照携带（引擎单点），rescan 触发时先乐观置真 */
   const scanning = ref(false)
   /** 进行中的动作（key → 动作；局部 spinner 与禁用态依据） */
@@ -53,6 +57,12 @@ export const useCliToolsStore = defineStore("clitools", () => {
     }
     return counts
   })
+
+  /** 项目详情「本地工具」：该项目的依赖里命中全局清单的工具（(key, name)[]；
+   *  空 = 无命中，区块不渲染） */
+  function localToolsOf(projectId: string): [string, string][] {
+    return projectTools.value.find((p) => p.project_id === projectId)?.tools ?? []
+  }
 
   function applyEvent(ev: CliEvent) {
     if (ev.seq > lastSeq) {
@@ -119,6 +129,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
     if (snap.seq < lastSeq) return
     lastSeq = snap.seq
     tools.value = snap.tools
+    projectTools.value = snap.project_tools ?? []
     scanning.value = snap.scanning
     runningActions.value = snap.running_actions ?? {}
     // 消失工具的动作输出尾巴一并清（不比工具活得久）
@@ -180,12 +191,14 @@ export const useCliToolsStore = defineStore("clitools", () => {
     runningActions,
     checking,
     actionLogs,
+    projectTools,
     applyActionLogEvent,
     backfillActionLog,
     dismissActionLog,
     updatableCount,
     sourceCounts,
     agents,
+    localToolsOf,
     init,
     refresh,
     applyEvent,
