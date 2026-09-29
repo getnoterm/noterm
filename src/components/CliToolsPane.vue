@@ -1059,9 +1059,12 @@ defineExpose({
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLicense") }}</span>
               <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.license }}</span>
             </div>
-            <!-- 识别方式（Agent 识别的证据来源；有值才渲染——None 不渲染，
-                 未知留尊严。人工标记/内置名录两态） -->
-            <div v-if="selected.tool.agent_confidence" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
+            <!-- 识别方式（Agent 识别的证据来源；名录/人工两态才渲染——None 与
+                 遗留 sniffed（首扫降级前的旧缓存窗口值）不渲染，未知留尊严） -->
+            <div
+              v-if="selected.tool.agent_confidence && selected.tool.agent_confidence in AGENT_CONF_LABEL"
+              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+            >
               <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAgentConfidence") }}</span>
               <span class="text-[13px] text-ink">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</span>
             </div>
