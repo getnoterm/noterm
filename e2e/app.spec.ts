@@ -16,13 +16,35 @@ test.describe("项目域", () => {
     await expect(page).toHaveScreenshot("gallery-card.png")
   })
 
-  test("打开详情再返回", async ({ app }) => {
+  test("打开详情再返回（页头动作行随状态渲染）", async ({ app }) => {
     const { page } = app
     await page.getByText("文档站").first().click()
     await expect(page.getByText("启动命令")).toBeVisible()
+    // v6 动作归位：停止态出「启动」，无「重启」/「打开」（未配访问入口）
+    const actions = page.locator('[data-parity="detail-actions"]')
+    await expect(actions.getByRole("button", { name: "启动", exact: true })).toBeVisible()
+    await expect(actions.getByRole("button", { name: "重启", exact: true })).toHaveCount(0)
+    await expect(actions.getByRole("button", { name: "打开", exact: true })).toHaveCount(0)
     await expect(page).toHaveScreenshot("project-detail.png")
     await page.getByRole("button", { name: "返回画廊" }).click()
     await expect(page.getByText("演示 API 服务")).toBeVisible()
+  })
+
+  test("运行态项目：停止/重启/打开齐全，打开可点", async ({ app }) => {
+    const { page } = app
+    await page.getByText("演示 API 服务").first().click()
+    const actions = page.locator('[data-parity="detail-actions"]')
+    const stop = actions.getByRole("button", { name: "停止", exact: true })
+    const restart = actions.getByRole("button", { name: "重启", exact: true })
+    const open = actions.getByRole("button", { name: "打开", exact: true })
+    await expect(stop).toBeVisible()
+    await expect(restart).toBeVisible()
+    await expect(open).toBeVisible()
+    await expect(open).toBeEnabled()
+    // 点击停止走 stop_service
+    await stop.click()
+    const calls = await app.invoked()
+    expect(calls.some((c) => c.cmd === "stop_service")).toBe(true)
   })
 
   test("menu-action 切列表视图", async ({ app }) => {
@@ -49,12 +71,16 @@ test.describe("CLI 工具域", () => {
     await expect(page).toHaveScreenshot("cli-gallery-card.png")
   })
 
-  test("工具详情与形变锚点", async ({ app }) => {
+  test("工具详情与形变锚点（fgrid 长值跨列收尾）", async ({ app }) => {
     const { page } = app
     await page.locator("article", { hasText: "gh" }).click()
     await expect(page.getByText("可执行文件")).toBeVisible()
     // 详情根携带形变锚点类（View Transitions 与项目域同配方）
     await expect(page.locator(".vt-cli-card")).toHaveCount(1)
+    // 信息块 fgrid（v6）：可执行文件长路径 .wide 跨两列收尾
+    const grid = page.locator('[data-parity="detail-fgrid"]')
+    await expect(grid).toBeVisible()
+    await expect(grid.locator(".fcell.wide", { hasText: "可执行文件" })).toBeVisible()
     await expect(page).toHaveScreenshot("cli-detail.png")
   })
 
@@ -95,26 +121,31 @@ test.describe("CLI 工具域", () => {
       .locator("article")
       .filter({ has: page.getByText("gh", { exact: true }) })
       .click()
-    await page.getByTitle("检查更新").click()
-    // 点击即局部转圈
-    const spin = page.locator("header button .animate-spin")
+    // v6 动作归位：检查按钮在页头动作行（图标+文字双编码）
+    await page
+      .locator('[data-parity="detail-actions"]')
+      .getByRole("button", { name: "检查更新", exact: true })
+      .click()
+    // 点击即动作行按钮内转圈
+    const spin = page.locator('.vt-cli-card [data-parity="detail-actions"] .animate-spin')
     await expect(spin).toHaveCount(1)
     // mock 的 cli_check_updates 会广播 cli-event → 前端重拉快照 → spinner 清
     await expect(spin).toHaveCount(0, { timeout: 3000 })
   })
 
-  test("自定义命令（独立工具）：配置后出检查/更新按钮，执行携带 kind", async ({ app }) => {
+  test("自定义命令（独立工具）：配置后动作行出检查/更新按钮，执行携带 kind", async ({ app }) => {
     const { page } = app
     // dws：standalone + check_cmd/update_cmd
     await page
       .locator("article")
       .filter({ has: page.getByText("dws", { exact: true }) })
       .click()
-    // 无更新源 → 无状态徽章；有自定义命令 → ⟳ 与 ⬇ 都在
+    // 无更新源 → 无状态徽章；有自定义命令 → ⟳ 与 ⬇ 都在（动作行）
     await expect(page.getByText("未检查", { exact: true })).toHaveCount(0)
-    await expect(page.getByTitle("检查更新")).toBeVisible()
-    await expect(page.getByTitle("更新", { exact: true })).toBeVisible()
-    await page.getByTitle("检查更新").click()
+    const actions = page.locator('[data-parity="detail-actions"]')
+    await expect(actions.getByRole("button", { name: "检查更新", exact: true })).toBeVisible()
+    await expect(actions.getByRole("button", { name: "更新", exact: true })).toBeVisible()
+    await actions.getByRole("button", { name: "检查更新", exact: true }).click()
     const calls = await app.invoked()
     const call = calls.find((c) => c.cmd === "cli_run_user_command")
     expect(call?.args).toEqual({ key: "bin:dws:/Users/demo/.local/bin", kind: "check" })
@@ -122,14 +153,16 @@ test.describe("CLI 工具域", () => {
     await expect(page.locator("aside").getByText("dws self update")).toBeVisible()
   })
 
-  test("更新动作（二期）：有新版本时 TitleBar 出更新按钮，点击只作用于该工具", async ({ app }) => {
+  test("更新动作（二期）：有新版本时动作行出更新按钮，点击只作用于该工具", async ({ app }) => {
     const { page } = app
-    // gh：brew + update_available → canUpdate
+    // gh：brew + update_available → 动作行首键「更新」
     await page
       .locator("article")
       .filter({ has: page.getByText("gh", { exact: true }) })
       .click()
-    const updateBtn = page.getByTitle("更新", { exact: true })
+    const updateBtn = page
+      .locator('[data-parity="detail-actions"]')
+      .getByRole("button", { name: "更新", exact: true })
     await expect(updateBtn).toBeVisible()
     // 图标必须真实渲染——未导入的组件会静默渲染为空（AGENTS.md 已知坑，
     // ArrowDownToLine 曾漏导入且两道检查全绿）
@@ -144,7 +177,11 @@ test.describe("CLI 工具域", () => {
       .locator("article")
       .filter({ has: page.getByText("claude", { exact: true }) })
       .click()
-    await expect(page.getByTitle("更新", { exact: true })).toBeHidden()
+    await expect(
+      page
+        .locator('[data-parity="detail-actions"]')
+        .getByRole("button", { name: "更新", exact: true }),
+    ).toBeHidden()
   })
 
   test("复制路径：就近反馈而非 toast（操作驻 TitleBar，反馈在路径行）", async ({ app }) => {
