@@ -2122,13 +2122,13 @@ mod tests {
         assert!(err.contains("包语义"), "实际：{err}");
     }
 
-    /// 删除独立工具（P1 循环 C）：资格闸门（有包名/其它来源/无路径拒绝）+
-    /// 成功路径真跑 Finder 废纸篓（文件离开原位、清单即时移除、人工层保留、
-    /// 动作留档 kind=remove）。osascript → Finder 是 macOS 桌面环境真实
-    /// 通道（本仓库测试目标只有 macOS）。
+    /// 删除独立工具（P1 循环 C）资格闸门——纯逻辑，不触 osascript/Finder，
+    /// 任何环境常跑：有包名（归包管理器卸载）、其它来源（各有归属）、无路径
+    /// （pending 存根形状）一律人话拒绝，文件分毫不动。命令构造/拒绝形状与
+    /// 资格矩阵的纯函数测试另见 action.rs（trash_command_* / removable_*）。
     #[tokio::test]
-    async fn cli_remove_trashes_standalone_and_rejects_guard_violations() {
-        let dir = std::env::temp_dir().join(format!("nt-remove-{}", std::process::id()));
+    async fn cli_remove_rejects_guard_violations() {
+        let dir = std::env::temp_dir().join(format!("nt-remove-guard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fakebin");
@@ -2139,62 +2139,31 @@ mod tests {
             p.set_mode(0o755);
             std::fs::set_permissions(&bin, p).unwrap();
         }
-        let bin_path = bin.display().to_string();
 
         let engine = std::sync::Arc::new(Engine::new(None));
-        let mk = |key: &str, source: crate::cli::CliSource, package: Option<&str>, path: &str| {
-            crate::cli::CliTool {
-                key: key.into(),
-                name: "fakebin".into(),
-                path: path.into(),
-                source,
-                package: package.map(str::to_string),
-                bins: None,
-                version: Some("1.0.0".into()),
-                latest: None,
-                checked_at_ms: None,
-                repository: None,
-                install_cmd: None,
-                cask: false,
-                installed_at_ms: None,
-                agent_confidence: None,
-                file_size: None,
-                code_signed: None,
-                login_state: None,
-                mcp_servers: None,
-                description: None,
-                license: None,
-                version_history: None,
-                used_by: None,
-                attribution: crate::cli::Attribution::unknown(),
-            }
-        };
-        let mut guards = HashMap::new();
-        // 有包名（包管理器可退的形状）→ 拒绝并引导走卸载
-        guards.insert(
-            "g1".to_string(),
-            mk(
-                "g1",
-                crate::cli::CliSource::Standalone,
-                Some("pkg"),
-                &bin_path,
+        let bin_path = bin.display().to_string();
+        let guards = HashMap::from([
+            // 有包名（包管理器可退的形状）→ 拒绝并引导走卸载
+            (
+                "g1".to_string(),
+                mk_remove_tool(
+                    "g1",
+                    crate::cli::CliSource::Standalone,
+                    Some("pkg"),
+                    &bin_path,
+                ),
             ),
-        );
-        // 其它来源各有归属 → 拒绝
-        guards.insert(
-            "g2".to_string(),
-            mk("g2", crate::cli::CliSource::Homebrew, None, &bin_path),
-        );
-        // 无路径（pending 存根形状）→ 拒绝
-        guards.insert(
-            "g3".to_string(),
-            mk("g3", crate::cli::CliSource::Standalone, None, ""),
-        );
-        // 合法目标：standalone、无包名、有绝对路径
-        guards.insert(
-            "ok1".to_string(),
-            mk("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
-        );
+            // 其它来源各有归属 → 拒绝
+            (
+                "g2".to_string(),
+                mk_remove_tool("g2", crate::cli::CliSource::Homebrew, None, &bin_path),
+            ),
+            // 无路径（pending 存根形状）→ 拒绝
+            (
+                "g3".to_string(),
+                mk_remove_tool("g3", crate::cli::CliSource::Standalone, None, ""),
+            ),
+        ]);
         engine.cli.apply_scan(guards);
 
         let err = engine
@@ -2216,6 +2185,50 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("路径"), "无路径拒绝：{err}");
         assert!(bin.exists(), "拒绝路径上文件绝不能被动");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删除独立工具（P1 循环 C）成功路径 + 失败留档：真跑 Finder 废纸篓
+    /// （osascript 请 Finder 把文件移入 Trash，可在废纸篓恢复）——需要**可
+    /// 交互 GUI 会话**。GitHub macOS runner 的步骤进程在 Aqua 会话之外，
+    /// `tell application "Finder"` 挂到超时（actions/runner-images#553 与
+    /// #7531 在案）——CI 翻红的根因。
+    /// 门控选显式 opt-in 环境变量而非探测 Aqua 会话：可用探测手段
+    /// （osascript/AppleScript 本身、launchctl 查询）在无头环境里正是那个
+    /// 不可靠的通道，误判只会引入新的偶发；env 是确定性的——本地跑加
+    /// `NOTERM_TEST_FINDER=1`（如 `NOTERM_TEST_FINDER=1 cargo test -p
+    /// noterm-engine cli_remove`），CI 不设即跳过并打印理由。不依赖
+    /// Finder 的资格/形状矩阵测试常跑（上方闸门测试 + action.rs 纯函数）。
+    #[tokio::test]
+    async fn cli_remove_trashes_via_finder_end_to_end() {
+        if std::env::var("NOTERM_TEST_FINDER").is_err() {
+            eprintln!(
+                "skipped: NOTERM_TEST_FINDER 未设置（真跑 Finder 的删除测试需要可交互 \
+                 GUI 会话，CI runner 的步骤进程在 Aqua 外必挂——actions/runner-images\
+                 #7531）。本地复现：NOTERM_TEST_FINDER=1 cargo test -p noterm-engine \
+                 cli_remove"
+            );
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nt-remove-finder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fakebin");
+        std::fs::write(&bin, "#!/bin/sh\necho fake\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut p = std::fs::metadata(&bin).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&bin, p).unwrap();
+        }
+
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let bin_path = bin.display().to_string();
+        // 合法目标：standalone、无包名、有绝对路径
+        engine.cli.apply_scan(HashMap::from([(
+            "ok1".to_string(),
+            mk_remove_tool("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
+        )]));
 
         // 人工层配置先写上：删除后要保留（重装回来配置还在）
         engine.cli_set_user(
@@ -2268,7 +2281,7 @@ mod tests {
         // 失败留档长驻（kind=remove、ok=false）、条目与文件都不被动
         engine.cli.apply_scan(HashMap::from([(
             "bad1".to_string(),
-            mk(
+            mk_remove_tool(
                 "bad1",
                 crate::cli::CliSource::Standalone,
                 None,
@@ -2296,13 +2309,47 @@ mod tests {
         // 人工层保留：重扫（删除收尾已跑过）后同键重植条目，note 仍在
         engine.cli.apply_scan(HashMap::from([(
             "ok1".to_string(),
-            mk("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
+            mk_remove_tool("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
         )]));
         let snap = engine.cli_snapshot();
         let e = snap.tools.iter().find(|e| e.tool.key == "ok1").unwrap();
         assert_eq!(e.note.as_deref(), Some("删了也会回来"), "人工层跨删除保留");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删除测试的条目底板（mk_remove_tool）：两个删除测试共用的 CliTool 构造
+    fn mk_remove_tool(
+        key: &str,
+        source: crate::cli::CliSource,
+        package: Option<&str>,
+        path: &str,
+    ) -> crate::cli::CliTool {
+        crate::cli::CliTool {
+            key: key.into(),
+            name: "fakebin".into(),
+            path: path.into(),
+            source,
+            package: package.map(str::to_string),
+            bins: None,
+            version: Some("1.0.0".into()),
+            latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            cask: false,
+            installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            login_state: None,
+            mcp_servers: None,
+            description: None,
+            license: None,
+            version_history: None,
+            used_by: None,
+            attribution: crate::cli::Attribution::unknown(),
+        }
     }
 
     /// 升级后的即时版本回填（真机 dws 反馈）：二进制已被升级命令改写时，
