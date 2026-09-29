@@ -326,6 +326,37 @@ test.describe("工具详情增强（registry 元数据与文件事实）", () =>
     await expect(page.getByText("未签名", { exact: true })).toBeVisible()
     await expect(page).toHaveScreenshot("cli-detail-standalone-facts.png")
   })
+
+  test("Agent 元数据：登录态行与 MCP 挂载区块（noterm 徽标），非 Agent 不渲染", async ({ app }) => {
+    const { page } = app
+    // codex（known agent；fixtures：已登录 + 挂载 noterm/exa/playwright）
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("codex", { exact: true }) })
+      .click()
+    await expect(page.getByText("登录态")).toBeVisible()
+    await expect(page.getByText("已登录", { exact: true })).toBeVisible()
+    // MCP 挂载区块：server 名 mono 在场，noterm 行右缘「已接入 NoTerm」徽标
+    await expect(page.getByText("MCP 挂载")).toBeVisible()
+    await expect(page.getByText("noterm", { exact: true })).toBeVisible()
+    await expect(page.getByText("已接入 NoTerm")).toBeVisible()
+    // claude（fixtures：已登出 + 读了配置但没有挂载）→ 灰点未登录 + 诚实空态
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("claude", { exact: true }) })
+      .click()
+    await expect(page.getByText("未登录", { exact: true })).toBeVisible()
+    await expect(page.getByText("未挂载任何 MCP server")).toBeVisible()
+    // gh（非 Agent 工具）：登录态行与 MCP 区块都不渲染（列表/侧栏零改动）
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("gh", { exact: true }) })
+      .click()
+    await expect(page.getByText("登录态")).toHaveCount(0)
+    await expect(page.getByText("MCP 挂载")).toHaveCount(0)
+  })
 })
 
 test.describe("设置：默认终端", () => {
