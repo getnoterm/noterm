@@ -92,6 +92,8 @@ const cliDetail = ref<{
   canTerminal: boolean
   canRegistry: boolean
   canUninstall: boolean
+  /** 独立工具可删（Standalone/Unknown 且无包语义）→ ⋯ 菜单「删除工具…」 */
+  canRemove: boolean
   /** Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一，2026-09-28 P1-2） */
   agentState: "none" | "auto" | "manual"
 } | null>(null)
@@ -104,6 +106,7 @@ const sidebarVisible = computed(
 function onCliDetailAction(
   id:
     | "uninstall"
+    | "remove"
     | "ignore"
     | "pin"
     | "terminal"
@@ -115,6 +118,7 @@ function onCliDetailAction(
   const pane = cliPaneRef.value
   if (!pane) return
   if (id === "uninstall") pane.confirmUninstallSelected()
+  else if (id === "remove") pane.confirmRemoveSelected()
   else if (id === "ignore") pane.toggleIgnoreSelected()
   else if (id === "pin") pane.togglePinSelected()
   else if (id === "markAgent") pane.markAgentSelected()

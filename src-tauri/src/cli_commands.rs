@@ -91,9 +91,10 @@ pub async fn cli_fetch_help(
     }
 }
 
-/// 执行工具动作（更新/卸载，二期）——**仅 GUI 入口**（权限红线：无 HTTP/MCP
-/// 端点，防提示注入后 Agent 静默改系统）。异步执行：进度经 cli-event 回流
-/// （快照 running_actions），结果错误经此处 reject 回前端 toast。
+/// 执行工具动作（更新/卸载/独立工具删除）——**仅 GUI 入口**（权限红线：
+/// 无 HTTP/MCP 端点，防提示注入后 Agent 静默改系统；删除尤其如此——破坏性
+/// 动作不设第二入口）。异步执行：进度经 cli-event 回流（快照
+/// running_actions），结果错误经此处 reject 回前端 toast。
 #[tauri::command]
 pub async fn cli_run_action(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -103,6 +104,7 @@ pub async fn cli_run_action(
     let action = match action.as_str() {
         "update" => noterm_engine::cli::action::CliAction::Update,
         "uninstall" => noterm_engine::cli::action::CliAction::Uninstall,
+        "remove" => noterm_engine::cli::action::CliAction::Remove,
         other => return Err(format!("未知动作：{other}")),
     };
     let engine = engine_of(&state);

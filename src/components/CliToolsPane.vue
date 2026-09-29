@@ -81,6 +81,8 @@ const emit = defineEmits<{
       /** 注册表/仓库页可打开（⋯ 菜单「注册表页面」的可用性） */
       canRegistry: boolean
       canUninstall: boolean
+      /** 独立工具可删（⋯ 菜单「删除工具…」的条件，引擎资格镜像） */
+      canRemove: boolean
       /** 详情条目的 Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一）：
        *  manual = 人工标记在场（→ 恢复自动识别）；auto = 自动识别的 Agent
        *  （→ 标记为普通工具）；none = 不是 Agent（→ 标记为 Agent） */
@@ -96,6 +98,12 @@ const emit = defineEmits<{
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
 const ACTION_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo"])
 const actionSupported = (tool: CliTool) => ACTION_SOURCES.has(tool.source) && !!tool.package
+
+/** 独立工具可删资格（引擎 action::removable_standalone 的前端镜像）：
+ *  Standalone/Unknown 且无包语义（有包管理器可退的走卸载）。镜像只管菜单
+ *  显隐，真资格在引擎——越权请求被人话报错挡回 */
+const removableStandalone = (tool: CliTool) =>
+  (tool.source === "standalone" || tool.source === "unknown") && !tool.package && !!tool.path
 
 const store = useCliToolsStore()
 const toasts = useToastsStore()
@@ -413,9 +421,11 @@ async function checkOne(entry: CliEntry) {
 
 /** 动作进行中的就近提示：状态徽章位（名称旁）转 spinner，完成后自然回到
  *  有新版本/已是最新——徽章位本身就是进度与结果的载体，无需 toast。
- *  更新与检查同时进行时显示更新（长动作优先） */
+ *  更新与检查同时进行时显示更新（长动作优先）；删除只在详情态发起，徽章位
+ *  反馈是删除中卡片消失前的过渡 */
 function busyLabel(key: string): MessageKey | null {
   if (store.runningActions[key] === "update") return "cli.updating"
+  if (store.runningActions[key] === "remove") return "cli.removing"
   if (checkingKey.value === key) return "cli.checking"
   return null
 }
@@ -699,6 +709,24 @@ function doUninstall() {
     .catch((e: unknown) => toasts.push(String(e), "error"))
 }
 
+/** 独立工具删除两步确认（P1 循环 C，§3.1 破坏性动作单入口）：⋯ 菜单
+ *  （第一步意图，TitleBar）→ 本确认框（第二步，danger 形制、文案点明废纸篓
+ *  可撤销）。执行走 cli_run_action(remove)；进度经事件回流，条目随引擎
+ *  收尾即时消失（行消失即结果，成功不 toast）；失败长驻动作输出卡 + toast */
+const removeTarget = ref<CliEntry | null>(null)
+
+function confirmRemoveSelected() {
+  const s = selected.value
+  if (s && removableStandalone(s.tool)) removeTarget.value = s
+}
+
+function doRemove() {
+  const target = removeTarget.value
+  removeTarget.value = null
+  if (!target) return
+  store.runAction(target.tool.key, "remove").catch((e: unknown) => toasts.push(String(e), "error"))
+}
+
 // ---------- 右栏「常用指令」行 ----------
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
 // 独立工具显示人工层配置的自定义命令；仓库类工具给"重装即升级"的复制行
@@ -838,6 +866,7 @@ const detailCtx = computed(() => {
     canTerminal: Boolean(s.tool.path),
     canRegistry: registryUrl(s.tool, s.repo_url) != null,
     canUninstall: actionSupported(s.tool),
+    canRemove: removableStandalone(s.tool),
     // Agent 标记态（与右键菜单的 kind 三项同一判定，写点单份）：
     // 人工 kind 在场 → manual；否则按自动识别有无 → auto / none
     agentState: agentStateOf(s),
@@ -913,6 +942,7 @@ const ACTION_KIND_LABEL: Record<string, MessageKey> = {
   check: "cli.checkUpdates",
   update: "cli.update",
   uninstall: "cli.uninstall",
+  remove: "cli.removeAction",
 }
 const actionLogBox = ref<HTMLElement | null>(null)
 // 执行中尾巴自动贴底（用户手动上滚浏览历史时不打扰——只在 running 时贴）
@@ -1025,7 +1055,7 @@ async function openAgentDetail(name: string) {
  *  注册在先、先触发，须先放行）；备注编辑中的 Esc 由 input 的 .stop 截留。 */
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key !== "Escape") return
-  if (attrFixOpen.value || uninstallTarget.value || noteEditing.value) return
+  if (attrFixOpen.value || uninstallTarget.value || removeTarget.value || noteEditing.value) return
   if (selectedKey.value) {
     e.preventDefault()
     void closeDetail()
@@ -1042,6 +1072,7 @@ defineExpose({
   openToolDetailDirect,
   openAgentDetail,
   confirmUninstallSelected,
+  confirmRemoveSelected,
   toggleIgnoreSelected,
   togglePinSelected,
   markAgentSelected,
@@ -1888,6 +1919,19 @@ defineExpose({
       danger
       @close="uninstallTarget = null"
       @confirm="doUninstall"
+    />
+
+    <!-- 独立工具删除确认（两步确认的第二步；⋯ 菜单「删除工具…」是第一步
+         意图。danger 形制；文案点明废纸篓可撤销——与卸载的"不可撤销"区分） -->
+    <ConfirmDialog
+      v-if="removeTarget"
+      :title="t('cli.removeTitle', { name: removeTarget.tool.name })"
+      :body="t('cli.removeBody')"
+      :confirm-text="t('cli.removeConfirm')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @close="removeTarget = null"
+      @confirm="doRemove"
     />
   </div>
 </template>

@@ -128,8 +128,8 @@ export interface CliSnapshot {
   seq: number
   /** 扫描进行中（UI loading 态；空清单 + 扫描中 ≠ 空结果） */
   scanning: boolean
-  /** 进行中的动作（key → update/uninstall；局部 spinner 与禁用态依据） */
-  running_actions?: Record<string, "update" | "uninstall">
+  /** 进行中的动作（key → update/uninstall/remove；局部 spinner 与禁用态依据） */
+  running_actions?: Record<string, "update" | "uninstall" | "remove">
   /** Tools×Projects 依赖索引的项目侧视图（项目详情「本地工具」区块） */
   project_tools?: ProjectLocalTools[]
 }

@@ -1292,6 +1292,93 @@ describe("被项目使用（Tools×Projects 依赖索引）", () => {
   })
 })
 
+describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
+  function standaloneEntry(partial: EntryFixture = {}): CliEntry {
+    return entry({
+      status: null,
+      checkable: false,
+      tool: {
+        key: "bin:dw2:/Users/x/.local/bin",
+        name: "dw2",
+        source: "standalone",
+        package: undefined,
+        path: "/Users/x/.local/bin/dw2",
+        ...partial.tool,
+      },
+      ...partial,
+    })
+  }
+
+  it("detail-change 携带 canRemove：独立无包语义可删，brew/无路径/有包名不可删", async () => {
+    // 独立工具 → 可删（⋯ 菜单据此出「删除工具…」）
+    const w = await mountWithTools([standaloneEntry()])
+    await w.find("article").trigger("click")
+    const ctx = w.emitted("detail-change")?.at(-1)?.[0]
+    expect(ctx).toMatchObject({ canRemove: true, canUninstall: false })
+    w.unmount()
+
+    // brew：有包管理器归属 → 不可删（走卸载）
+    const brew = await mountWithTools([entry()])
+    await brew.find("article").trigger("click")
+    expect(brew.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({
+      canRemove: false,
+      canUninstall: true,
+    })
+    brew.unmount()
+
+    // 无路径（pending 存根形态）/ 有包名（包语义在身）→ 均不可删
+    const noPath = await mountWithTools([standaloneEntry({ tool: { path: "" } })])
+    await noPath.find("article").trigger("click")
+    expect(noPath.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({ canRemove: false })
+    noPath.unmount()
+    const withPkg = await mountWithTools([standaloneEntry({ tool: { package: "dw2" } })])
+    await withPkg.find("article").trigger("click")
+    expect(withPkg.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({ canRemove: false })
+    withPkg.unmount()
+  })
+
+  it("两步确认：expose 触发 → danger 确认框（文案点废纸篓可撤销）→ 确认走 cli_run_action(remove)", async () => {
+    const wrapper = await mountWithTools([standaloneEntry()])
+    await wrapper.find("article").trigger("click")
+    wrapper.vm.confirmRemoveSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).toContain("删除 dw2？")
+    expect(document.body.textContent).toContain("废纸篓")
+    // 确认（按钮文案「移到废纸篓」——与卸载的"不可撤销"区分）
+    const confirmBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes(t("cli.removeConfirm")),
+    )
+    confirmBtn?.dispatchEvent(new Event("click"))
+    await new Promise((r) => setTimeout(r, 0))
+    await Promise.resolve()
+    expect(api.cliRunAction).toHaveBeenCalledWith("bin:dw2:/Users/x/.local/bin", "remove")
+    wrapper.unmount()
+  })
+
+  it("资格不符不弹确认；取消确认不执行", async () => {
+    const wrapper = await mountWithTools([entry()]) // brew + package
+    await wrapper.find("article").trigger("click")
+    wrapper.vm.confirmRemoveSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).not.toContain("删除 demo？")
+    expect(api.cliRunAction).not.toHaveBeenCalled()
+    wrapper.unmount()
+
+    // 独立工具：取消路径不打命令
+    const w2 = await mountWithTools([standaloneEntry()])
+    await w2.find("article").trigger("click")
+    w2.vm.confirmRemoveSelected()
+    await new Promise((r) => setTimeout(r, 0))
+    const cancel = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("取消"),
+    )
+    cancel?.dispatchEvent(new Event("click"))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliRunAction).not.toHaveBeenCalled()
+    w2.unmount()
+  })
+})
+
 describe("版本历史时间线（v6 .tl 形态）", () => {
   const DAYS = 20
   const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()
