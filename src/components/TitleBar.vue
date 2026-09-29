@@ -1,20 +1,13 @@
 <script setup lang="ts">
 import {
-  ArrowDownToLine,
-  BookOpen,
-  ExternalLink,
   Folder,
   Loader2,
   MoreHorizontal,
   PanelLeft,
   Pin,
-  Play,
   Plus,
   RefreshCw,
-  RotateCw,
   Search,
-  Square,
-  SquarePen,
   Wrench,
   X,
 } from "@lucide/vue"
@@ -27,12 +20,11 @@ import type { ServiceStatus } from "@/lib/types"
 const search = defineModel<string>("search", { default: "" })
 
 const props = defineProps<{
-  /** 详情页模式：头部出返回键与项目操作组，标题块换项目名 */
+  /** 详情页模式：头部出返回键，标题块换条目名（v6 动作归位后 TitleBar 详情态
+   *  只留记录级管理：置顶（工具域）+ ⋯ 菜单；对象级高频动作在页头动作行） */
   detailTitle?: string | null
-  /** 详情项目当前状态（副行徽章与启停按钮方向用） */
+  /** 详情项目当前状态（区分项目详情态与工具详情态的分支依据） */
   detailStatus?: ServiceStatus | null
-  /** 详情项目访问入口（「打开」按钮可用性用） */
-  detailUrl?: string | null
   /** 是否有项目（无项目时更多菜单禁用） */
   hasProjects: boolean
   /** 全部项目都在运行（更多菜单据此二选一显示 Stop all / Start all） */
@@ -48,27 +40,20 @@ const props = defineProps<{
   contextDomain?: ContextDomain
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
-  /** CLI 工具详情语境（tools 域详情态）：操作组与项目详情组同构——
-   *  高频动作（检查/更新/置顶）外线，低频（Finder/复制/忽略/卸载）进 ⋯ 菜单 */
+  /** CLI 工具详情语境（tools 域详情态，v6 收敛后只喂 ⋯ 菜单与置顶钮）：
+   *  高频动作（更新/检查/Finder）已迁页头动作行，此处只剩低频/破坏性项的条件 */
   cliDetail?: {
     name: string
-    checking: boolean
     ignored: boolean
     pinned: boolean
-    /** 有检查通道（注册表源或自定义检查命令）→ 显示 ⟳；没有就别给哑按钮
-     *  （点击只会静默无操作，评审修复） */
-    canCheck: boolean
     /** 有二进制路径 → 「在终端中打开」可用（pending 存根无路径） */
     canTerminal: boolean
-    /** 有新版本且来源支持 → 显示「更新」（二期） */
-    canUpdate: boolean
-    /** 更新执行中（局部 spinner） */
-    updating: boolean
-    /** 来源支持卸载 → ⋯ 菜单出「卸载」（两步确认的第二步在页面弹确认框） */
+    /** 注册表/仓库页可打开 → 「注册表页面」可用 */
+    canRegistry: boolean
+    /** 来源支持卸载 → ⋯ 菜单出「卸载…」（两步确认的第二步在页面弹确认框） */
     canUninstall: boolean
     /** Agent 标记态（2026-09-28 评审 P1-2）：none → 「标记为 Agent」；
-     *  auto（自动识别）→ 「标记为普通工具」；manual → 「恢复自动识别」——
-     *  详情态此前够不着 kind 三项（只有清单右键有） */
+     *  auto（自动识别）→ 「标记为普通工具」；manual → 「恢复自动识别」 */
     agentState?: "none" | "auto" | "manual"
   } | null
 }>()
@@ -83,10 +68,6 @@ const emit = defineEmits<{
   stopAll: []
   openSettings: []
   setViewForm: [form: "card" | "list"]
-  startDetail: []
-  stopDetail: []
-  restartDetail: []
-  openDetailUrl: []
   revealDetail: []
   copyDetailPath: []
   /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
@@ -95,15 +76,11 @@ const emit = defineEmits<{
   checkCliUpdates: []
   cliDetailAction: [
     id:
-      | "check"
-      | "update"
       | "uninstall"
       | "ignore"
       | "pin"
-      | "reveal"
-      | "copy"
       | "terminal"
-      | "help"
+      | "registry"
       | "markAgent"
       | "markTool"
       | "clearKind",
@@ -201,22 +178,27 @@ async function showMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 工具详情态 ⋯ 更多：低频操作收进菜单（2026-09-21 验收），高频的
- *  检查/更新/置顶留在外线；卸载是破坏性动作，进菜单（第一步意图），页面
- *  弹确认框完成两步确认（归因修正在详情归因行点击值区打开，2026-09-24）。
+/** 工具详情态 ⋯ 更多（2026-09-29 v6 收敛）：对象级高频（更新/检查/Finder）
+ *  已迁页头动作行，菜单只收低频/破坏性/因状态而异——在终端中打开 / 注册表
+ *  页面 / 忽略更新检查（↔取消忽略）/ Agent 标记（三态各一项）/ 卸载…
+ *  （两步确认的第一步意图，页面弹确认框；复制路径走 CopyValue 就地不设菜单项）。
  *  Agent 标记按当前条目态条件出一项（2026-09-28 评审 P1-2）：与清单
- *  右键同一写入口，三种状态各给当前有意义的那一个 */
+ *  右键同一写入口 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
-    { type: "item", id: "reveal", label: t("cli.revealInFinder") },
     {
       type: "item",
       id: "terminal",
       label: t("common.openInTerminal"),
       disabled: !d?.canTerminal,
     },
-    { type: "item", id: "copy", label: t("cli.copyPath") },
+    {
+      type: "item",
+      id: "registry",
+      label: t("cli.registryPage"),
+      disabled: !d?.canRegistry,
+    },
     { type: "separator" },
     {
       type: "item",
@@ -235,29 +217,35 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
     items.push({ type: "separator" }, kindItem)
   }
   if (d?.canUninstall) {
-    items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
+    items.push(
+      { type: "separator" },
+      { type: "item", id: "uninstall", label: t("cli.uninstallMenu") },
+    )
   }
   await popupNativeMenu(
     items,
     (id) => {
-      if (
-        id === "reveal" ||
-        id === "terminal" ||
-        id === "copy" ||
-        id === "ignore" ||
-        id === "uninstall" ||
-        id === "markAgent" ||
-        id === "markTool" ||
-        id === "clearKind"
-      ) {
-        emit("cliDetailAction", id)
-      }
+      // 回调签名是宽 string；窄化到 emit 的联合类型
+      emit(
+        "cliDetailAction",
+        id as
+          | "uninstall"
+          | "ignore"
+          | "pin"
+          | "terminal"
+          | "registry"
+          | "markAgent"
+          | "markTool"
+          | "clearKind",
+      )
     },
     anchorFor(e),
   )
 }
 
-/** 详情态 ⋯ 更多：Finder 显示 / 复制路径 / 删除（删除由确认对话框把关） */
+/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛）：启停/重启/打开已迁页头动作行，
+ *  菜单收低频/破坏性——Finder 显示 / 终端打开 / 复制路径 / 编辑配置 /
+ *  删除…（系统原生确认把关；复制路径与卡片右键同款静默复制） */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
@@ -265,12 +253,15 @@ async function showDetailMoreMenu(e: MouseEvent) {
       { type: "item", id: "terminal", label: t("common.openInTerminal") },
       { type: "item", id: "copy", label: t("ctx.copyPath") },
       { type: "separator" },
-      { type: "item", id: "delete", label: t("ctx.delete") },
+      { type: "item", id: "edit", label: t("detail.tipEdit") },
+      { type: "separator" },
+      { type: "item", id: "delete", label: t("detail.menuDelete") },
     ],
     (id) => {
       if (id === "reveal") emit("revealDetail")
       else if (id === "terminal") emit("openDetailTerminal")
       else if (id === "copy") emit("copyDetailPath")
+      else if (id === "edit") emit("edit")
       else emit("deleteDetail")
     },
     anchorFor(e),
@@ -426,64 +417,17 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <!-- 详情态：项目操作组（v5：中性图标，启停不按状态着色）。
-           顺序：编辑 · 打开 · 启停 · 重启 · 更多（编辑为详情页主要功能，外置不收进菜单） -->
+      <!-- 项目详情态（v6 收敛）：对象级高频（启停/重启/打开/编辑）在页头动作行
+           与 ⋯ 菜单，TitleBar 只留 ⋯（Finder/终端/复制/编辑配置/删除…） -->
       <div v-if="detailTitle && detailStatus" class="flex shrink-0 items-center gap-0.5">
-        <button type="button" class="icon-btn" :title="t('detail.tipEdit')" @click="emit('edit')">
-          <SquarePen class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          :title="t('detail.tipOpenUrl')"
-          :disabled="!detailUrl || detailStatus !== 'running'"
-          @click="emit('openDetailUrl')"
-        >
-          <ExternalLink class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="detailStatus === 'starting'"
-          :title="detailStatus === 'running' || detailStatus === 'starting' ? t('common.stop') : t('common.start')"
-          @click="detailStatus === 'running' || detailStatus === 'starting' ? emit('stopDetail') : emit('startDetail')"
-        >
-          <Loader2 v-if="detailStatus === 'starting'" class="h-4 w-4 animate-spin" />
-          <Square v-else-if="detailStatus === 'running'" class="h-4 w-4" />
-          <Play v-else class="h-4 w-4" />
-        </button>
-        <button type="button" class="icon-btn" :title="t('detail.tipRestart')" @click="emit('restartDetail')">
-          <RotateCw class="h-4 w-4" />
-        </button>
         <button type="button" class="icon-btn" :title="t('title.more')" @click="showDetailMoreMenu($event)">
           <MoreHorizontal class="h-4 w-4" />
         </button>
       </div>
 
-      <!-- 工具详情态：CLI 操作组（与项目操作组同构：高频外线 ⟳/⬇更新/📌置顶，
-           低频的 Finder/复制/忽略/卸载收进 ⋯ 菜单；执行中转 spinner） -->
+      <!-- 工具详情态（v6 收敛）：记录级管理 = 置顶外线 + ⋯（终端/注册表/忽略/
+           Agent 标记/卸载…）；更新/检查/Finder 已迁页头动作行 -->
       <div v-else-if="detailTitle && cliDetail" class="flex shrink-0 items-center gap-0.5">
-        <button
-          v-if="cliDetail.canCheck"
-          type="button"
-          class="icon-btn"
-          :title="t('cli.checkUpdates')"
-          @click="emit('cliDetailAction', 'check')"
-        >
-          <Loader2 v-if="cliDetail.checking" class="h-4 w-4 animate-spin" />
-          <RefreshCw v-else class="h-4 w-4" />
-        </button>
-        <button
-          v-if="cliDetail.canUpdate"
-          type="button"
-          class="icon-btn"
-          :disabled="cliDetail.updating"
-          :title="t('cli.update')"
-          @click="emit('cliDetailAction', 'update')"
-        >
-          <Loader2 v-if="cliDetail.updating" class="h-4 w-4 animate-spin" />
-          <ArrowDownToLine v-else class="h-4 w-4" />
-        </button>
         <button
           type="button"
           class="icon-btn"
@@ -491,17 +435,6 @@ onBeforeUnmount(() => {
           @click="emit('cliDetailAction', 'pin')"
         >
           <Pin class="h-4 w-4" />
-        </button>
-        <!-- 帮助手册：实时跑 help 三通道拉全文，详情内面板呈现（再点收起）；
-             无路径的 pending 存根不给入口 -->
-        <button
-          v-if="cliDetail.canTerminal"
-          type="button"
-          class="icon-btn"
-          :title="t('cli.helpManual')"
-          @click="emit('cliDetailAction', 'help')"
-        >
-          <BookOpen class="h-4 w-4" />
         </button>
         <button type="button" class="icon-btn" :title="t('title.more')" @click="showCliDetailMoreMenu($event)">
           <MoreHorizontal class="h-4 w-4" />

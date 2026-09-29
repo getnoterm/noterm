@@ -300,14 +300,41 @@
     @apply flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] bg-control text-ink transition-colors hover:bg-control-hover active:bg-control-active disabled:opacity-40;
   }
 
-  /* 次要按钮：凹陷填充 + hairline（v5 edit-btn 形制） */
+  /* 次要按钮（v5 edit-btn 形制）：凹陷填充 + hairline。inline-flex + gap 让
+     "图标+文字双编码"的动作行按钮直接可用（详情页头动作行，v6）；纯文字
+     用法（对话框取消等）不受影响 */
   .btn-secondary {
-    @apply h-7 cursor-pointer rounded-[6px] border-[0.5px] border-hairline bg-fill px-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
+    @apply inline-flex h-7 items-center justify-center gap-[5px] cursor-pointer rounded-[6px] border-[0.5px] border-hairline bg-fill px-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
   }
 
   /* 主按钮（对话框确认）：accent 蓝实底（macOS 默认按钮惯例） */
   .btn-primary {
     @apply flex h-8 cursor-pointer items-center justify-center rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
+  }
+
+  /* 详情信息块 fgrid（2026-09-29 v6 迁移定稿，参照 docs/design/v6/tools-agents.html）：
+     标签骑在值上方的两列网格——每格自成单元（标签只属于它正下方的值），格间
+     只留白（gap 14px 24px）、无行间分隔线（避免"同行成组"误读，2026-09-28
+     用户否决成对行方案）；整块上下 hairline 界定"基础信息"这个真分组；
+     长值（路径/命令）用 .wide 跨两列独占一行并收尾（两列短格 → 一条长尾的
+     节奏）。两域（工具/项目）共用这一份实现，禁止在组件里复制第二份 */
+  .fgrid {
+    @apply grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-y-[14px] gap-x-6 border-y-[0.5px] border-hairline py-[14px];
+  }
+  .fcell {
+    @apply min-w-0;
+  }
+  .fcell.wide {
+    grid-column: 1 / -1;
+  }
+  .fcell small {
+    @apply mb-[3px] block text-[11.5px] leading-[1.4] text-ink-muted;
+  }
+  .fval {
+    @apply min-w-0 text-[13px] break-all text-ink;
+  }
+  .fval.mono {
+    @apply font-mono text-[12px];
   }
 
   /* ---------- 键盘焦点环（v5：accent 实色 2px，不用半透；box-shadow 随圆角，

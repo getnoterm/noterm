@@ -13,8 +13,24 @@
  * 状态文案与人话原则见产品设计文档 §五；归因展示分级——列表只显高置信，
  * 推断/未知退到详情页。卡片↔详情走 View Transitions 形变（对齐项目画廊
  * 的编排契约，锚点类 .vt-cli-card 见 style.css）。
+ *
+ * v6 详情页模式（2026-09-29 迁移定稿，参照 docs/design/v6/tools-agents.html）：
+ * 页头 dheadrow 左列身份 + 右上动作行（对象级高频：更新/检查/Finder，
+ * 图标+文字双编码）；信息块 fgrid（标签上值下两列网格，style.css 两域共用）；
+ * 右栏 300px（动作输出/常用指令/帮助手册折叠卡）；TitleBar 详情态只留
+ * 返回/域分段/置顶 + ⋯（低频/破坏性/因状态而异）。
  */
-import { Loader2, Pin, RefreshCw, Sparkles, Wrench, X } from "@lucide/vue"
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  FolderOpen,
+  Loader2,
+  Pin,
+  RefreshCw,
+  Sparkles,
+  Wrench,
+  X,
+} from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
 // biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
@@ -41,19 +57,18 @@ const props = defineProps<{
   viewForm: "card" | "list"
 }>()
 
-/** TitleBar 详情语境（对齐项目域"命令驻标题栏"原则）：返回键与操作组在
- *  TitleBar，本组件只上报语境、代理动作（App.vue 经 ref 调用）。 */
+/** TitleBar 详情语境（2026-09-29 v6 动作归位后收敛）：对象级高频动作已迁入
+ *  本组件页头动作行，TitleBar 只剩记录级管理（置顶）+ ⋯ 菜单（低频/破坏性/
+ *  因状态而异）——此处只上报后者所需的语境（App.vue 经 ref 调用）。 */
 const emit = defineEmits<{
   "detail-change": [
     ctx: {
       name: string
-      checking: boolean
       ignored: boolean
       pinned: boolean
-      canCheck: boolean
       canTerminal: boolean
-      canUpdate: boolean
-      updating: boolean
+      /** 注册表/仓库页可打开（⋯ 菜单「注册表页面」的可用性） */
+      canRegistry: boolean
       canUninstall: boolean
       /** 详情条目的 Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一）：
        *  manual = 人工标记在场（→ 恢复自动识别）；auto = 自动识别的 Agent
@@ -416,7 +431,30 @@ async function setUserFor(key: string, patch: CliUserPatch) {
   }
 }
 
-// ---------- 详情动作（驻 TitleBar，经 defineExpose 供 App.vue 代理调用） ----------
+// ---------- 详情动作（页头动作行，v6 动作归位；形变切换路径上的元素——落位瞬时） ----------
+
+/** 动作行条件（2026-09-29 v6 迁移定稿）：更新仅有新版本（或自配升级命令）时出、
+ *  检查仅可查（注册表源或自定义检查命令）时出、Finder 仅二进制有路径时出 */
+const detailCanUpdate = computed(() => {
+  const s = selected.value
+  return (
+    !!s &&
+    (s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)))
+  )
+})
+const detailUpdating = computed(() => {
+  const s = selected.value
+  return !!s && store.runningActions[s.tool.key] === "update"
+})
+const detailCanCheck = computed(() => {
+  const s = selected.value
+  return !!s && Boolean(s.checkable || s.check_cmd)
+})
+const detailChecking = computed(() => {
+  const s = selected.value
+  return !!s && checkingKey.value === s.tool.key
+})
+
 function checkOneSelected() {
   const s = selected.value
   if (s) void checkOne(s)
@@ -454,15 +492,18 @@ function revealSelected() {
   if (s?.tool.path) revealInFinder(s.tool.path)
 }
 
-function copySelectedPath() {
+/** ⋯ 菜单「注册表页面」（2026-09-29 v6 收敛）：registry 链接的菜单入口——
+ *  信息表包名/仓库值旁的 ↗ 仍是就近入口，两者并存不互斥 */
+function openSelectedRegistry() {
   const s = selected.value
-  if (s) void copyPath(s.tool)
+  const url = s ? registryUrl(s.tool, s.repo_url) : null
+  if (url) void openExternal(url)
 }
 
 /** 更新（二期）：直接执行——按钮即逐项确认；进度经事件回流，成功不 toast（重扫即结果） */
 function updateEntry(entry: CliEntry) {
-  // 就近反馈：进行中状态徽章位转 spinner（busyLabel），完成/失败徽章位回到
-  // 终态（引擎在返回前已完成版本回填与重扫）；失败 toast 是唯一错误通道
+  // 就近反馈：进行中动作行按钮转 spinner（detailUpdating/detailChecking），
+  // 完成/失败回到终态（引擎在返回前已完成版本回填与重扫）；失败 toast 是唯一错误通道
   const run =
     entry.update_cmd !== undefined
       ? store.runUserCommand(entry.tool.key, "update")
@@ -754,14 +795,10 @@ const detailCtx = computed(() => {
   if (!s) return null
   return {
     name: s.tool.name,
-    checking: checkingKey.value === s.tool.key,
     ignored: s.status === "ignored",
     pinned: s.pinned,
-    canCheck: Boolean(s.checkable || s.check_cmd),
     canTerminal: Boolean(s.tool.path),
-    canUpdate:
-      s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)),
-    updating: store.runningActions[s.tool.key] === "update",
+    canRegistry: registryUrl(s.tool, s.repo_url) != null,
     canUninstall: actionSupported(s.tool),
     // Agent 标记态（与右键菜单的 kind 三项同一判定，写点单份）：
     // 人工 kind 在场 → manual；否则按自动识别有无 → auto / none
@@ -853,8 +890,8 @@ watch(
     }),
 )
 
-// ---------- 帮助手册（TitleBar 📖 按需触发；实时跑 help 三通道拉全文） ----------
-// owner 2026-09-27 裁定：默认不展示子命令，点击按钮才实时执行 help 并呈现
+// ---------- 帮助手册（右栏折叠卡，v6 自 TitleBar 📖 迁入；实时跑 help 三通道拉全文） ----------
+// owner 2026-09-27 裁定：默认不展示子命令，点击卡片才实时执行 help 并呈现
 // CLI 原始输出的全部内容——不解析不缓存，原文即真相（再点收起，重开重拉）
 const helpManual = ref<{ key: string; loading: boolean; text: string; failed: boolean } | null>(
   null,
@@ -956,18 +993,14 @@ defineExpose({
   closeDetail,
   openToolDetail,
   openAgentDetail,
-  checkOneSelected,
-  updateSelected,
   confirmUninstallSelected,
   toggleIgnoreSelected,
   togglePinSelected,
   markAgentSelected,
   markToolSelected,
   clearKindSelected,
-  revealSelected,
-  copySelectedPath,
   openSelectedTerminal,
-  toggleHelpManual,
+  openSelectedRegistry,
 })
 </script>
 
@@ -985,71 +1018,117 @@ defineExpose({
       role="dialog"
       :aria-label="selected.tool.name"
     >
-      <!-- 详情标题行（对齐 ServiceDetail page-head：20px 大标题；版本紧邻状态
-           胶囊——版本与状态是一件事的两半，分居两端会让人来回对读
-           （2026-09-21 验收）；返回键与操作组在 TitleBar） -->
+      <!-- 详情页头（v6 dheadrow，2026-09-29 动作归位）：左列身份（20px 名称 +
+           状态胶囊 + 紧邻版本——版本与状态是一件事的两半，分居两端会让人来回
+           对读，2026-09-21 验收；+ 简介行），右上动作组（图标+文字双编码，
+           与下方右栏右缘对齐成"右=动作与产物"地带）。动作行在卡片↔详情形变
+           切换路径上——落位瞬时，只保留 hover 的 transition-colors -->
       <div class="shrink-0 px-6 pt-4 pb-3 lg:px-8">
-        <div class="flex min-w-0 items-center gap-3">
-          <div
-            data-parity="detail-title"
-            class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
-            :title="selected.tool.name"
-          >
-            {{ selected.tool.name }}
+        <div class="flex items-start justify-between gap-6">
+          <div class="min-w-0">
+            <div class="flex min-w-0 items-center gap-3">
+              <div
+                data-parity="detail-title"
+                class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
+                :title="selected.tool.name"
+              >
+                {{ selected.tool.name }}
+              </div>
+              <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐
+                   StatusBadge。无更新源的工具没有可陈述的状态——不显示（不留"未检查"谎话） -->
+              <span
+                v-if="selected.status"
+                class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
+                :class="[
+                  STATUS_META[selected.status].dot === 'bg-accent'
+                    ? 'bg-accent-wash text-accent'
+                    : STATUS_META[selected.status].dot === 'bg-status-running'
+                      ? 'bg-running-wash text-status-running-deep'
+                      : 'bg-fill-active text-ink-muted',
+                ]"
+              >
+                <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
+                {{ t(STATUS_META[selected.status].label) }}
+              </span>
+              <!-- 版本紧随胶囊：具体数字承接"有没有新版本"；只有新版箭头用 accent -->
+              <span class="shrink-0 whitespace-nowrap font-mono text-[12px]">
+                <template v-if="selected.status === 'update_available' && selected.tool.latest">
+                  <span class="text-ink-secondary">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
+                  <span class="text-ink-muted"> → </span>
+                  <span class="font-semibold text-accent">{{ selected.tool.latest }}</span>
+                </template>
+                <template v-else-if="selected.tool.version">{{ selected.tool.version }}</template>
+                <template v-else><span class="text-ink-muted">{{ t("cli.versionUnknown") }}</span></template>
+              </span>
+            </div>
+            <!-- 简介行（registry description，server 查回后写入；无则不渲染） -->
+            <p
+              v-if="selected.tool.description"
+              class="mt-1.5 truncate text-[12.5px] text-ink-secondary"
+              :title="selected.tool.description"
+            >
+              {{ selected.tool.description }}
+            </p>
           </div>
-          <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐
-               StatusBadge。无更新源的工具没有可陈述的状态——不显示（不留"未检查"谎话） -->
-          <span
-            v-if="selected.status"
-            class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
-            :class="[
-              STATUS_META[selected.status].dot === 'bg-accent'
-                ? 'bg-accent-wash text-accent'
-                : STATUS_META[selected.status].dot === 'bg-status-running'
-                  ? 'bg-running-wash text-status-running-deep'
-                  : 'bg-fill-active text-ink-muted',
-            ]"
+          <!-- 动作行（对象级高频，取代"命令驻标题栏"旧模型）：更新（仅有新版本时，
+               排首位）→ 检查更新（无更新源工具不出）→ 在 Finder 中显示；低频/
+               破坏性动作在 TitleBar ⋯ 菜单。执行中按钮内转 spinner -->
+          <div
+            data-parity="detail-actions"
+            class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-px"
           >
-            <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
-            {{ t(STATUS_META[selected.status].label) }}
-          </span>
-          <!-- 版本紧随胶囊：具体数字承接"有没有新版本"；只有新版箭头用 accent -->
-          <span class="shrink-0 whitespace-nowrap font-mono text-[12px]">
-            <template v-if="selected.status === 'update_available' && selected.tool.latest">
-              <span class="text-ink-secondary">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
-              <span class="text-ink-muted"> → </span>
-              <span class="font-semibold text-accent">{{ selected.tool.latest }}</span>
-            </template>
-            <template v-else-if="selected.tool.version">{{ selected.tool.version }}</template>
-            <template v-else><span class="text-ink-muted">{{ t("cli.versionUnknown") }}</span></template>
-          </span>
+            <button
+              v-if="detailCanUpdate"
+              type="button"
+              class="btn-secondary"
+              :disabled="detailUpdating"
+              @click="updateSelected()"
+            >
+              <Loader2 v-if="detailUpdating" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <ArrowDownToLine v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t("cli.update") }}
+            </button>
+            <button
+              v-if="detailCanCheck"
+              type="button"
+              class="btn-secondary"
+              :disabled="detailChecking || detailUpdating"
+              @click="checkOneSelected()"
+            >
+              <Loader2 v-if="detailChecking" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t("cli.checkUpdates") }}
+            </button>
+            <button
+              v-if="selected.tool.path"
+              type="button"
+              class="btn-secondary"
+              @click="revealSelected()"
+            >
+              <FolderOpen class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t("cli.revealInFinder") }}
+            </button>
+          </div>
         </div>
-        <!-- 简介行（registry description，server 查回后写入；无则不渲染） -->
-        <p
-          v-if="selected.tool.description"
-          class="mt-1.5 truncate text-[12.5px] text-ink-secondary"
-          :title="selected.tool.description"
-        >
-          {{ selected.tool.description }}
-        </p>
       </div>
 
-      <!-- 信息表（ServiceDetail 同款：px-6 pb-8 lg:px-8 滚动区 + 单栏 max-w-700；
-           操作驻 TitleBar，页面只承载信息） -->
+      <!-- 信息块 fgrid + 右栏（ServiceDetail 同款滚动区；页面承载信息与对象级动作，
+           TitleBar 只留记录级管理） -->
       <div data-parity="detail-scroll" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8">
         <div class="flex items-start gap-6">
         <section class="min-w-0 max-w-[700px] flex-1">
-          <div class="divide-y divide-[0.5px] divide-hairline">
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoSource") }}</span>
-              <span class="break-all text-[13px] font-medium" :class="cliSourceMeta(selected.tool.source).text">
-                {{ t(cliSourceMeta(selected.tool.source).label) }}
-              </span>
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPackage") }}</span>
-              <span v-if="selected.tool.package" class="flex min-w-0 items-baseline gap-2">
-                <span class="min-w-0 break-all font-mono text-[12.5px] text-ink">{{ selected.tool.package }}</span>
+          <!-- 基础信息 fgrid（v6 迁移定稿）：标签骑值上的两列网格——每格自成单元、
+               格间只留白无行间分隔线（避免"同行成组"误读）、整块上下 hairline 界定；
+               短事实两列成对（包名|来源 / 安装于|License / 归因|备注 / 识别方式|仓库 /
+               检查命令|升级命令 / 文件大小|代码签名），长值（包含命令/可执行文件路径）
+               .wide 跨列收尾；不重复页头已说的名称/版本 -->
+          <div data-parity="detail-fgrid" class="fgrid">
+            <div class="fcell">
+              <small>{{ t("cli.infoPackage") }}</small>
+              <div v-if="selected.tool.package" class="fval mono flex min-w-0 items-baseline gap-2">
+                <CopyValue :text="selected.tool.package" class="w-fit text-ink">
+                  {{ selected.tool.package }}
+                </CopyValue>
                 <!-- registry 链接随值走（原右栏包卡撤并，2026-09-27 高度平衡） -->
                 <a
                   v-if="registryLink"
@@ -1058,105 +1137,35 @@ defineExpose({
                   :title="t('cli.viewRegistry', { source: t(cliSourceMeta(selected.tool.source).label) })"
                   @click.prevent="openRegistry"
                 >↗</a>
-              </span>
-              <span v-else class="text-[12.5px] text-ink-muted">{{ t("cli.noBinaryPackage") }}</span>
+              </div>
+              <div v-else class="fval">{{ t("cli.noBinaryPackage") }}</div>
+            </div>
+            <div class="fcell">
+              <small>{{ t("cli.infoSource") }}</small>
+              <div class="fval" :class="cliSourceMeta(selected.tool.source).text">
+                {{ t(cliSourceMeta(selected.tool.source).label) }}
+              </div>
+            </div>
+            <div class="fcell">
+              <small>{{ t("cli.infoInstalled") }}</small>
+              <div class="fval">{{ relDate(selected.tool.installed_at_ms) }}</div>
             </div>
             <!-- License（registry 查回；有值才渲染） -->
-            <div v-if="selected.tool.license" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoLicense") }}</span>
-              <span class="break-all font-mono text-[12.5px] text-ink">{{ selected.tool.license }}</span>
+            <div v-if="selected.tool.license" class="fcell">
+              <small>{{ t("cli.infoLicense") }}</small>
+              <div class="fval">{{ selected.tool.license }}</div>
             </div>
-            <!-- 识别方式（Agent 识别的证据来源；名录/人工两态才渲染——None 与
-                 遗留 sniffed（首扫降级前的旧缓存窗口值）不渲染，未知留尊严） -->
-            <div
-              v-if="selected.tool.agent_confidence && selected.tool.agent_confidence in AGENT_CONF_LABEL"
-              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
-            >
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAgentConfidence") }}</span>
-              <span class="text-[13px] text-ink">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</span>
-            </div>
-            <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
-                 仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
-            <div v-if="selected.repo_url || !selected.checkable" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoRepo") }}</span>
-              <span v-if="cmdEditing !== 'repo'" class="flex min-w-0 items-baseline gap-2">
+            <div class="fcell">
+              <small>{{ t("cli.infoAttrib") }}</small>
+              <div class="fval flex min-w-0 items-baseline gap-2">
+                <!-- 归因即点即改（备注同款交互语言）：点击值区打开修正 sheet——
+                     归因的编辑器是三选一表单，用 sheet 承载而非行内输入；
+                     hover 底色微亮与备注行同款。值区后随 ↗ 链接（registry 链接
+                     同款形制）：归因到识别名录中的 Agent 时跳该 Agent 详情
+                     （同域，与修正入口并存不互斥） -->
                 <button
                   type="button"
-                  class="focus-ring w-fit min-w-0 truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
-                  :class="selected.repo_url ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
-                  :title="selected.repo_url || t('cli.repoHint')"
-                  @click="startCmdEdit('repo')"
-                >
-                  {{ selected.repo_url || t("cli.repoHint") }}
-                </button>
-                <!-- releases 链接随值走（原右栏仓库卡撤并） -->
-                <a
-                  v-if="repoLink"
-                  :href="repoLink"
-                  class="shrink-0 text-[11.5px] text-accent hover:underline"
-                  :title="t('cli.viewReleases')"
-                  @click.prevent="openRepoLink"
-                >↗</a>
-              </span>
-              <input
-                v-else
-                ref="cmdInputRef"
-                v-model="cmdDraft"
-                type="text"
-                class="field-input h-7 w-full font-mono text-[12px]"
-                :placeholder="t('cli.repoHint')"
-                @blur="saveCmdEdit"
-                @keydown.enter.prevent="saveCmdEdit"
-                @keydown.esc.stop.prevent="cmdEditing = null"
-              />
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoPath") }}</span>
-              <!-- 与项目域路径行同组件同 hover 语言（CopyValue：hover 底色微高亮
-                   + 尾部淡入复制图标）；复制失败静默（无项目日志可归因） -->
-              <CopyValue
-                :text="selected.tool.path"
-                class="w-fit break-all font-mono text-[12.5px] text-ink"
-              >
-                {{ selected.tool.path || "—" }}
-              </CopyValue>
-            </div>
-            <!-- 独立安装工具的文件事实（仅 Standalone/Unknown 且无包语义时引擎才
-                 填充）：大小来自 fs metadata；签名 codesign 查询——已签名绿点/
-                 未签名警告点，不可判定（None）不渲染 -->
-            <div v-if="selected.tool.file_size != null" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoFileSize") }}</span>
-              <span class="font-mono text-[12.5px] text-ink">{{ formatFileSize(selected.tool.file_size) }}</span>
-            </div>
-            <div v-if="selected.tool.code_signed != null" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCodeSigned") }}</span>
-              <span
-                class="inline-flex items-center gap-[6px] text-[13px]"
-                :class="selected.tool.code_signed ? 'text-status-running-deep' : 'text-status-warning-deep'"
-              >
-                <span
-                  class="h-[7px] w-[7px] shrink-0 rounded-full"
-                  :class="selected.tool.code_signed ? 'bg-status-running' : 'bg-status-warning'"
-                />
-                {{ t(selected.tool.code_signed ? "cli.codeSigned" : "cli.codeUnsigned") }}
-              </span>
-            </div>
-            <!-- 版本已上移页头（紧邻状态胶囊），表内不再重复 -->
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoInstalled") }}</span>
-              <span class="text-[13px] text-ink">{{ relDate(selected.tool.installed_at_ms) }}</span>
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoAttrib") }}</span>
-              <!-- 归因即点即改（备注同款交互语言）：点击值区打开修正 sheet——
-                   归因的编辑器是三选一表单，用 sheet 承载而非行内输入；
-                   hover 底色微亮与备注行同款。值区后随 ↗ 链接（registry 链接
-                   同款形制）：归因到识别名录中的 Agent 时跳该 Agent 详情
-                   （同域，与修正入口并存不互斥） -->
-              <span class="flex min-w-0 items-baseline gap-2">
-                <button
-                  type="button"
-                  class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left text-[13px] text-ink hover:bg-fill-hover"
+                  class="focus-ring -mx-1 w-fit max-w-full rounded-[6px] px-1 text-left hover:bg-fill-hover"
                   :title="t('cli.attribEditHint')"
                   @click="openAttrFix()"
                 >
@@ -1169,68 +1178,118 @@ defineExpose({
                   :title="t('cli.attribViewAgent')"
                   @click.prevent="openAttribAgent()"
                 >↗</a>
-              </span>
+              </div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoNote") }}</span>
-              <!-- 备注即点即编：点击值区直接进入输入（自动聚焦），失焦/回车保存、Esc 放弃 -->
-              <button
-                v-if="!noteEditing"
-                type="button"
-                class="focus-ring w-fit max-w-full rounded-[6px] px-1 text-left text-[13px]"
-                :class="selected.note ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
-                :title="selected.note || t('cli.noteHint')"
-                @click="startNoteEdit(selected)"
-              >
-                {{ selected.note || t("cli.noteHint") }}
-              </button>
-              <input
-                v-else
-                ref="noteInputRef"
-                v-model="noteDraft"
-                type="text"
-                class="field-input h-7 w-full max-w-[420px] text-[12px]"
-                :placeholder="t('cli.notePlaceholder')"
-                @blur="saveNote"
-                @keydown.enter.prevent="saveNote"
-                @keydown.esc.stop.prevent="cancelNoteEdit"
-              />
-            </div>
-            <!-- 自定义命令配置：即点即编，空串清除。
-                 检查命令只对无更新源工具出现（registry/仓库已是检查通道，配了也不被用）；
-                 升级命令对一切无包管理器升级通道的来源开放——独立/未知/pipx/go/npx，
-                 以及配了仓库地址的工具（如 dws：配上 `dws upgrade` 后 TitleBar ⬇ 即出现） -->
-            <div v-if="!selected.checkable" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoCheckCmd") }}</span>
-              <button
-                v-if="cmdEditing !== 'check'"
-                type="button"
-                class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
-                :class="selected.check_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
-                :title="selected.check_cmd || t('cli.checkCmdHint')"
-                @click="startCmdEdit('check')"
-              >
-                {{ selected.check_cmd || t("cli.checkCmdHint") }}
-              </button>
-              <input
-                v-else
-                ref="cmdInputRef"
-                v-model="cmdDraft"
-                type="text"
-                class="field-input h-7 w-full font-mono text-[12px]"
-                :placeholder="t('cli.checkCmdHint')"
-                @blur="saveCmdEdit"
-                @keydown.enter.prevent="saveCmdEdit"
-                @keydown.esc.stop.prevent="cmdEditing = null"
-              />
-            </div>
-            <div v-if="!actionSupported(selected.tool)" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoUpdateCmd") }}</span>
-              <button
-                v-if="cmdEditing !== 'update'"
+            <div class="fcell">
+              <small>{{ t("cli.infoNote") }}</small>
+              <div class="fval">
+                <!-- 备注即点即编：点击值区直接进入输入（自动聚焦），失焦/回车保存、Esc 放弃 -->
+                <button
+                  v-if="!noteEditing"
                   type="button"
-                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left font-mono text-[12.5px]"
-                  :class="selected.update_cmd ? '-mx-1 text-ink hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  class="focus-ring w-fit max-w-full rounded-[6px] px-1 text-left"
+                  :class="selected.note ? '-mx-1 hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  :title="selected.note || t('cli.noteHint')"
+                  @click="startNoteEdit(selected)"
+                >
+                  {{ selected.note || t("cli.noteHint") }}
+                </button>
+                <input
+                  v-else
+                  ref="noteInputRef"
+                  v-model="noteDraft"
+                  type="text"
+                  class="field-input h-7 w-full max-w-[420px] text-[12px]"
+                  :placeholder="t('cli.notePlaceholder')"
+                  @blur="saveNote"
+                  @keydown.enter.prevent="saveNote"
+                  @keydown.esc.stop.prevent="cancelNoteEdit"
+                />
+              </div>
+            </div>
+            <!-- 识别方式（Agent 识别的证据来源；名录/人工两态才渲染——None 与
+                 遗留 sniffed（首扫降级前的旧缓存窗口值）不渲染，未知留尊严） -->
+            <div
+              v-if="selected.tool.agent_confidence && selected.tool.agent_confidence in AGENT_CONF_LABEL"
+              class="fcell"
+            >
+              <small>{{ t("cli.infoAgentConfidence") }}</small>
+              <div class="fval">{{ t(AGENT_CONF_LABEL[selected.tool.agent_confidence]) }}</div>
+            </div>
+            <!-- 版本来源仓库（安装来源与版本来源解耦）：无注册表源的工具配上
+                 仓库地址即获得 GitHost 版本追踪；自动层推断值可直接改写覆盖 -->
+            <div v-if="selected.repo_url || !selected.checkable" class="fcell">
+              <small>{{ t("cli.infoRepo") }}</small>
+              <div class="fval mono">
+                <span v-if="cmdEditing !== 'repo'" class="flex min-w-0 items-baseline gap-2">
+                  <button
+                    type="button"
+                    class="focus-ring w-fit min-w-0 max-w-full truncate rounded-[6px] px-1 text-left"
+                    :class="selected.repo_url ? '-mx-1 hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                    :title="selected.repo_url || t('cli.repoHint')"
+                    @click="startCmdEdit('repo')"
+                  >
+                    {{ selected.repo_url || t("cli.repoHint") }}
+                  </button>
+                  <!-- releases 链接随值走（原右栏仓库卡撤并） -->
+                  <a
+                    v-if="repoLink"
+                    :href="repoLink"
+                    class="shrink-0 text-[11.5px] text-accent hover:underline"
+                    :title="t('cli.viewReleases')"
+                    @click.prevent="openRepoLink"
+                  >↗</a>
+                </span>
+                <input
+                  v-else
+                  ref="cmdInputRef"
+                  v-model="cmdDraft"
+                  type="text"
+                  class="field-input h-7 w-full text-[12px]"
+                  :placeholder="t('cli.repoHint')"
+                  @blur="saveCmdEdit"
+                  @keydown.enter.prevent="saveCmdEdit"
+                  @keydown.esc.stop.prevent="cmdEditing = null"
+                />
+              </div>
+            </div>
+            <!-- 自定义命令配置（即点即编，空串清除）：检查命令只对无更新源工具出现
+                 （registry/仓库已是检查通道）；升级命令对一切无包管理器升级通道的
+                 来源开放——独立/未知/pipx/go/npx，以及配了仓库地址的工具 -->
+            <div v-if="!selected.checkable" class="fcell">
+              <small>{{ t("cli.infoCheckCmd") }}</small>
+              <div class="fval mono">
+                <button
+                  v-if="cmdEditing !== 'check'"
+                  type="button"
+                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left"
+                  :class="selected.check_cmd ? '-mx-1 hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
+                  :title="selected.check_cmd || t('cli.checkCmdHint')"
+                  @click="startCmdEdit('check')"
+                >
+                  {{ selected.check_cmd || t("cli.checkCmdHint") }}
+                </button>
+                <input
+                  v-else
+                  ref="cmdInputRef"
+                  v-model="cmdDraft"
+                  type="text"
+                  class="field-input h-7 w-full text-[12px]"
+                  :placeholder="t('cli.checkCmdHint')"
+                  @blur="saveCmdEdit"
+                  @keydown.enter.prevent="saveCmdEdit"
+                  @keydown.esc.stop.prevent="cmdEditing = null"
+                />
+              </div>
+            </div>
+            <div v-if="!actionSupported(selected.tool)" class="fcell">
+              <small>{{ t("cli.infoUpdateCmd") }}</small>
+              <div class="fval mono">
+                <button
+                  v-if="cmdEditing !== 'update'"
+                  type="button"
+                  class="focus-ring w-fit max-w-full truncate rounded-[6px] px-1 text-left"
+                  :class="selected.update_cmd ? '-mx-1 hover:bg-fill-hover' : 'text-[12px] text-accent hover:opacity-80'"
                   :title="selected.update_cmd || t('cli.updateCmdHint')"
                   @click="startCmdEdit('update')"
                 >
@@ -1241,20 +1300,55 @@ defineExpose({
                   ref="cmdInputRef"
                   v-model="cmdDraft"
                   type="text"
-                  class="field-input h-7 w-full font-mono text-[12px]"
+                  class="field-input h-7 w-full text-[12px]"
                   :placeholder="t('cli.updateCmdHint')"
                   @blur="saveCmdEdit"
                   @keydown.enter.prevent="saveCmdEdit"
                   @keydown.esc.stop.prevent="cmdEditing = null"
                 />
+              </div>
             </div>
-            <!-- 包含命令沉底（owner 2026-09-27 裁定）：首行 = 工具本身，
-                 其余 = 同包附带命令；无附带时不占行。原右栏 bins 卡撤并进表 -->
-            <div v-if="(selected.tool.bins?.length ?? 0) > 0" class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("cli.infoBins") }}</span>
-              <div class="min-w-0 break-all font-mono text-[12.5px] leading-relaxed">
-                <span class="text-ink">{{ selected.tool.name }}</span>
+            <!-- 独立安装工具的文件事实（仅 Standalone/Unknown 且无包语义时引擎才
+                 填充）：大小来自 fs metadata；签名 codesign 查询——已签名绿点/
+                 未签名警告点，不可判定（None）不渲染 -->
+            <div v-if="selected.tool.file_size != null" class="fcell">
+              <small>{{ t("cli.infoFileSize") }}</small>
+              <div class="fval mono">{{ formatFileSize(selected.tool.file_size) }}</div>
+            </div>
+            <div v-if="selected.tool.code_signed != null" class="fcell">
+              <small>{{ t("cli.infoCodeSigned") }}</small>
+              <div
+                class="fval inline-flex items-center gap-[6px]"
+                :class="selected.tool.code_signed ? 'text-status-running-deep' : 'text-status-warning-deep'"
+              >
+                <span
+                  class="h-[7px] w-[7px] shrink-0 rounded-full"
+                  :class="selected.tool.code_signed ? 'bg-status-running' : 'bg-status-warning'"
+                />
+                {{ t(selected.tool.code_signed ? "cli.codeSigned" : "cli.codeUnsigned") }}
+              </div>
+            </div>
+            <!-- 包含命令（owner 2026-09-27 裁定）：首行 = 工具本身，其余 = 同包附带
+                 命令；无附带时不占行。原右栏 bins 卡撤并进表；命令清单是长值，
+                 .wide 跨列 -->
+            <div v-if="(selected.tool.bins?.length ?? 0) > 0" class="fcell wide">
+              <small>{{ t("cli.infoBins") }}</small>
+              <div class="fval mono leading-relaxed">
+                <span>{{ selected.tool.name }}</span>
                 <span v-for="binName in selected.tool.bins" :key="binName" class="block text-ink-secondary">{{ binName }}</span>
+              </div>
+            </div>
+            <!-- 可执行文件（长路径）：跨两列收尾——两列短格 → 一条长尾的节奏。
+                 CopyValue 与项目域路径行同组件同 hover 语言；复制失败静默 -->
+            <div class="fcell wide">
+              <small>{{ t("cli.infoPath") }}</small>
+              <div class="fval mono">
+                <CopyValue
+                  :text="selected.tool.path"
+                  class="w-fit text-ink"
+                >
+                  {{ selected.tool.path || "—" }}
+                </CopyValue>
               </div>
             </div>
           </div>
@@ -1287,43 +1381,16 @@ defineExpose({
             </div>
             <p v-else class="text-[12px] text-ink-muted">{{ t("cli.installedByEmpty") }}</p>
           </div>
-
-          <!-- 帮助手册（TitleBar 📖 按需拉取）：实时执行 --help → -h → help
-               三通道，CLI 原始输出全文呈现；面板可收起，重开重拉 -->
-          <div v-if="helpManual" class="mt-5">
-            <h3 class="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted">
-              {{ t("cli.helpManual") }}
-              <Loader2 v-if="helpManual.loading" class="h-3 w-3 animate-spin" aria-hidden="true" />
-              <button
-                v-else
-                type="button"
-                class="focus-ring ml-auto shrink-0 rounded-[6px] p-0.5 text-ink-muted transition-colors hover:text-ink"
-                :title="t('common.close')"
-                :aria-label="t('common.close')"
-                tabindex="-1"
-                @click.stop="helpManual = null"
-              >
-                <X class="h-3.5 w-3.5" />
-              </button>
-            </h3>
-            <div
-              class="max-h-96 overflow-y-auto rounded-[12px] border-[0.5px] border-hairline bg-panel-bg p-3.5 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-ink-secondary select-text"
-            >
-              <span v-if="helpManual.loading" class="text-ink-muted">{{ t("cli.helpFetching") }}</span>
-              <template v-else-if="helpManual.failed">{{ t("cli.helpUnavailable") }}</template>
-              <template v-else>{{ helpManual.text }}</template>
-            </div>
-          </div>
         </section>
 
- <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言）：常用指令（可复
-             制）/ 动作输出。身份事实（包名/仓库/包含命令）已并回左表，子命令
-             清单迁至左列表格下方全宽区（2026-09-27）；两样皆无时整栏不渲染，
-             左表自然全宽 -->
+ <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言，统一 300px）：
+             动作输出 / 常用指令（可复制）/ 帮助手册（v6 自 TitleBar 迁入的折叠卡，
+             按需执行 --help）。三样皆无时整栏不渲染，左表自然全宽 -->
         <aside
           v-if="
             railCommands.length > 0 ||
-            visibleActionLog
+            visibleActionLog ||
+            selected.tool.path
           "
           class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
         >
@@ -1378,6 +1445,41 @@ defineExpose({
                   {{ row.cmd }}
                 </CopyValue>
               </div>
+            </div>
+          </section>
+          <!-- 帮助手册折叠卡（v6：自 TitleBar 📖 迁入右栏）：点击实时执行
+               --help → -h → help 三通道拉全文（不缓存，重开重拉），再点收起；
+               无路径的 pending 存根不给入口 -->
+          <section
+            v-if="selected.tool.path"
+            class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
+          >
+            <button
+              type="button"
+              class="focus-ring -mx-1 flex w-[calc(100%+8px)] items-center gap-1.5 rounded-[6px] px-1 py-0.5 text-left"
+              :aria-expanded="helpManual?.key === selected.tool.key"
+              @click="toggleHelpManual()"
+            >
+              <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("cli.helpManual") }}</h3>
+              <span class="text-[11px] text-ink-muted">{{ t("cli.helpOnDemand") }}</span>
+              <Loader2
+                v-if="helpManual?.loading"
+                class="ml-auto h-3 w-3 shrink-0 animate-spin text-ink-muted"
+                aria-hidden="true"
+              />
+              <ChevronDown
+                v-else
+                class="ml-auto h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform"
+                :class="helpManual ? 'rotate-180' : ''"
+                aria-hidden="true"
+              />
+            </button>
+            <div
+              v-if="helpManual && !helpManual.loading"
+              class="mt-2 max-h-72 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-ink-secondary select-text"
+            >
+              <template v-if="helpManual.failed">{{ t("cli.helpUnavailable") }}</template>
+              <template v-else>{{ helpManual.text }}</template>
             </div>
           </section>
         </aside>

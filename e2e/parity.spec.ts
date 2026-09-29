@@ -4,7 +4,8 @@ import { test } from "./fixtures"
 /**
  * 一致性契约（parity）：CLI 工具域必须与项目域同规格——2026-09-21 用户
  * 真机验收"设计和交互都和之前的项目有差异"后立的规矩。两域对应元素用
- * data-parity 锚点显式配对（card / card-title / detail-title / detail-scroll），
+ * data-parity 锚点显式配对（card / card-title / detail-title / detail-scroll /
+ * detail-actions / detail-fgrid，2026-09-29 v6 迁移后动作行与信息块同受保护），
  * computed style 逐属性断言：字号/字重/间距/底色/圆角的漂移在这层红掉，
  * 而不是等真机人眼发现。锚点新增 = 在两域组件同时加同名属性。
  */
@@ -72,20 +73,50 @@ test("详情：标题/滚动区/卡片岛底色两域同规格", async ({ app })
   expect(cBar).toEqual(pBar)
 })
 
-test("详情态交互契约：TitleBar 承载返回与操作组、侧栏让位", async ({ app }) => {
+test("详情 v6 迁移结构：动作行与 fgrid 信息块两域同规格", async ({ app }) => {
+  const { page } = app
+  const fgridProps = [
+    "grid-template-columns",
+    "column-gap",
+    "row-gap",
+    "padding-top",
+    "padding-bottom",
+    "border-top-width",
+    "border-bottom-width",
+  ]
+  const actionProps = ["display", "justify-content", "gap", "align-items"]
+  await openProjectDetail(app)
+  const pGrid = await styles(page.locator('[data-parity="detail-fgrid"]'), fgridProps)
+  const pActions = await styles(page.locator('[data-parity="detail-actions"]'), actionProps)
+  await backToGallery(app)
+  await openCliDetail(app)
+  const cGrid = await styles(page.locator('[data-parity="detail-fgrid"]'), fgridProps)
+  const cActions = await styles(page.locator('[data-parity="detail-actions"]'), actionProps)
+  expect(cGrid).toEqual(pGrid)
+  expect(cActions).toEqual(pActions)
+})
+
+test("详情态交互契约（v6 动作归位）：TitleBar 收敛为记录级管理，对象级高频在页头动作行", async ({
+  app,
+}) => {
   const { page } = app
   await openCliDetail(app)
-  // TitleBar 详情态：返回键 + CLI 操作组（检查/忽略/置顶/Finder/复制），
-  // 画廊语境的搜索框退出
+  // TitleBar 详情态收敛：返回 + 置顶 + ⋯；画廊语境的搜索框退出
   await expect(page.getByRole("button", { name: "返回画廊" })).toBeVisible()
-  await expect(page.getByTitle("检查更新")).toBeVisible()
   await expect(page.getByTitle("置顶")).toBeVisible()
   await expect(page.getByPlaceholder("搜索")).toBeHidden()
   // 侧栏全屏让位（对齐项目详情态）
   await expect(page.getByText("全部工具")).toBeHidden()
-  // 页内不再有重复的操作/返回控件
-  await expect(page.locator(".vt-cli-card button", { hasText: "检查更新" })).toHaveCount(0)
-  // 操作组可用：置顶走 cli_set_user
+  // 对象级高频动作在页头动作行（图标+文字双编码；gh 有新版本 → 「更新」在场）
+  const actions = page.locator('[data-parity="detail-actions"]')
+  await expect(actions.getByRole("button", { name: "更新", exact: true })).toBeVisible()
+  await expect(actions.getByRole("button", { name: "检查更新", exact: true })).toBeVisible()
+  await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toBeVisible()
+  // 操作组不再驻标题栏（检查/更新/帮助手册图标钮已迁出）
+  await expect(page.locator("header").getByTitle("检查更新")).toHaveCount(0)
+  await expect(page.locator("header").getByTitle("更新", { exact: true })).toHaveCount(0)
+  await expect(page.locator("header").getByTitle("帮助手册")).toHaveCount(0)
+  // 动作行可用：置顶走 cli_set_user
   await page.getByTitle("置顶").click()
   const calls = await app.invoked()
   const pinCall = calls.find((c) => c.cmd === "cli_set_user")
