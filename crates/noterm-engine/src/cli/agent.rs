@@ -6,7 +6,7 @@
 //!    只收"安装这个包就是为了得到一个编程 Agent"的包；
 //! 2. **依赖嗅探**（中置信，`AgentConfidence::Sniffed`）：npm 系包的
 //!    package.json 里本来就写着依赖——dependencies/devDependencies 出现
-//!    LLM/MCP SDK 特征即判为 Agent 载体。误报是接受的代价（一个只用
+//!    LLM SDK 本名即判为 Agent 载体。误报是接受的代价（一个只用
 //!    openai SDK 做小功能的翻译 CLI 也会被嗅中），所以置信度低于名录；
 //! 3. **人工标记**（终局，`AgentConfidence::Manual`）：cli-user.json 的
 //!    `kind` 字段，快照合并时覆盖自动层、永不被扫描改写（对齐归因
@@ -26,7 +26,7 @@ pub enum AgentConfidence {
     Manual,
     /// 内置已知名录命中（高置信）
     Known,
-    /// 包依赖嗅探命中 LLM/MCP SDK 特征（中置信，有误报）
+    /// 包依赖嗅探命中 LLM SDK 本名（中置信，有误报）
     Sniffed,
 }
 
@@ -103,9 +103,12 @@ pub fn is_known_agent(name: &str, package: Option<&str>) -> bool {
     }
 }
 
-/// 依赖嗅探特征表（中置信）。精确表收 SDK 本名；前缀表收平台族
-/// （@modelcontextprotocol/ 下的 sdk/server 全家都算）。
-/// 不收 "ai" 这类泛用名——前缀误伤面太大。
+/// 依赖嗅探特征表（中置信）。只收 LLM SDK 本名（精确全等）。
+/// **不收 MCP SDK**（@modelcontextprotocol/ 下任何包）：它同时是"构建
+/// MCP server"的 SDK——chrome-devtools-mcp、mysql-mcp-server 这类纯 MCP
+/// server 全靠它搭建，命中即误报（2026-09-28 真机裁决：前缀表与 SDK 本名
+/// 一并移除；纯 MCP 型工具若真是 Agent，走人工标记 kind 终局）。
+/// 也不收 "ai" 这类泛用名——误伤面太大。
 const AGENT_SDK_EXACT: &[&str] = &[
     "openai",
     "anthropic",
@@ -113,9 +116,7 @@ const AGENT_SDK_EXACT: &[&str] = &[
     "@anthropic-ai/sdk",
     "@google/genai",
     "@google/generative-ai",
-    "@modelcontextprotocol/sdk",
 ];
-const AGENT_SDK_PREFIXES: &[&str] = &["@modelcontextprotocol/"];
 
 /// package.json 的依赖嗅探：dependencies / devDependencies 任一命中特征表。
 /// 依赖的 semver 值不参与判定。纯函数，输入是解析好的 package.json。
@@ -126,10 +127,8 @@ pub fn package_json_sniffed(pkg: &serde_json::Value) -> bool {
 }
 
 fn deps_sniffed(deps: &serde_json::Map<String, serde_json::Value>) -> bool {
-    deps.keys().any(|name| {
-        AGENT_SDK_EXACT.contains(&name.as_str())
-            || AGENT_SDK_PREFIXES.iter().any(|p| name.starts_with(p))
-    })
+    deps.keys()
+        .any(|name| AGENT_SDK_EXACT.contains(&name.as_str()))
 }
 
 /// Agent 识别（纯函数，扫描管线专用）：名录命中（Known）压过嗅探
@@ -285,7 +284,7 @@ mod tests {
         }
     }
 
-    /// 嗅探矩阵：dependencies / devDependencies / 前缀族 / 无关依赖
+    /// 嗅探矩阵：dependencies / devDependencies / MCP SDK 反例 / 无关依赖
     #[test]
     fn package_json_sniff_matrix() {
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
@@ -295,11 +294,20 @@ mod tests {
         )));
         // devDependencies 命中（全局装的包在 install 阶段两类都会解析）
         assert!(package_json_sniffed(&json(
-            r#"{"devDependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#
+            r#"{"devDependencies":{"@anthropic-ai/sdk":"^0.39.0"}}"#
         )));
-        // MCP 平台族前缀（server 变体也算）
-        assert!(package_json_sniffed(&json(
+        // 2026-09-28 真机裁决反例：MCP SDK 是"构建 MCP server"的 SDK，
+        // 不是 Agent 证据——chrome-devtools-mcp / mysql-mcp-server 这类
+        // 纯 MCP server 只依赖它，命中即误报。SDK 本名与 server 变体、
+        // 前缀族一律不认（原前缀表已删）
+        assert!(!package_json_sniffed(&json(
+            r#"{"dependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#
+        )));
+        assert!(!package_json_sniffed(&json(
             r#"{"dependencies":{"@modelcontextprotocol/server-filesystem":"^1.0.0"}}"#
+        )));
+        assert!(!package_json_sniffed(&json(
+            r#"{"devDependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}"#
         )));
         // @google 双形态
         assert!(package_json_sniffed(&json(
