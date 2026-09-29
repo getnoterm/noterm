@@ -19,7 +19,6 @@ import SubprojectPicker from "@/components/SubprojectPicker.vue"
 import type { ContextDomain } from "@/components/TitleBar.vue"
 import TitleBar from "@/components/TitleBar.vue"
 import ToastHost from "@/components/ToastHost.vue"
-import { agentNameMatches } from "@/lib/agentMatch"
 import { CLI_SOURCE_GROUP_ORDER, cliSourceMeta } from "@/lib/cliSources"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
@@ -240,37 +239,11 @@ const cliSourceGroups = computed(() => {
     .sort((a, b) => b.count - a.count)
 })
 
-/** 侧栏「Agents」名录分组（2026-09-29 IA 收敛：独立 Agents 域并入工具域）。
- *  条目 = 识别出的每个 Agent（同名去重，按名称排序）；尾随计数 = 归因到
- *  该 Agent 的工具数（与详情反向索引同一套词边界感知匹配，0 也如实显示） */
-const agentsRegistry = computed(() => {
-  const names = [...new Set(clitools.agents.map((a) => a.tool.name))]
-  return names
-    .map((name) => ({
-      name,
-      count: clitools.tools.filter(
-        (e) =>
-          e.tool.attribution.kind === "agent" &&
-          agentNameMatches(name, e.tool.attribution.agent ?? ""),
-      ).length,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name))
-})
-
 /** 侧栏点工具域条目：切域 + 应用筛选（点项目域条目时 handleSidebarSelect 里回落 projects）。
  *  切域走 onSwitchDomain 统一收详情（详情态下侧栏导航是常驻出口） */
 function handleSidebarToolsSelect(value: string) {
   onSwitchDomain("tools")
   toolsFilter.value = value
-}
-
-/** 侧栏点 Agents 名录条目：切到工具域并打开该 Agent 的详情（与列表行点击
- *  同一行为、同一 View Transitions 配方）。从项目域切来时 pane 尚未挂载，
- *  等 nextTick 渲染完成再落位 */
-async function handleSidebarAgentOpen(name: string) {
-  onSwitchDomain("tools")
-  await nextTick()
-  void cliPaneRef.value?.openAgentDetail(name)
 }
 
 /** 侧栏域条目切换：只换域，各自保留上次的筛选；详情态下切域先收详情
@@ -1294,14 +1267,11 @@ function isBlankArea(el: HTMLElement | null): boolean {
           :window-focused="windowFocused"
           :tools-count="clitools.tools.length"
           :tools-updatable="clitools.updatableCount"
-          :tools-ai="clitools.aiInstalledCount"
+          :tools-agents-count="clitools.agents.length"
           :tools-sources="cliSourceGroups"
           :tools-filter="domain === 'tools' ? toolsFilter : undefined"
-          :tools-agents="agentsRegistry"
-          :agents-selected="cliDetail?.name ?? null"
           @select="handleSidebarSelect"
           @select-tools="handleSidebarToolsSelect"
-          @open-agent="handleSidebarAgentOpen"
         />
         <!-- 拖宽手柄：右缘 6px 热区，hover/拖拽显示 accent 线，双击复位 -->
         <div

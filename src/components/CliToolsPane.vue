@@ -109,10 +109,7 @@ const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls:
 const filtered = computed(() => {
   let list = store.tools
   if (props.filter === "updatable") list = list.filter((e) => e.status === "update_available")
-  else if (props.filter === "ai")
-    list = list.filter(
-      (e) => e.tool.attribution.kind === "agent" || e.tool.attribution.kind === "manual_ai",
-    )
+  else if (props.filter === "agents") list = list.filter((e) => e.tool.agent_confidence != null)
   else if (props.filter.startsWith("src:")) {
     const tag = props.filter.slice(4)
     list = list.filter((e) => e.tool.source === tag || cliSourceGroupTag(e.tool.source) === tag)

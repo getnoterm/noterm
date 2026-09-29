@@ -207,27 +207,47 @@ test.describe("CLI 工具域", () => {
   })
 })
 
-test.describe("工具域的 Agents 名录分组", () => {
+test.describe("工具域的 Agents 筛选项", () => {
   test.beforeEach(async ({ app }) => {
     await app.page.getByRole("button", { name: "工具", exact: true }).click()
     await app.page.getByText("全部工具").click()
     await expect(app.page.getByText("gh")).toBeVisible()
   })
 
-  test("侧栏 Agents 分组渲染识别出的 Agent 且计数正确（0 也如实显示）", async ({ app }) => {
+  test("侧栏 Agents 筛选项：计数与筛选（形式同「可更新」，取代 AI 安装位）", async ({ app }) => {
     const { page } = app
-    // 组头 + 名录条目（独立 Agents 域已取消，并入工具域侧栏；zh 组头直接用 "Agents"）
-    await expect(page.getByText("Agents", { exact: true })).toBeVisible()
-    // 计数 = 归因到该 Agent 的工具数：codex 名下 dws（1）、claude 名下 gh（1）、
-    // askdev 无归因（0 也显示，不隐藏）
-    await expect(page.locator('[data-nav-key="agent:codex"] .nav-count')).toHaveText("1")
-    await expect(page.locator('[data-nav-key="agent:claude"] .nav-count')).toHaveText("1")
-    await expect(page.locator('[data-nav-key="agent:askdev"] .nav-count')).toHaveText("0")
+    // 计数 = 识别出的 Agent 数（fixtures：claude/codex/askdev 三个 known）
+    await expect(page.locator('[data-nav-key="tool:agents"] .nav-count')).toHaveText("3")
+    await page.locator('[data-nav-key="tool:agents"]').click()
+    await expect(page.locator('[data-nav-key="tool:agents"]')).toHaveAttribute(
+      "aria-current",
+      "true",
+    )
+    // 筛选后列表只剩识别出的 Agent；非 Agent（gh/rg/dws）不在场
+    for (const name of ["claude", "codex", "askdev"]) {
+      await expect(
+        page.locator("article").filter({ has: page.getByText(name, { exact: true }) }),
+      ).toBeVisible()
+    }
+    for (const name of ["gh", "rg", "dws"]) {
+      await expect(
+        page.locator("article").filter({ has: page.getByText(name, { exact: true }) }),
+      ).toHaveCount(0)
+    }
+    // 再点取消回全部工具（筛选项通用交互）
+    await page.locator('[data-nav-key="tool:agents"]').click()
+    await expect(
+      page.locator("article").filter({ has: page.getByText("gh", { exact: true }) }),
+    ).toBeVisible()
   })
 
-  test("点击侧栏 Agent 条目打开该 Agent 详情：反向索引在场，全程同域", async ({ app }) => {
+  test("Agents 筛选后点卡片打开 Agent 详情：反向索引在场，全程同域", async ({ app }) => {
     const { page } = app
-    await page.locator('[data-nav-key="agent:codex"]').click()
+    await page.locator('[data-nav-key="tool:agents"]').click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("codex", { exact: true }) })
+      .click()
     await expect(page.getByText("由此 Agent 安装的工具")).toBeVisible()
     // dws 归因 Codex（上报名互含匹配）→ 反向索引行在场
     await expect(page.locator('button[title="dws"]')).toBeVisible()
