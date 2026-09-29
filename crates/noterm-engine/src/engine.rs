@@ -339,6 +339,8 @@ impl Engine {
                 agent_confidence: None,
                 file_size: None,
                 code_signed: None,
+                login_state: None,
+                mcp_servers: None,
                 description: None,
                 license: None,
                 attribution,
@@ -438,6 +440,11 @@ impl Engine {
             Attribution::unknown(),
         );
         codex.agent_confidence = Some(AgentConfidence::Known);
+        // P1 Agent 元数据演示：登录态 + MCP 挂载名单（含 noterm 自举形态
+        // ——「已接入 NoTerm」徽标的数据源；exa/playwright 是常见的第三方
+        // MCP server 形态）
+        codex.login_state = Some(true);
+        codex.mcp_servers = Some(vec!["noterm".into(), "exa".into(), "playwright".into()]);
         tools.push(codex);
         // 演示 Agent（2026-09-28 名录扩充形态）：kimi——scoped 包名命中
         // （Kimi Code，@moonshot-ai/kimi-code）
@@ -526,7 +533,10 @@ impl Engine {
                 })
                 .collect()
         };
-        let fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
+        let mut fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
+        // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
+        // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
+        crate::cli::agent_meta::enrich(&mut fresh).await;
         self.cli.apply_scan(fresh);
         self.cli.set_scanning(false);
     }
@@ -1803,6 +1813,8 @@ mod tests {
             agent_confidence: None,
             file_size: None,
             code_signed: None,
+            login_state: None,
+            mcp_servers: None,
             description: None,
             license: None,
             attribution: crate::cli::Attribution::unknown(),
@@ -1890,6 +1902,8 @@ mod tests {
             agent_confidence: None,
             file_size: None,
             code_signed: None,
+            login_state: None,
+            mcp_servers: None,
             description: None,
             license: None,
             attribution: crate::cli::Attribution::unknown(),
@@ -2007,6 +2021,8 @@ mod tests {
             agent_confidence: None,
             file_size: None,
             code_signed: None,
+            login_state: None,
+            mcp_servers: None,
             description: None,
             license: None,
             attribution: crate::cli::Attribution::unknown(),
@@ -2064,6 +2080,18 @@ mod tests {
         assert_eq!(
             by_name("codex").tool.agent_confidence,
             Some(AgentConfidence::Known)
+        );
+        // P1 Agent 元数据演示：codex 带登录态 + MCP 挂载名单（含 noterm
+        // 自举形态——前端「已接入 NoTerm」徽标的数据源）
+        let codex = by_name("codex");
+        assert_eq!(codex.tool.login_state, Some(true));
+        assert_eq!(
+            codex.tool.mcp_servers,
+            Some(vec![
+                "noterm".to_string(),
+                "exa".to_string(),
+                "playwright".to_string()
+            ])
         );
         // 2026-09-28 扩充形态：kimi 走 scoped 包名（@moonshot-ai/kimi-code）、
         // dsh 走裸 bin（Standalone 无包名）

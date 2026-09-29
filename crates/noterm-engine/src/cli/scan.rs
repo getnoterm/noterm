@@ -337,6 +337,10 @@ pub async fn full_scan(
                     agent_confidence: t.agent_confidence,
                     file_size: t.file_size,
                     code_signed: t.code_signed,
+                    // Agent 元数据（login_state/mcp_servers）不在这里产出：
+                    // 管线尾部由 agent_meta::enrich 回填（run_cli_scan 调用）
+                    login_state: None,
+                    mcp_servers: None,
                     description: None,
                     license: None,
                     attribution,
