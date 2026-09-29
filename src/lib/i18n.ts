@@ -363,6 +363,7 @@ const zh = {
     removeConfirm: "移到废纸篓",
     removeAction: "删除",
     removing: "删除中…",
+    repoNoResult: "绑定后未查到版本：仓库地址可能不对，或仓库没有版本 tag",
     unignoreUpdates: "取消忽略",
     pin: "置顶",
     unpin: "取消置顶",
@@ -750,6 +751,8 @@ const en: Record<MessageKey, string> = {
   "cli.removeConfirm": "Move to Trash",
   "cli.removeAction": "Delete",
   "cli.removing": "Deleting…",
+  "cli.repoNoResult":
+    "No version found after binding: the repo address may be wrong, or the repo has no version tags",
   "cli.unignoreUpdates": "Unignore",
   "cli.pin": "Pin",
   "cli.unpin": "Unpin",

@@ -838,6 +838,34 @@ async function saveCmdEdit() {
         ? { update_cmd: value }
         : { repo_url: value }
   await setUser(patch)
+  // 更新来源校验闭环（P1 循环 C）：绑定落地即自动验证一次——用户意图明确，
+  // 复用单工具检查通道（GUI 路径 force=true 不受 TTL）。结果驱动既有状态机
+  // （查到 = 版本对得上/有新版本；查不到 = 留在「未检查」，仓库格副文案
+  // 诚实解释）。清除绑定（空串）不触发
+  if (field === "repo" && value) void verifyRepoBinding(sel.tool.key)
+}
+
+/** 绑定后的单工具验证：与 checkOne 同一 spinner/兜底机制（徽章位转检测中、
+ *  15s 超时熄火 + toast），但不走 entry.checkable 的前置闸门——保存回调里
+ *  的条目还是旧快照（事件未回流），可查性以引擎侧最新判定为准 */
+async function verifyRepoBinding(key: string) {
+  if (checkingKey.value) return
+  checkingKey.value = key
+  try {
+    await store.checkUpdates(key)
+  } catch {
+    // 失败已 toast，不能让 spinner 挂到兜底超时
+    checkingKey.value = null
+    toasts.push(t("cli.checkFailed"), "error")
+    return
+  }
+  clearTimeout(checkingKeyTimer)
+  checkingKeyTimer = setTimeout(() => {
+    if (checkingKey.value) {
+      checkingKey.value = null
+      toasts.push(t("cli.checkFailed"), "error")
+    }
+  }, 15_000)
 }
 
 /** 仓库地址形状（引擎 parse_repo_url 的前端镜像校验，拦住明显误输；
@@ -1350,6 +1378,14 @@ defineExpose({
                   @keydown.esc.stop.prevent="cmdEditing = null"
                 />
               </div>
+              <!-- 绑定校验闭环的诚实副文案（P1 循环 C）：有仓库绑定却停在
+                   「未检查」= 绑定没查到结果（地址不对/仓库无版本 tag/网络
+                   失败同形——git 源失败不写 latest，诚实留「未检查」而不是
+                   假装验证过）；绑定后的验证 spinner 期间不显示 -->
+              <p
+                v-if="selected.repo_url && selected.status === 'not_checked' && !detailChecking"
+                class="mt-1 text-[11px] leading-snug text-ink-muted"
+              >{{ t("cli.repoNoResult") }}</p>
             </div>
             <!-- 自定义命令配置（即点即编，空串清除）：检查命令只对无更新源工具出现
                  （registry/仓库已是检查通道）；升级命令对一切无包管理器升级通道的

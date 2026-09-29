@@ -1379,6 +1379,95 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
   })
 })
 
+describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
+  /** standalone 条目底版（repo 绑定态由用例覆写；无源不可查是绑定前常态） */
+  function repoEntry(partial: EntryFixture = {}): CliEntry {
+    return entry({
+      status: null,
+      checkable: false,
+      tool: {
+        key: "bin:tman:/Users/x/.local/bin",
+        name: "tman",
+        source: "standalone",
+        package: undefined,
+        version: "0.3.0",
+        ...partial.tool,
+      },
+      ...partial,
+    })
+  }
+
+  it("仓库绑定保存后自动触发单工具检查（携带身份键）", async () => {
+    const wrapper = await mountWithTools([repoEntry()])
+    await wrapper.find("article").trigger("click")
+    // 无仓库 → 仓库格出添加入口（即点即编）
+    const hint = wrapper.findAll("button").find((b) => b.text() === t("cli.repoHint"))
+    expect(hint).toBeTruthy()
+    await hint?.trigger("click")
+    const input = wrapper.find(`input[placeholder="${t("cli.repoHint")}"]`)
+    await input.setValue("github.com/any/tman")
+    await input.trigger("keydown.enter")
+    await flushPromises()
+    expect(api.cliSetUser).toHaveBeenCalledWith("bin:tman:/Users/x/.local/bin", {
+      repo_url: "github.com/any/tman",
+    })
+    // 绑定即验证：自动一次单工具检查（force 语义在壳层，此处只见调用形状）
+    expect(api.cliCheckUpdates).toHaveBeenCalledWith("bin:tman:/Users/x/.local/bin")
+    wrapper.unmount()
+  })
+
+  it("仓库形状不合格：toast 拦截，不写不查", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [repoEntry()], seq: 1 } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find("article").trigger("click")
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text() === t("cli.repoHint"))
+      ?.trigger("click")
+    const input = wrapper.find(`input[placeholder="${t("cli.repoHint")}"]`)
+    await input.setValue("not a repo")
+    await input.trigger("keydown.enter")
+    await flushPromises()
+    expect(api.cliSetUser).not.toHaveBeenCalled()
+    expect(api.cliCheckUpdates).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it("副文案条件渲染：绑定且未检查在场；查到（已是最新/有新版本）与未绑定不在场", async () => {
+    const bound = await mountWithTools([
+      repoEntry({ status: "not_checked", checkable: true, repo_url: "github.com/any/tman" }),
+    ])
+    await bound.find("article").trigger("click")
+    expect(bound.text()).toContain(t("cli.repoNoResult"))
+    bound.unmount()
+
+    // 查到了（已是最新）→ 绑定有效，副文案退场
+    const landed = await mountWithTools([
+      repoEntry({
+        status: "up_to_date",
+        checkable: true,
+        repo_url: "github.com/any/tman",
+        tool: { latest: "0.3.0" },
+      }),
+    ])
+    await landed.find("article").trigger("click")
+    expect(landed.text()).not.toContain(t("cli.repoNoResult"))
+    landed.unmount()
+
+    // 未绑定（无仓库值的独立工具）→ 副文案不在场
+    const unbound = await mountWithTools([repoEntry()])
+    await unbound.find("article").trigger("click")
+    expect(unbound.text()).not.toContain(t("cli.repoNoResult"))
+    unbound.unmount()
+  })
+})
+
 describe("版本历史时间线（v6 .tl 形态）", () => {
   const DAYS = 20
   const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()

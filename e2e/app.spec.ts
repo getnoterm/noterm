@@ -153,6 +153,34 @@ test.describe("CLI 工具域", () => {
     await expect(page.locator("aside").getByText("dws self update")).toBeVisible()
   })
 
+  test("更新来源校验闭环：绑定仓库即触发单工具检查，未查到版本给诚实副文案", async ({ app }) => {
+    const { page } = app
+    const dwsKey = "bin:dws:/Users/demo/.local/bin"
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("dws", { exact: true }) })
+      .click()
+    // 绑定前：无状态可陈述（无更新源），副文案不在场
+    await expect(page.getByText("版本来源仓库")).toBeVisible()
+    await expect(page.getByText("未检查更新", { exact: true })).toHaveCount(0)
+    await expect(page.getByText(/绑定后未查到版本/)).toHaveCount(0)
+    // 绑定（仓库格即点即编）
+    await page.getByRole("button", { name: /添加仓库地址/ }).click()
+    const input = page.getByPlaceholder("添加仓库地址（如 github.com/owner/repo）")
+    await input.fill("github.com/any/tman")
+    await input.blur()
+    // 落地写人工层 + 绑定即验证：自动一次单工具检查（GUI 命令层 force=true
+    // 不受 TTL——语义在壳层，mock 只见 key）
+    const calls = await app.invoked()
+    const setUser = calls.find((c) => c.cmd === "cli_set_user")
+    expect(setUser?.args).toMatchObject({ key: dwsKey, patch: { repo_url: "github.com/any/tman" } })
+    expect(calls.find((c) => c.cmd === "cli_check_updates")?.args).toEqual({ key: dwsKey })
+    // 事件回流后：状态亮「未检查」+ 仓库格副文案诚实解释（mock 检查不写
+    // latest = git 源查不到的形态——失败缺席保旧，不假装验证过）
+    await expect(page.getByText("未检查更新", { exact: true })).toBeVisible()
+    await expect(page.getByText(/绑定后未查到版本/)).toBeVisible()
+  })
+
   test("更新动作（二期）：有新版本时动作行出更新按钮，点击只作用于该工具", async ({ app }) => {
     const { page } = app
     // gh：brew + update_available → 动作行首键「更新」
