@@ -16,12 +16,14 @@ use serde::{Deserialize, Serialize};
 
 use super::CliSource;
 
-/// 支持的动作
+/// 支持的动作。Remove = 独立工具的删除（废纸篓语义，见 [`trash_command`]）——
+/// 不走包管理器，[`action_command`] 对它恒 None。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliAction {
     Update,
     Uninstall,
+    Remove,
 }
 
 impl CliAction {
@@ -29,6 +31,7 @@ impl CliAction {
         match self {
             Self::Update => "update",
             Self::Uninstall => "uninstall",
+            Self::Remove => "remove",
         }
     }
 }
@@ -71,6 +74,8 @@ pub fn action_command(
                 program: "brew".into(),
                 args: vec!["uninstall".into(), "--cask".into(), pkg.into()],
             }),
+            // 删除不是包管理器动作（trash_command 通道），矩阵恒不出
+            CliAction::Remove => None,
         };
     }
     match (source, action) {
@@ -117,6 +122,36 @@ pub fn action_command(
         }),
         _ => None,
     }
+}
+
+/// 独立工具删除（P1 循环 C）的资格判定：仅 Standalone/Unknown 来源且**无包
+/// 管理器可退**（无包名——有包名的走包管理器卸载，动作矩阵已有）。其余
+/// 来源（brew/npm/pipx/go…）各有归属，不归废纸篓管。
+pub fn removable_standalone(tool: &super::CliTool) -> bool {
+    matches!(tool.source, CliSource::Standalone | CliSource::Unknown)
+        && tool.package.as_deref().is_none_or(|p| p.trim().is_empty())
+}
+
+/// 删除命令构造（纯函数）：macOS **废纸篓**语义——`osascript` 请 Finder 把
+/// 文件移入 Trash，可在废纸篓中恢复。osascript 是系统二进制（/usr/bin），
+/// 无 jconsole 类陌生二进制副作用；命令经 argv 传递（无 shell 拼接）。
+/// 路径形状三拒绝：空 / 相对路径（`POSIX file` 会按 cwd 解析，行为未定义）/
+/// 含 `"`（AppleScript 字符串字面量终止符——路径里塞 `x" & (do shell
+/// script "evil") & "` 可注入任意 AppleScript；合法可执行文件路径不含引号，
+/// 拒绝无副作用。含 `\` 的路径只会让 osascript 编译报错，无法越出字符串，
+/// 不构成注入面）。
+pub fn trash_command(path: &str) -> Option<ActionCommand> {
+    let p = path.trim();
+    if p.is_empty() || !p.starts_with('/') || p.contains('"') {
+        return None;
+    }
+    Some(ActionCommand {
+        program: "osascript".into(),
+        args: vec![
+            "-e".into(),
+            format!("tell application \"Finder\" to delete POSIX file \"{p}\""),
+        ],
+    })
 }
 
 /// 进行中的动作登记（UI 的局部 spinner 与禁用态依据；键 = 工具身份键）
@@ -197,6 +232,106 @@ mod tests {
         }
         // 空包名同样拒绝
         assert!(action_command(CliSource::Homebrew, "  ", CliAction::Update, false).is_none());
+    }
+
+    /// Remove 是废纸篓通道（trash_command），不经包管理器：任何来源/包名
+    /// 组合下 action_command 都不得为它构造命令
+    #[test]
+    fn remove_never_builds_a_package_manager_command() {
+        for source in [
+            CliSource::Homebrew,
+            CliSource::Npm,
+            CliSource::Pnpm,
+            CliSource::Bun,
+            CliSource::Cargo,
+            CliSource::Standalone,
+        ] {
+            assert!(
+                action_command(source, "gh", CliAction::Remove, false).is_none(),
+                "{source:?} 的 remove 不该有包管理器命令"
+            );
+        }
+        assert!(action_command(CliSource::Homebrew, "flutter", CliAction::Remove, true).is_none());
+    }
+
+    /// 删除资格矩阵：Standalone/Unknown 且无包名才可删；有包名（含 pending
+    /// 上报存根形态）与其它来源一律拒绝——它们的卸载归包管理器/自身归属
+    #[test]
+    fn removable_standalone_matrix() {
+        let base = |source: CliSource, package: Option<&str>| super::super::CliTool {
+            key: "k".into(),
+            name: "t".into(),
+            path: "/bin/t".into(),
+            source,
+            package: package.map(str::to_string),
+            bins: None,
+            version: None,
+            latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            cask: false,
+            installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            login_state: None,
+            mcp_servers: None,
+            description: None,
+            license: None,
+            version_history: None,
+            used_by: None,
+            attribution: super::super::Attribution::unknown(),
+        };
+        assert!(removable_standalone(&base(CliSource::Standalone, None)));
+        assert!(removable_standalone(&base(CliSource::Unknown, None)));
+        // 有包管理器可退（有包名）→ 拒绝（包语义工具走卸载矩阵）
+        assert!(!removable_standalone(&base(
+            CliSource::Standalone,
+            Some("x")
+        )));
+        assert!(!removable_standalone(&base(CliSource::Unknown, Some("x"))));
+        // 其它来源各有归属，不归废纸篓管
+        for source in [
+            CliSource::Homebrew,
+            CliSource::Npm,
+            CliSource::Pnpm,
+            CliSource::Bun,
+            CliSource::Cargo,
+            CliSource::Pipx,
+            CliSource::Go,
+            CliSource::Npx,
+        ] {
+            assert!(
+                !removable_standalone(&base(source, None)),
+                "{source:?} 不可删"
+            );
+        }
+    }
+
+    /// 废纸篓命令构造：合法绝对路径出 osascript Finder delete；形状三拒绝
+    ///（空 / 相对 / 含引号——引号是 AppleScript 注入面，见 trash_command 注释）
+    #[test]
+    fn trash_command_builds_osascript_and_rejects_bad_shapes() {
+        let cmd = trash_command("/Users/x/.local/bin/dws").unwrap();
+        assert_eq!(cmd.program, "osascript");
+        assert_eq!(
+            cmd.args,
+            vec![
+                "-e".to_string(),
+                "tell application \"Finder\" to delete POSIX file \"/Users/x/.local/bin/dws\""
+                    .to_string(),
+            ]
+        );
+        // 带空格的路径原样进 AppleScript 字符串（argv 传递，无 shell 拼接）
+        assert!(trash_command("/opt/my tools/bin").is_some());
+        assert!(trash_command("").is_none(), "空路径拒绝");
+        assert!(trash_command("   ").is_none(), "空白路径拒绝");
+        assert!(trash_command("relative/path").is_none(), "相对路径拒绝");
+        assert!(
+            trash_command("/bin/x\" & (do shell script \"evil\") & \"").is_none(),
+            "引号注入形状拒绝"
+        );
     }
 
     /// cask 与 formula 同为 Homebrew 来源，命令矩阵必须分流
