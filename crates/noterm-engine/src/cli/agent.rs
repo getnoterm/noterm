@@ -268,6 +268,23 @@ mod tests {
         assert!(is_known_agent("dsh", None));
     }
 
+    #[test]
+    fn known_list_covers_new_package_tokens() {
+        // 新增包名形态逐个正向断言——裸 bin 断言用的是不同字符串，
+        // 兜不住包名 token 的笔误（包形态命中会静默失效）
+        let packages = [
+            ("copilot", "@github/copilot"),
+            ("amp", "@ampcode/cli"),
+            ("cn", "@continuedev/cli"),
+            ("iflow", "@iflow-ai/iflow-cli"),
+            ("deepcode", "@vegamo/deepcode-cli"),
+            ("pi", "@earendil-works/pi-coding-agent"),
+        ];
+        for (bin, pkg) in packages {
+            assert!(is_known_agent(bin, Some(pkg)), "expected {pkg} in registry");
+        }
+    }
+
     /// 嗅探矩阵：dependencies / devDependencies / 前缀族 / 无关依赖
     #[test]
     fn package_json_sniff_matrix() {
