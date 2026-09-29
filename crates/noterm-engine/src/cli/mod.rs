@@ -14,6 +14,7 @@
 
 pub mod action;
 pub mod agent;
+pub mod agent_meta;
 pub mod attribution;
 pub mod scan;
 pub mod status;
@@ -291,6 +292,18 @@ pub struct CliTool {
     /// 不渲染）。Some(true) = 带证书链签名；Some(false) = 未签名/ad-hoc
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_signed: Option<bool>,
+    /// Agent 登录态（`agent_meta` 家目录配置探测）：Some(true/false) =
+    /// 已探得（已登录/未登录）；None = 未适配或配置文件缺失（凭据可能在
+    /// Keychain 等——未知留尊严，不猜）。**每轮扫描直接覆盖**（登录态会
+    /// 轮换，与 code_signed 的保旧语义相反）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_state: Option<bool>,
+    /// Agent 挂载的 MCP server 名单（配置文件 mcpServers/mcp_servers 的键
+    /// 名）：Some(vec![]) = 读了配置但没有挂载（诚实空态）；None = 未适配
+    /// 或无配置文件。名单含 "noterm" = 该 Agent 已接入 NoTerm（自举通道，
+    /// 我们自己的 MCP server——权威数据点，前端据此出徽标）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
     /// 注册表简介（server 查回后经 [`CliState::set_meta`] 写入；None = 未查到，
     /// 扫描不触碰——网络只在边缘）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -863,6 +876,8 @@ impl CliState {
             agent_confidence: None,
             file_size: None,
             code_signed: None,
+            login_state: None,
+            mcp_servers: None,
             description: None,
             license: None,
             attribution: Attribution::unknown(),
@@ -964,6 +979,10 @@ impl CliState {
                 if new_tool.code_signed.is_none() {
                     new_tool.code_signed = old.code_signed;
                 }
+                // Agent 元数据（login_state/mcp_servers）**不在此列**：探测在
+                // 每轮扫描管线尾部无条件重跑并直接覆盖（见 agent_meta.rs——
+                // 登录态会轮换、MCP 挂载随时增删，保旧 = 拿过期事实撒谎；
+                // fresh None 一样覆盖，探测失败呈现"未知"比呈现旧值诚实）
                 new_tool.attribution = attribution::merge_attribution(
                     old.attribution.clone(),
                     new_tool.attribution.clone(),
@@ -1068,6 +1087,9 @@ impl CliState {
     /// 旧键与被收编的 pending 存根键两种来源；认领目标在多个同名真身间
     /// 按 key 字典序取最小（HashMap 迭代序随机，认领不能看运气）。认不到
     /// （同名真身也没有）就保留原样——卸载后重装回来时配置还在。
+    /// Agent 元数据（login_state/mcp_servers）不参与认领：它们是扫描事实
+    /// 层字段、每轮探测无条件重探，旧值无保留价值（与人工层"永不重建"的
+    /// 语义相反）。
     fn adopt_orphaned_user_entries(&self, vanished: Vec<(String, CliTool)>) {
         let tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let mut user = self.user.lock().unwrap_or_else(|e| e.into_inner());
@@ -1198,6 +1220,8 @@ mod tests {
             agent_confidence: None,
             file_size: None,
             code_signed: None,
+            login_state: None,
+            mcp_servers: None,
             description: None,
             license: None,
             attribution: Attribution::unknown(),
@@ -2071,6 +2095,41 @@ mod tests {
         assert_eq!(state3.snapshot().tools[0].tool.agent_confidence, None);
     }
 
+    /// Agent 元数据合并语义（P1 循环 A）：**每轮直接覆盖**——登录态会轮换、
+    /// MCP 挂载随时增删，保旧 = 拿过期事实撒谎（与 code_signed 的保旧语义
+    /// 刻意相反；探测器见 agent_meta.rs）。fresh None 同样覆盖：探测失败
+    /// 呈现"未知"（不渲染）比呈现旧值诚实
+    #[test]
+    fn apply_scan_agent_meta_overwrites_each_round() {
+        let mut old = tool("npm:@openai/codex:codex", "codex");
+        old.package = Some("@openai/codex".into());
+        old.agent_confidence = Some(AgentConfidence::Known);
+        old.login_state = Some(true);
+        old.mcp_servers = Some(vec!["noterm".into(), "exa".into()]);
+        let state = CliState::new(None, None);
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), old)]));
+
+        // 新一轮探测：登录态翻转 + 挂载清空 → 直接覆盖
+        let mut fresh = tool("npm:@openai/codex:codex", "codex");
+        fresh.package = Some("@openai/codex".into());
+        fresh.agent_confidence = Some(AgentConfidence::Known);
+        fresh.login_state = Some(false);
+        fresh.mcp_servers = Some(vec![]);
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), fresh)]));
+        let t = &state.snapshot().tools[0].tool;
+        assert_eq!(t.login_state, Some(false), "登录态翻转直接覆盖");
+        assert_eq!(t.mcp_servers, Some(vec![]), "诚实空态覆盖旧名单");
+
+        // 探测失败（None，如配置文件被删）也覆盖：不留旧值冒充事实
+        let mut fresh2 = tool("npm:@openai/codex:codex", "codex");
+        fresh2.package = Some("@openai/codex".into());
+        fresh2.agent_confidence = Some(AgentConfidence::Known);
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), fresh2)]));
+        let t = &state.snapshot().tools[0].tool;
+        assert_eq!(t.login_state, None);
+        assert_eq!(t.mcp_servers, None);
+    }
+
     /// 旧缓存含遗留 "sniffed" 置信度的反序列化兼容 + 自愈链路（2026-09-29
     /// 裁定删嗅探层）：旧 cli-cache.json 的 Sniffed 条目必须能载入（删
     /// variant 会炸旧档），重扫前照常呈现，首轮扫描（fresh 无名录命中）
@@ -2116,8 +2175,8 @@ mod tests {
     }
 
     /// serde 旧缓存兼容：无新字段（agent_confidence/file_size/code_signed/
-    /// description/license/kind）的 cli-cache.json / cli-user.json 反序列化
-    /// 不炸，新字段全为 None（additive 增量的回归锁）
+    /// login_state/mcp_servers/description/license/kind）的 cli-cache.json /
+    /// cli-user.json 反序列化不炸，新字段全为 None（additive 增量的回归锁）
     #[test]
     fn old_store_json_without_new_fields_loads() {
         let cache: store::CliCacheFile = serde_json::from_str(
@@ -2135,6 +2194,8 @@ mod tests {
         assert_eq!(t.agent_confidence, None);
         assert_eq!(t.file_size, None);
         assert_eq!(t.code_signed, None);
+        assert_eq!(t.login_state, None);
+        assert_eq!(t.mcp_servers, None);
         assert_eq!(t.description, None);
         assert_eq!(t.license, None);
 
