@@ -145,18 +145,26 @@ describe("CliToolsPane 渲染", () => {
     const card = wrapper.find("article")
     await card.trigger("click")
     expect(wrapper.text()).toContain(t("cli.infoSource"))
-    // 详情语境上报 TitleBar（返回键与操作组驻标题栏的依据）；brew + 有新版本
-    // → canUpdate/canUninstall（更新按钮与卸载菜单的显示条件）
+    // 详情语境上报 TitleBar（v6 收敛后只剩 ⋯ 菜单/置顶所需的最小集）；
+    // brew + 有新版本 → 可卸载、注册表页可开
     const last = wrapper.emitted("detail-change")?.at(-1)?.[0]
     expect(last).toMatchObject({
       name: "demo",
-      checking: false,
       ignored: false,
-      canUpdate: true,
+      canTerminal: true,
+      canRegistry: true,
       canUninstall: true,
     })
-    // 打开归因修正 sheet（入口在 TitleBar ⋯ 菜单，测试走 expose；
-    // Teleport 到 body，不在 wrapper 树内）
+    // 页头动作行（v6 动作归位）：更新（有新版本）+ 检查更新 + Finder 都在场
+    // （按钮文案精确匹配——「更新」是「检查更新」的子串，不能用 contains 糊弄）
+    const actionButtons = wrapper
+      .find('[data-parity="detail-actions"]')
+      .findAll("button")
+      .map((b) => b.text().trim())
+    expect(actionButtons).toContain(t("cli.update"))
+    expect(actionButtons).toContain(t("cli.checkUpdates"))
+    expect(actionButtons).toContain(t("cli.revealInFinder"))
+    // 打开归因修正 sheet（入口在归因值区；Teleport 到 body，不在 wrapper 树内）
     await wrapper
       .findAll("button")
       .find((b) => b.attributes("title") === t("cli.attribEditHint"))
@@ -369,7 +377,7 @@ it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_a
 })
 
 it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载、取消确认不执行", async () => {
-  // ignored：状态非 update_available → canUpdate 关，但卸载仍可用
+  // ignored：状态非 update_available → 动作行不出「更新」，但卸载仍可用
   vi.mocked(api.cliSnapshot).mockResolvedValue({
     tools: [
       entry({ status: "ignored" }),
@@ -394,15 +402,22 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
     attachTo: document.body,
   })
   await new Promise((r) => setTimeout(r, 0))
-  // 第一张卡（demo，brew+ignored）：canUpdate 关
+  // 第一张卡（demo，brew+ignored）：动作行无「更新」按钮（检查更新仍在；
+  // 「更新」是「检查更新」的子串，须按整钮文案精确比对）
   await wrapper.findAll("article")[0].trigger("click")
   let ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
-  expect(ctx).toMatchObject({ canUpdate: false, canUninstall: true })
+  expect(ctx).toMatchObject({ canUninstall: true })
+  const ignoredButtons = wrapper
+    .find('[data-parity="detail-actions"]')
+    .findAll("button")
+    .map((b) => b.text().trim())
+  expect(ignoredButtons).not.toContain(t("cli.update"))
+  expect(ignoredButtons).toContain(t("cli.checkUpdates"))
   await wrapper.vm.closeDetail()
-  // 第二张卡（standalone）：无包语义 → 两个动作都不可用
+  // 第二张卡（standalone）：无包语义 → 卸载不可用；动作行不出现
   await wrapper.findAll("article")[1].trigger("click")
   ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
-  expect(ctx).toMatchObject({ canUpdate: false, canUninstall: false })
+  expect(ctx).toMatchObject({ canUninstall: false })
   // 取消确认：不打 cli_run_action
   wrapper.vm.confirmUninstallSelected()
   await new Promise((r) => setTimeout(r, 0))
@@ -530,7 +545,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("帮助手册：默认不出，点 📖 实时拉全文，再点收起", async () => {
+  it("帮助手册（v6 右栏折叠卡）：默认不出，点卡片头实时拉全文，再点收起", async () => {
     mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -541,15 +556,17 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await wrapper.find("article").trigger("click")
     await flushPromises()
 
-    // 默认不展示任何子命令/手册内容
-    expect(wrapper.text()).not.toContain(t("cli.helpManual"))
+    // 折叠卡头部在场（右栏），正文默认不渲染、不拉取
+    const helpHeader = wrapper.findAll("button").find((b) => b.text().includes(t("cli.helpManual")))
+    expect(helpHeader).toBeTruthy()
+    expect(wrapper.text()).not.toContain("Usage: demo")
     expect(api.cliFetchHelp).not.toHaveBeenCalled()
 
-    // 点开（TitleBar 📖 经 App 路由到 expose）→ 实时拉取全文
+    // 点开卡片头 → 实时拉取全文
     vi.mocked(api.cliFetchHelp).mockResolvedValue(
       "Usage: demo [options]\nCommands:\n  start    Start demo",
     )
-    await wrapper.vm.toggleHelpManual()
+    await helpHeader?.trigger("click")
     await flushPromises()
     expect(api.cliFetchHelp).toHaveBeenCalledWith("npm:demo:demo")
     expect(wrapper.text()).toContain(t("cli.helpManual"))
@@ -557,15 +574,99 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     expect(wrapper.text()).toContain("start    Start demo")
 
     // 再点收起
-    await wrapper.vm.toggleHelpManual()
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text().includes(t("cli.helpManual")))
+      ?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).not.toContain(t("cli.helpManual"))
+    expect(wrapper.text()).not.toContain("Usage: demo [options]")
 
     // 失败态：面板内呈现不可用文案，不静默
     vi.mocked(api.cliFetchHelp).mockRejectedValue(new Error("no help"))
-    await wrapper.vm.toggleHelpManual()
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text().includes(t("cli.helpManual")))
+      ?.trigger("click")
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.helpUnavailable"))
+    wrapper.unmount()
+  })
+
+  it("fgrid 结构：短事实两列成对、可执行文件跨列收尾、行条件渲染不占格", async () => {
+    // 完整行：包名/来源/安装于/License/归因/备注/识别方式/仓库(有 repo)…
+    const wrapper = await mountWithTools([
+      agentEntry({
+        repo_url: undefined,
+        tool: {
+          description: "OpenAI 的编程 Agent 命令行",
+          license: "Apache-2.0",
+          agent_confidence: "known",
+        },
+        note: "备注值",
+      }),
+    ])
+    await wrapper.find("article").trigger("click")
+    const grid = wrapper.find('[data-parity="detail-fgrid"]')
+    expect(grid.exists()).toBe(true)
+    expect(grid.classes()).toContain("fgrid")
+    const cells = grid.findAll(".fcell")
+    expect(cells.length).toBeGreaterThanOrEqual(8)
+    const labels = cells.map((c) => c.find("small").text())
+    // 首行两列成对：包名 | 来源（grid 自动配对，DOM 序即列序）
+    expect(labels[0]).toBe(t("cli.infoPackage"))
+    expect(labels[1]).toBe(t("cli.infoSource"))
+    // 每格结构：small 标签 + fval 值（标签骑在值上方）
+    expect(cells[0].find(".fval").exists()).toBe(true)
+    expect(cells[0].find(".fval").classes()).toContain("mono")
+    // 长值收尾：最后一格 = 可执行文件，且 .wide 跨两列
+    const last = cells[cells.length - 1]
+    expect(last.classes()).toContain("wide")
+    expect(last.find("small").text()).toBe(t("cli.infoPath"))
+    // 版本不在信息块（页头已说，不重复）
+    expect(labels).not.toContain(t("cli.infoVersion"))
+    // License 无值的条目：行不渲染（不占格）
+    wrapper.unmount()
+
+    const bare = await mountWithTools([entry({ tool: { license: undefined } })])
+    await bare.find("article").trigger("click")
+    expect(bare.find('[data-parity="detail-fgrid"]').text()).not.toContain(t("cli.infoLicense"))
+    bare.unmount()
+  })
+
+  it("独立安装工具：自定义命令两格成对 + 文件事实成对，动作行出检查/更新", async () => {
+    const wrapper = await mountWithTools([
+      entry({
+        status: null,
+        checkable: false,
+        tool: {
+          key: "s:dws:dws",
+          name: "dws",
+          source: "standalone",
+          package: undefined,
+          file_size: 18_874_368,
+          code_signed: false,
+        },
+        check_cmd: "dws self check",
+        update_cmd: "dws self update",
+      }),
+    ])
+    await wrapper.find("article").trigger("click")
+    const cells = wrapper.find('[data-parity="detail-fgrid"]').findAll(".fcell")
+    const labels = cells.map((c) => c.find("small").text())
+    // 仓库(提示)/检查命令/升级命令/文件大小/代码签名 都在场；
+    // 检查命令与升级命令各占一格（成对同排）
+    expect(labels).toContain(t("cli.infoCheckCmd"))
+    expect(labels).toContain(t("cli.infoUpdateCmd"))
+    expect(labels).toContain(t("cli.infoFileSize"))
+    expect(labels).toContain(t("cli.infoCodeSigned"))
+    // 动作行：自配检查/升级命令 → 检查更新 + 更新都在
+    const actionButtons = wrapper
+      .find('[data-parity="detail-actions"]')
+      .findAll("button")
+      .map((b) => b.text().trim())
+    expect(actionButtons).toContain(t("cli.checkUpdates"))
+    expect(actionButtons).toContain(t("cli.update"))
+    expect(actionButtons).toContain(t("cli.revealInFinder"))
     wrapper.unmount()
   })
 
@@ -857,8 +958,11 @@ describe("工具详情增强行（registry 元数据与文件事实）", () => {
     const unsigned = await openDetailWith({ code_signed: false, file_size: 1024 })
     expect(unsigned.text()).toContain(t("cli.codeUnsigned"))
     expect(unsigned.text()).not.toContain(t("cli.codeSigned"))
-    const badge = unsigned.findAll("span").find((s) => s.text() === t("cli.codeUnsigned"))
-    expect(badge?.attributes("class")).toContain("text-status-warning-deep")
+    // v6 fgrid：着色在 .fval 值容器上（色点 + 文字同格）
+    const cell = unsigned
+      .findAll(".fcell")
+      .find((c) => c.find("small").text() === t("cli.infoCodeSigned"))
+    expect(cell?.find(".fval").classes()).toContain("text-status-warning-deep")
     unsigned.unmount()
 
     // code_signed 未探得（undefined）：行不渲染，大小照常

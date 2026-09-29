@@ -83,17 +83,15 @@ const sidebarOpen = ref(
   })(),
 )
 
-/** CLI 工具详情语境（CliToolsPane 上报；对齐项目详情态：TitleBar 进详情组、
- *  侧栏全屏覆盖让位）。pane 卸载时自清 null，无需手动复位 */
+/** CLI 工具详情语境（CliToolsPane 上报；对齐项目详情态：侧栏全屏覆盖让位）。
+ *  v6 动作归位后收敛为 ⋯ 菜单/置顶钮所需的最小集；pane 卸载时自清 null，
+ *  无需手动复位 */
 const cliDetail = ref<{
   name: string
-  checking: boolean
   ignored: boolean
   pinned: boolean
-  canCheck: boolean
   canTerminal: boolean
-  canUpdate: boolean
-  updating: boolean
+  canRegistry: boolean
   canUninstall: boolean
   /** Agent 标记态（TitleBar ⋯ 菜单据此出 kind 三项之一，2026-09-28 P1-2） */
   agentState: "none" | "auto" | "manual"
@@ -106,33 +104,25 @@ const sidebarVisible = computed(
 
 function onCliDetailAction(
   id:
-    | "check"
-    | "update"
     | "uninstall"
     | "ignore"
     | "pin"
-    | "reveal"
-    | "copy"
     | "terminal"
-    | "help"
+    | "registry"
     | "markAgent"
     | "markTool"
     | "clearKind",
 ) {
   const pane = cliPaneRef.value
   if (!pane) return
-  if (id === "check") pane.checkOneSelected()
-  else if (id === "update") pane.updateSelected()
-  else if (id === "uninstall") pane.confirmUninstallSelected()
+  if (id === "uninstall") pane.confirmUninstallSelected()
   else if (id === "ignore") pane.toggleIgnoreSelected()
   else if (id === "pin") pane.togglePinSelected()
   else if (id === "markAgent") pane.markAgentSelected()
   else if (id === "markTool") pane.markToolSelected()
   else if (id === "clearKind") pane.clearKindSelected()
-  else if (id === "reveal") pane.revealSelected()
-  else if (id === "copy") pane.copySelectedPath()
   else if (id === "terminal") pane.openSelectedTerminal()
-  else if (id === "help") pane.toggleHelpManual()
+  else if (id === "registry") pane.openSelectedRegistry()
 }
 
 function toggleSidebar() {
@@ -603,8 +593,9 @@ function setViewForm(form: "card" | "list") {
 /** 详情页签（信息/日志）：状态归 App——TitleBar 页签条与详情页共用 */
 const detailTab = ref<"info" | "logs">("info")
 
-/** 标题栏详情态操作（全部动作上移顶栏）：失败走项目日志——详情页的
- *  状态徽章 + 错误行（人话归因）就是就地反馈，与卡片/列表行内按钮同款口径 */
+/** 页头动作行的启停/重启（v6 自 TitleBar 迁入 ServiceDetail，经事件回到此处
+ *  统一执行）：失败走项目日志——详情页的状态徽章 + 错误行（人话归因）就是
+ *  就地反馈，与卡片/列表行内按钮同款口径 */
 async function runDetailAction(kind: "start" | "stop" | "restart") {
   const snapshot = activeSnapshot.value
   if (!snapshot) return
@@ -618,18 +609,6 @@ async function runDetailAction(kind: "start" | "stop" | "restart") {
     else await serviceActions.restart(id)
   } catch (e) {
     logs.push(id, "error", t("app.actionFailed", { action: label, error: String(e) }))
-  }
-}
-
-/** 失败走项目日志（与 ServiceDetail 内部打开入口同款口径） */
-async function openDetailUrl() {
-  const snapshot = activeSnapshot.value
-  const url = snapshot?.config.url
-  if (!url || !snapshot) return
-  try {
-    await openExternal(url)
-  } catch (e) {
-    logs.push(snapshot.config.id, "error", t("detail.logOpenUrlFailed", { error: String(e) }))
   }
 }
 
@@ -1263,7 +1242,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       v-model:search="search"
       :detail-title="activeSnapshot?.config.name ?? cliDetail?.name ?? null"
       :detail-status="activeSnapshot?.state.status ?? null"
-      :detail-url="activeSnapshot?.config.url ?? null"
       :has-projects="projects.snapshots.length > 0"
       :all-running="allRunning"
       :view-form="viewForm"
@@ -1285,10 +1263,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @stop-all="requestStopAll"
       @open-settings="settingsOpen = true"
       @set-view-form="setViewForm"
-      @start-detail="runDetailAction('start')"
-      @stop-detail="runDetailAction('stop')"
-      @restart-detail="runDetailAction('restart')"
-      @open-detail-url="openDetailUrl"
       @reveal-detail="revealDetail"
       @open-detail-terminal="openDetailTerminal"
       @copy-detail-path="copyDetailPath"
@@ -1495,12 +1469,16 @@ function isBlankArea(el: HTMLElement | null): boolean {
             @detail-change="cliDetail = $event"
           />
 
-          <!-- 详情页（View Transitions 目标）：纯内容两页签，命令在标题栏 -->
+          <!-- 详情页（View Transitions 目标）：两页签；v6 动作归位——对象级高频
+               （启停/重启/打开）在页头动作行（经事件回此处统一执行与失败归因） -->
           <ServiceDetail
             v-else-if="activeSnapshot"
             ref="detailRef"
             :snapshot="activeSnapshot"
             :tab="detailTab"
+            @start="runDetailAction('start')"
+            @stop="runDetailAction('stop')"
+            @restart="runDetailAction('restart')"
             @update:tab="detailTab = $event"
           />
         </main>

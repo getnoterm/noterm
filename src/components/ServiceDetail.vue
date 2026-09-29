@@ -1,5 +1,17 @@
 <script setup lang="ts">
-import { Check, ChevronDown, Copy, ExternalLink, Eye, EyeOff, Search } from "@lucide/vue"
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Loader2,
+  Play,
+  RotateCw,
+  Search,
+  Square,
+} from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, ref, watch } from "vue"
 import CopyValue from "@/components/CopyValue.vue"
@@ -24,8 +36,15 @@ const logs = useLogsStore()
 
 // ---------- 两页签：信息（合并节，高信息密度）/ 日志（全高主体） ----------
 // activeTab 受控（props.tab），App 监听 update:tab 持有状态——
-// TitleBar 页签条与本组件共用同一状态
-const emit = defineEmits<{ "update:tab": [tab: "info" | "logs"] }>()
+// 页签条与本组件共用同一状态
+const emit = defineEmits<{
+  "update:tab": [tab: "info" | "logs"]
+  /** 页头动作行（v6 动作归位）：启停/重启交 App 统一执行与失败归因
+   *  （runDetailAction 与卡片/列表行内按钮同一口径） */
+  start: []
+  stop: []
+  restart: []
+}>()
 const activeTab = computed({
   get: () => props.tab,
   set: (v) => emit("update:tab", v),
@@ -177,6 +196,18 @@ async function openUrl() {
   }
 }
 
+// ---------- 页头动作行（v6 动作归位，2026-09-29）----------
+// 启停按钮形制遵守 v5 铁律：中性灰底 + currentColor 图标，图标形状表方向，
+// 禁止按运行状态着色；执行中（starting）转 spinner 并禁用
+const status = computed(() => props.snapshot.state.status)
+const alive = computed(() => status.value === "running" || status.value === "starting")
+const running = computed(() => status.value === "running")
+
+function runToggle() {
+  if (alive.value) emit("stop")
+  else emit("start")
+}
+
 /** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折 */
 /** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折。
  *  展示统一 ~ 缩写（复制仍为绝对路径，见 CopyValue 的 text prop） */
@@ -186,42 +217,87 @@ const breakablePath = computed(() =>
 </script>
 
 <template>
-  <!-- 纯内容区：命令全部上移标题栏，页面只承载信息（vt 锚点保留 View Transition 形变）。
-       v5：详情态全窗覆盖（含侧栏区域），白底直通工具栏下缘；区块靠节标题与 hairline 组织 -->
+  <!-- 纯内容区：对象级高频动作在页头动作行、低频/破坏性在 TitleBar ⋯ 菜单，
+       页面承载信息（vt 锚点保留 View Transition 形变）。
+       v5：详情态全窗覆盖（含侧栏区域），白底直通工具栏下缘；区块靠节标题与
+       hairline 组织；v6（2026-09-29）：信息表迁 fgrid 两列网格（见 style.css） -->
   <div class="vt-project-card flex h-full min-h-0 w-full flex-col bg-card-bg">
-    <!-- 详情标题行（v5 page-head）：项目名 + 状态徽章 + 运行时长 + 页签右置；
-         在形变锚点内部，随盒子揭示落位 -->
+    <!-- 详情页头（v6 dheadrow）：左列身份（名称 + 状态徽章 + 紧邻语境值），
+         右上动作组（页签 + 对象级高频动作，与右栏右缘对齐成"右=动作与产物"
+         地带）。动作行在卡片↔详情形变切换路径上——落位瞬时，只保留 hover 的
+         transition-colors；启停不按状态着色（v5 铁律） -->
     <div class="shrink-0 px-6 pt-4 pb-3 lg:px-8">
-      <div class="flex min-w-0 items-center gap-3">
-        <!-- 截断时 tooltip 兜底：详情态项目名是"我在哪"的最后线索 -->
-        <div
-          data-parity="detail-title"
-          class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
-          :title="snapshot.config.name"
-        >
-          {{ snapshot.config.name }}
+      <div class="flex items-start justify-between gap-6">
+        <div class="min-w-0">
+          <div class="flex min-w-0 items-center gap-3">
+            <!-- 截断时 tooltip 兜底：详情态项目名是"我在哪"的最后线索 -->
+            <div
+              data-parity="detail-title"
+              class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
+              :title="snapshot.config.name"
+            >
+              {{ snapshot.config.name }}
+            </div>
+            <StatusBadge :status="snapshot.state.status" />
+            <span
+              v-if="snapshot.state.status === 'error' && snapshot.state.started_at_ms"
+              class="shrink-0 text-[12px] text-ink-muted"
+            >
+              {{ t("detail.lastAttempt", { time: formatDateTime(snapshot.state.started_at_ms) }) }}
+            </span>
+          </div>
         </div>
-        <StatusBadge :status="snapshot.state.status" />
-        <span
-          v-if="snapshot.state.status === 'error' && snapshot.state.started_at_ms"
-          class="shrink-0 text-[12px] text-ink-muted"
+        <div
+          data-parity="detail-actions"
+          class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-px"
         >
-          {{ t("detail.lastAttempt", { time: formatDateTime(snapshot.state.started_at_ms) }) }}
-        </span>
-        <SegGroup
-          v-model="activeTab"
-          class="ml-auto shrink-0"
-          tablist
-          :options="[
-            { value: 'info', label: t('detail.tabInfo') },
-            { value: 'logs', label: t('detail.tabLogs') },
-          ]"
-        />
+          <!-- 页签（信息/日志）右置，与动作行同带（v6 前驻标题行的页签随动作
+               归位迁入页头，结构不变：仍受控于 App 的 tab 状态） -->
+          <SegGroup
+            v-model="activeTab"
+            class="shrink-0"
+            tablist
+            :options="[
+              { value: 'info', label: t('detail.tabInfo') },
+              { value: 'logs', label: t('detail.tabLogs') },
+            ]"
+          />
+          <span class="h-4 w-px shrink-0 bg-hairline" aria-hidden="true" />
+          <!-- 启动/停止：图标随状态换形（▶/■/启动中 spinner），中性色 -->
+          <button
+            type="button"
+            class="btn-secondary"
+            :disabled="status === 'starting'"
+            @click="runToggle"
+          >
+            <Loader2 v-if="status === 'starting'" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <Square v-else-if="running" class="h-3.5 w-3.5" aria-hidden="true" />
+            <Play v-else class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t(alive ? "common.stop" : "common.start") }}
+          </button>
+          <!-- 重启：运行态才出（停止态重启 = 先启动，语义重复） -->
+          <button v-if="running" type="button" class="btn-secondary" @click="emit('restart')">
+            <RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t("common.restart") }}
+          </button>
+          <!-- 打开：有访问入口才出；未运行时禁用（同 URL 行打开钮的口径） -->
+          <button
+            v-if="snapshot.config.url"
+            type="button"
+            class="btn-secondary"
+            :disabled="status !== 'running'"
+            @click="openUrl"
+          >
+            <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t("ctx.openUrl") }}
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- 信息页签：双栏——左基本信息大表（130px 标签列 + hairline 行分隔，阅读动线
-         收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，见 DetailLiveRail） -->
+    <!-- 信息页签：双栏——左基础信息 fgrid（标签上值下两列网格 + 长值跨列收尾，
+         阅读动线收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，
+         见 DetailLiveRail，统一 300px） -->
     <div
       v-if="activeTab === 'info'"
       data-parity="detail-scroll"
@@ -229,19 +305,24 @@ const breakablePath = computed(() =>
     >
       <div class="flex items-start gap-6">
         <section class="min-w-0 max-w-[700px] flex-1">
-          <div class="divide-y divide-[0.5px] divide-hairline">
+          <!-- 基础信息 fgrid（v6 迁移定稿，与工具域共用 style.css 实现）：短事实
+               两列成对（端口|PID / 启动时间|运行时长 / 重启策略|备注），长值
+               （访问入口/启动命令/项目路径）.wide 跨列收尾；状态在页头徽章已说，
+               表内不重复 -->
+          <div data-parity="detail-fgrid" class="fgrid">
+            <!-- 错误整块（wide 收头）：人话归因 + 原始 exit code，点击复制
+                 （排查时直接贴给 Agent / 同事） -->
             <div
               v-if="snapshot.state.status === 'error' && snapshot.state.message"
-              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+              class="fcell wide"
             >
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.errorLabel") }}</span>
-              <!-- 错误整块点击复制（人话归因 + exit code），排查时直接贴给 Agent / 同事 -->
+              <small>{{ t("detail.errorLabel") }}</small>
               <CopyValue
                 :text="errorCopyText"
                 :project-id="snapshot.config.id"
                 class="block w-fit min-w-0"
               >
-                <span class="block break-all text-[13px] font-medium text-status-error-deep">
+                <span class="block font-medium text-status-error-deep">
                   {{ snapshot.state.message }}
                 </span>
                 <span
@@ -252,99 +333,108 @@ const breakablePath = computed(() =>
                 </span>
               </CopyValue>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.port") }}</span>
-              <CopyValue
-                v-if="port"
-                :text="port"
-                :project-id="snapshot.config.id"
-                class="w-fit break-all font-mono text-[12.5px] text-ink"
-              >
-                {{ port }}
-              </CopyValue>
-              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
-            </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.url") }}</span>
-              <span v-if="snapshot.config.url" class="flex min-w-0 items-center gap-1.5">
-                <!-- 纯文本点击复制；「打开」图标尾随其后，行为与禁用态不变 -->
+            <div class="fcell">
+              <small>{{ t("detail.port") }}</small>
+              <div class="fval mono">
                 <CopyValue
-                  :text="snapshot.config.url ?? ''"
+                  v-if="port"
+                  :text="port"
                   :project-id="snapshot.config.id"
-                  class="w-fit break-all font-mono text-[12.5px] text-ink"
+                  class="w-fit text-ink"
                 >
-                  {{ snapshot.config.url }}
+                  {{ port }}
                 </CopyValue>
-                <button
-                  type="button"
-                  class="shrink-0 text-ink-muted transition-colors hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                  :title="t('detail.tipOpenUrl')"
-                  :aria-label="t('detail.tipOpenUrl')"
-                  :disabled="snapshot.state.status !== 'running'"
-                  @click="openUrl"
+                <span v-else class="text-ink-muted">—</span>
+              </div>
+            </div>
+            <div class="fcell">
+              <small>{{ t("detail.pid") }}</small>
+              <div class="fval mono">
+                <CopyValue
+                  v-if="snapshot.state.pid"
+                  :text="String(snapshot.state.pid)"
+                  :project-id="snapshot.config.id"
+                  class="w-fit text-ink"
                 >
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                </button>
-              </span>
-              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
+                  {{ snapshot.state.pid }}
+                </CopyValue>
+                <span v-else class="text-ink-muted">—</span>
+              </div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.pid") }}</span>
-              <CopyValue
-                v-if="snapshot.state.pid"
-                :text="String(snapshot.state.pid)"
-                :project-id="snapshot.config.id"
-                class="w-fit break-all font-mono text-[12.5px] text-ink"
-              >
-                {{ snapshot.state.pid }}
-              </CopyValue>
-              <span v-else class="font-mono text-[12.5px] text-ink-muted">—</span>
+            <div class="fcell">
+              <small>{{ t("detail.startedAt") }}</small>
+              <div class="fval mono">{{ startTime ?? "—" }}</div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.startedAt") }}</span>
-              <span class="break-all font-mono text-[12.5px] text-ink">{{ startTime ?? "—" }}</span>
+            <div class="fcell">
+              <small>{{ t("detail.uptime") }}</small>
+              <div class="fval mono">{{ uptime ?? "—" }}</div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.uptime") }}</span>
-              <span class="break-all font-mono text-[12.5px] text-ink">{{ uptime ?? "—" }}</span>
+            <div class="fcell">
+              <small>{{ t("dialog.restartLabel") }}</small>
+              <div class="fval">{{ restartLabel }}</div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.command") }}</span>
-              <CopyValue
-                :text="snapshot.config.command"
-                :project-id="snapshot.config.id"
-                class="w-fit break-all font-mono text-[12.5px] text-ink"
-              >
-                {{ snapshot.config.command }}
-              </CopyValue>
+            <div v-if="snapshot.config.note" class="fcell">
+              <small>{{ t("dialog.noteLabel") }}</small>
+              <div class="fval">{{ snapshot.config.note }}</div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.path") }}</span>
-              <CopyValue
-                :text="snapshot.config.path"
-                :project-id="snapshot.config.id"
-                class="w-fit break-all font-mono text-[12.5px] text-ink"
-              >
-                {{ breakablePath }}
-              </CopyValue>
+            <!-- 长值区（跨两列）：访问入口（纯文本点击复制 +「打开」图标尾随，
+                 行为与禁用态不变）→ 启动命令 → 项目路径 -->
+            <div class="fcell wide">
+              <small>{{ t("detail.url") }}</small>
+              <div class="fval mono">
+                <span v-if="snapshot.config.url" class="flex min-w-0 items-baseline gap-1.5">
+                  <CopyValue
+                    :text="snapshot.config.url ?? ''"
+                    :project-id="snapshot.config.id"
+                    class="w-fit text-ink"
+                  >
+                    {{ snapshot.config.url }}
+                  </CopyValue>
+                  <button
+                    type="button"
+                    class="shrink-0 text-ink-muted transition-colors hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                    :title="t('detail.tipOpenUrl')"
+                    :aria-label="t('detail.tipOpenUrl')"
+                    :disabled="snapshot.state.status !== 'running'"
+                    @click="openUrl"
+                  >
+                    <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  </button>
+                </span>
+                <span v-else class="text-ink-muted">—</span>
+              </div>
             </div>
-            <div class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]">
-              <span class="text-[12.5px] text-ink-muted">{{ t("dialog.restartLabel") }}</span>
-              <span class="break-all text-[13px] text-ink">{{ restartLabel }}</span>
+            <div class="fcell wide">
+              <small>{{ t("detail.command") }}</small>
+              <div class="fval mono">
+                <CopyValue
+                  :text="snapshot.config.command"
+                  :project-id="snapshot.config.id"
+                  class="w-fit text-ink"
+                >
+                  {{ snapshot.config.command }}
+                </CopyValue>
+              </div>
             </div>
-            <div
-              v-if="snapshot.config.note"
-              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
-            >
-              <span class="text-[12.5px] text-ink-muted">{{ t("dialog.noteLabel") }}</span>
-              <span class="break-all text-[13px] text-ink">{{ snapshot.config.note }}</span>
+            <div class="fcell wide">
+              <small>{{ t("detail.path") }}</small>
+              <div class="fval mono">
+                <CopyValue
+                  :text="snapshot.config.path"
+                  :project-id="snapshot.config.id"
+                  class="w-fit text-ink"
+                >
+                  {{ breakablePath }}
+                </CopyValue>
+              </div>
             </div>
+            <!-- 复合区块不硬塞：标签 chips 保持整块（wide 一格）呈现 -->
             <div
               v-if="snapshot.config.stacks?.length || snapshot.config.tags?.length"
-              class="grid grid-cols-[130px_1fr] items-baseline gap-5 py-[9px]"
+              class="fcell wide"
             >
-              <span class="text-[12.5px] text-ink-muted">{{ t("detail.stacksLabel") }}</span>
-              <span class="flex flex-wrap items-center gap-1.5">
+              <small>{{ t("detail.stacksLabel") }}</small>
+              <div class="fval flex flex-wrap items-center gap-1.5">
                 <!-- 技术栈徽标：每栈固定配色（v5 §6），侧栏分组与详情共用同一色 -->
                 <span
                   v-for="stack in snapshot.config.stacks"
@@ -361,7 +451,7 @@ const breakablePath = computed(() =>
                 >
                   {{ tag }}
                 </span>
-              </span>
+              </div>
             </div>
           </div>
 
