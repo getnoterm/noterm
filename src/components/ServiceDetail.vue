@@ -208,7 +208,6 @@ function runToggle() {
   else emit("start")
 }
 
-/** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折 */
 /** 路径展示折行优化：斜杠后插零宽断点，长路径在段边界换行而非单词中间硬折。
  *  展示统一 ~ 缩写（复制仍为绝对路径，见 CopyValue 的 text prop） */
 const breakablePath = computed(() =>
