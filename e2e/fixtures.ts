@@ -73,9 +73,15 @@ export function cliToolFixtures(): CliEntry[] {
         // Tools×Projects 依赖索引（工具侧）：被演示项目使用（id 是跳转键，
         // 与 projectToolsFixtures 的 demo-api 同一身份）
         used_by: [{ id: "demo-api", name: "演示 API 服务" }],
-        // 版本历史（服务端 8 条封顶形状；当前安装 2.97.0 在第二位）
+        // 版本历史（服务端 8 条封顶形状；当前安装 2.97.0 在第二位）。
+        // 2.98.0 带 GitHub Releases 摘要（P2：server 按 version 匹配写入——
+        // 只有该行渲染摘要行，其余行缺席）
         version_history: [
-          { version: "2.98.0", iso_time: isoDaysAgo(2) },
+          {
+            version: "2.98.0",
+            iso_time: isoDaysAgo(2),
+            summary: "修复了 enterprise 登录与 pr create 卡顿",
+          },
           { version: "2.97.0", iso_time: isoDaysAgo(16) },
           { version: "2.96.0", iso_time: isoDaysAgo(30) },
           { version: "2.95.0", iso_time: isoDaysAgo(44) },

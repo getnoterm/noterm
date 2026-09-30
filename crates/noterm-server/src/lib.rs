@@ -467,6 +467,10 @@ fn merge_latest(
                         // 404 分支 default() 的 history=None 同样覆盖——
                         // 源没了/不存在时留着旧时间线是撒谎
                         history: pm.history.clone(),
+                        // GitHub Releases 每版摘要（P2）：已在适配器按 history
+                        // 版本交集过滤；None = 本次缺席（无 release/限流/无
+                        // GitHub 仓库），引擎侧同版旧摘要保旧
+                        release_notes: pm.release_notes.clone(),
                     },
                     None => noterm_engine::CliRegistryMeta::default(),
                 },

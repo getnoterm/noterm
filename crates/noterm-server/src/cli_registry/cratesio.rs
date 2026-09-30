@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use super::{PackageMeta, bounded_fetch, read_body_capped, recent_history};
+use super::{PackageMeta, bounded_fetch, github_repo_from_field, read_body_capped, recent_history};
 
 pub(crate) async fn fetch(
     http: &reqwest::Client,
@@ -54,6 +54,12 @@ pub(crate) async fn fetch(
                 description: class["description"].as_str().map(str::to_string),
                 license: class["license"].as_str().map(str::to_string),
                 history: history.filter(|h| !h.is_empty()),
+                // repository 是纯字符串 URL（crates.io API 形态），归一逻辑
+                // 与 npm 共用（只认 github.com）
+                github_repo: class["repository"]
+                    .as_str()
+                    .and_then(github_repo_from_field),
+                release_notes: None,
             }))
         }
     })
