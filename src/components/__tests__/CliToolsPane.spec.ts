@@ -1285,6 +1285,67 @@ describe("侧栏工具域的 Agents 筛选项", () => {
   })
 })
 
+describe("侧栏高亮唯一性（游标与选中项不双高亮，2026-09-30 真机事故回归）", () => {
+  function mountSidebar(props: Record<string, unknown>) {
+    return mount(ProjectSidebar, {
+      props: {
+        activeDomain: "tools",
+        totalCount: 0,
+        tags: [],
+        stacks: [],
+        filter: { group: "all", value: "all" },
+        ...props,
+      },
+      attachTo: document.body,
+    })
+  }
+
+  /** 任意时刻高亮条目（is-active ∪ is-cursor）的 nav 键集合 */
+  function highlightedKeys(wrapper: ReturnType<typeof mount>): string[] {
+    return wrapper
+      .findAll(".nav-item")
+      .filter((n) => n.classes().includes("is-active") || n.classes().includes("is-cursor"))
+      .map((n) => n.attributes("data-nav-key") ?? "")
+  }
+
+  it("再点取消（toggle-off）后游标随选择结果落位：不残留第二高亮", async () => {
+    const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "agents" })
+    await new Promise((r) => setTimeout(r, 0))
+    // 点已选中的 Agents = 取消 → 选择回「全部工具」
+    await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
+    expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("all")
+    // App 回流 toolsFilter="all" 后：高亮只有一条，落在选择项上
+    await wrapper.setProps({ toolsFilter: "all" })
+    expect(highlightedKeys(wrapper)).toEqual(["tool:all"])
+    wrapper.unmount()
+  })
+
+  it("恢复性聚焦打回非选中条目（toggle-off 后 focusin Agents）不拖走游标", async () => {
+    const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "all" })
+    await new Promise((r) => setTimeout(r, 0))
+    // 模拟窗口再激活：restoreRegionFocus 把焦点打回最后点过的 Agents 按钮
+    const agents = wrapper.find('[data-nav-key="tool:agents"]').element as HTMLElement
+    agents.focus()
+    await wrapper.find('[data-nav-key="tool:agents"]').trigger("focusin")
+    // Agents 不是选中项 → 游标回落选中项，仍只有一条高亮
+    expect(highlightedKeys(wrapper)).toEqual(["tool:all"])
+    wrapper.unmount()
+  })
+
+  it("键盘导航不断链：toggle-off 后方向键从选中项继续漫游并即时激活", async () => {
+    const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "agents" })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
+    await wrapper.setProps({ toolsFilter: "all" })
+    // 方向键：游标从「全部工具」下移一位并即时应用筛选（Finder 惯例）
+    await wrapper.find("nav").trigger("keydown", { key: "ArrowDown" })
+    expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("updatable")
+    await wrapper.setProps({ toolsFilter: "updatable" })
+    expect(highlightedKeys(wrapper)).toEqual(["tool:updatable"])
+    wrapper.unmount()
+  })
+})
+
 describe("被项目使用（Tools×Projects 依赖索引）", () => {
   /** 打开指定名字工具的详情（卡片形态） */
   async function openTool(wrapper: Awaited<ReturnType<typeof mount>>, name: string) {

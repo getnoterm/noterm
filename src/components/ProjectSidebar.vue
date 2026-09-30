@@ -53,21 +53,26 @@ function toolActive(value: string): boolean {
   return props.toolsFilter === value
 }
 
-/** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」 */
+/** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」。
+ *  游标随**选择结果**落位（不是落在点击的条目上）：再点取消时选择已回
+ *  「全部工具」，游标若滞留旧条目会与选中项双高亮（真机截图事故，2026-09-30） */
 function pickTools(value: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
-  if (toolActive(value)) emit("selectTools", "all")
-  else emit("selectTools", value)
+  const next = toolActive(value) ? "all" : value
+  emit("selectTools", next)
+  cursorKey.value = `tool:${next}`
 }
 
-/** 点项目域筛选项：落焦 + 再点取消回「全部项目」 */
+/** 点项目域筛选项：落焦 + 再点取消回「全部项目」；游标随选择结果落位
+ *  （理由同 pickTools——WKWebView 鼠标点击按钮不保证落焦：显式聚焦点击项，
+ *  否则焦点留在 body、方向键事件到不了容器 keydown——点击后游标失灵的根因） */
 function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
-  // WKWebView 鼠标点击按钮不保证落焦（Safari 系行为）：显式聚焦点击项，
-  // 否则焦点留在 body、方向键事件到不了容器 keydown——点击后游标失灵的根因
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
-  // 再点取消：回到全部（与原 chips 交互一致）
-  if (isActive(group, value)) emit("select", { group: "all", value: "all" })
-  else emit("select", { group, value })
+  const next: SidebarFilter = isActive(group, value)
+    ? { group: "all", value: "all" }
+    : { group, value }
+  emit("select", next)
+  cursorKey.value = `${next.group}:${next.value}`
 }
 
 /** 来源身份圆点：与 CliToolsPane 来源文字同表同色（cliSources.ts 权威表；
@@ -123,10 +128,12 @@ const navRef = ref<HTMLElement | null>(null)
 /** 键盘游标（区域模型）：容器持有 tabindex，条目 tabindex=-1 不可 Tab；
  *  ↑↓ 移动游标并即时应用筛选/切换域（Finder 侧栏惯例），Enter/空格同效。
  *  游标是 Vue 状态而非 DOM 焦点：WKWebView 的 :focus-visible 判定在鼠标
- *  交互后不稳，靠 DOM 焦点驱动高亮会断链 */
+ *  交互后不稳，靠 DOM 焦点驱动高亮会断链。
+ *  **游标与选中项同一时刻只有一条高亮**：方向键即时激活（游标走到哪选中
+ *  跟到哪）、鼠标点击后游标直接落到选择结果——静止时两者必然重合，游标
+ *  样式（弱底灰字）只在瞬时漫游中可见，永不与选中项竞争（2026-09-30 定案：
+ *  此前的"区域聚焦升实心 accent"既超 v5 语言又与选中态双高亮，已删） */
 const cursorKey = ref<string | null>(null)
-/** 区域是否持有键盘焦点：决定游标项是否升为 accent 填充白字（聚焦可见性） */
-const navFocused = ref(false)
 
 function navButtons(): HTMLButtonElement[] {
   return Array.from(navRef.value?.querySelectorAll<HTMLButtonElement>(".nav-item") ?? [])
@@ -149,15 +156,28 @@ function isCursor(key: string) {
   return cursorKey.value !== null && cursorKey.value === key
 }
 
+/** nav 键是否对应当前选中项（游标对齐的基准：DOM 焦点落点若不是选中项
+ *  ——toggle-off 点击残留、窗口再激活的恢复性聚焦——游标一律回落选中项） */
+function isActiveKey(key: string): boolean {
+  if (props.activeDomain === "projects") {
+    return key === `${props.filter.group}:${props.filter.value}`
+  }
+  return key === `tool:${props.toolsFilter ?? "all"}`
+}
+
 function onNavFocusin() {
-  navFocused.value = true
   const btns = navButtons()
   if (btns.length === 0) return
   const cur = btns.indexOf(document.activeElement as HTMLButtonElement)
   if (cur >= 0) {
-    // 点击/程序聚焦落在条目上：游标跟过去
-    cursorKey.value = btns[cur].dataset.navKey ?? null
-    return
+    // 点击/程序聚焦落在条目上：游标跟过去——仅当落点就是选中项。恢复性
+    // 聚焦（restoreRegionFocus）会打回最后点过的条目，toggle-off 后它已不
+    // 是选中项，跟过去就是第二高亮（真机截图事故）
+    const key = btns[cur].dataset.navKey ?? null
+    if (key && isActiveKey(key)) {
+      cursorKey.value = key
+      return
+    }
   }
   // Tab 进区（容器自身）：首次落到当前激活项，之后回上次漫游位置
   if (cursorKey.value === null || !navKeys.value.includes(cursorKey.value)) {
@@ -165,20 +185,18 @@ function onNavFocusin() {
   }
 }
 
-/** 焦点离开侧栏：收起游标高亮与区域聚焦态（accent 填充只随键盘语境出现） */
+/** 焦点离开侧栏：收起游标高亮（accent 字随选中项在，不随游标） */
 function onNavFocusout(e: FocusEvent) {
   const to = e.relatedTarget
   if (to instanceof Node && !(e.currentTarget as HTMLElement).contains(to)) {
     cursorKey.value = null
-    navFocused.value = false
   }
 }
 
-/** 点击侧栏外任何位置：收起键盘游标与区域聚焦视觉。只靠 focusout 不够——
- *  点工具栏按钮等（blur 后焦点回 body，relatedTarget 为 null）不触发
- *  focusout，用户会看到"点这边不熄、点那边熄"的随机表现。
- *  点在侧栏内：直接跑一遍聚焦恢复——焦点已在 nav 上时再次点击不重发
- *  focusin，视觉必须在此恢复 */
+/** 点击侧栏外任何位置：收起键盘游标。只靠 focusout 不够——点工具栏按钮
+ *  等（blur 后焦点回 body，relatedTarget 为 null）不触发 focusout，用户会
+ *  看到"点这边不熄、点那边熄"的随机表现。点在侧栏内：直接跑一遍聚焦恢复
+ *  ——焦点已在 nav 上时再次点击不重发 focusin，视觉必须在此恢复 */
 function onDocPointerdown(e: PointerEvent) {
   const el = e.target as HTMLElement | null
   if (el && navRef.value?.contains(el)) {
@@ -186,7 +204,6 @@ function onDocPointerdown(e: PointerEvent) {
     return
   }
   cursorKey.value = null
-  navFocused.value = false
 }
 
 onMounted(() => document.addEventListener("pointerdown", onDocPointerdown))
@@ -222,7 +239,7 @@ function onNavKeydown(e: KeyboardEvent) {
   <nav
     ref="navRef"
     class="flex h-full min-h-0 w-full flex-col"
-    :class="{ 'nav-blurred': !windowFocused, 'nav-focused': navFocused }"
+    :class="{ 'nav-blurred': !windowFocused }"
     :aria-label="t('sidebar.nav')"
     tabindex="0"
     @keydown="onNavKeydown"
@@ -407,7 +424,9 @@ function onNavKeydown(e: KeyboardEvent) {
 .nav-item:hover {
   background: var(--nt-fill-active);
 }
-/* 键盘游标高亮：弱底 + 主文字（游标是瞬态，不与激活项抢语义）；状态驱动（见 cursorKey 注释） */
+/* 键盘游标高亮：弱底 + 主文字（轻量指示，不画实心 accent 底——v5 强调色
+   只到文字级；静止时游标与选中项重合，accent 字由 is-active 负责）；状态
+   驱动（见 cursorKey 注释） */
 .nav-item.is-cursor {
   background: var(--nt-selected);
   color: var(--nt-ink);
@@ -433,17 +452,6 @@ function onNavKeydown(e: KeyboardEvent) {
   color: var(--nt-accent);
 }
 
-/* 区域持有键盘焦点：游标项升级 accent 填充 + 白字（原生"聚焦选中"的浓度，
-   回答"键盘在哪"；焦点离区即降回灰底 accent 字）。置于失焦规则之前——
-   窗口失焦的降调优先级更高 */
-.nav-focused .nav-item.is-cursor {
-  background: var(--nt-accent);
-  color: #fff;
-}
-.nav-focused .nav-item.is-cursor .nav-icon,
-.nav-focused .nav-item.is-cursor .nav-count {
-  color: #fff;
-}
 /* 窗口失焦：选中项（激活/游标）整体降调——底转浅、accent 收掉；
    状态切换瞬时落位（原生侧栏习惯，不加过渡） */
 .nav-blurred .nav-item.is-active,

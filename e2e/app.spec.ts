@@ -372,6 +372,27 @@ test.describe("工具域的 Agents 筛选项", () => {
     await expect(page.getByText("全部工具")).toBeVisible()
   })
 
+  // 2026-09-30 真机事故回归：侧栏高亮唯一性。此前"区域聚焦升实心 accent"
+  // 的游标样式 + toggle-off 后游标滞留旧条目，失焦/重聚焦后出现双高亮
+  // （选中项 accent 字 + 旧条目实心蓝底白字）
+  test("侧栏任意时刻最多一条高亮：选中/再点取消/失焦重聚焦均不双高亮", async ({ app }) => {
+    const { page, emit } = app
+    const highlighted = page.locator(".nav-item.is-active, .nav-item.is-cursor")
+    // 单击选中 Agents → 失焦 → 重聚焦：高亮只有 Agents 一条
+    await page.locator('[data-nav-key="tool:agents"]').click()
+    await emit("tauri://blur", null)
+    await emit("tauri://focus", null)
+    await expect(highlighted).toHaveCount(1)
+    await expect(highlighted).toHaveAttribute("data-nav-key", "tool:agents")
+    // 再点取消（toggle-off 回全部工具）→ 失焦 → 重聚焦：恢复性聚焦打回
+    // Agents 按钮，游标必须回落选中项——高亮仍只有「全部工具」一条
+    await page.locator('[data-nav-key="tool:agents"]').click()
+    await emit("tauri://blur", null)
+    await emit("tauri://focus", null)
+    await expect(highlighted).toHaveCount(1)
+    await expect(highlighted).toHaveAttribute("data-nav-key", "tool:all")
+  })
+
   test("归因链接同域跳转：卡片「Claude Code 装的」→ claude 详情", async ({ app }) => {
     const { page } = app
     // gh 卡的归因行（attribution 命中识别名录 → 可点链接；.stop 不进 gh 详情）
