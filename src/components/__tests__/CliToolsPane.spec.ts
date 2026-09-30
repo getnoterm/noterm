@@ -1777,4 +1777,23 @@ describe("版本历史时间线（v6 .tl 形态）", () => {
     expect(block?.querySelectorAll("p").length).toBe(0)
     bare.unmount()
   })
+
+  it("摘要来源标注：有摘要时标题旁说明出处（GitHub Releases）", async () => {
+    // 摘要行本身不带出处，可发现性——2026-09-30 真机反馈
+    const withSummary = history.map((p) => ({
+      ...p,
+      summary: p.version === "2.98.0" ? "修复了启动崩溃与配置迁移" : undefined,
+    }))
+    const noted = await mountHistoryDetail({ version: "2.97.0", version_history: withSummary })
+    const notedH3 = noted.findAll("h3").find((h) => h.text().includes(t("cli.versionHistory")))
+    expect(notedH3?.text()).toContain(t("cli.tlSummarySource"))
+    noted.unmount()
+  })
+
+  it("摘要来源标注：无摘要不标注（时间线不冒充有 GitHub Releases 数据）", async () => {
+    const bare = await mountHistoryDetail({ version: "2.97.0", version_history: history })
+    const bareH3 = bare.findAll("h3").find((h) => h.text().includes(t("cli.versionHistory")))
+    expect(bareH3?.text()).not.toContain(t("cli.tlSummarySource"))
+    bare.unmount()
+  })
 })

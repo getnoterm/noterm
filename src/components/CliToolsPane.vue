@@ -272,6 +272,12 @@ function histDot(mark: "current" | "latest" | null): string {
   return "bg-hairline-strong"
 }
 
+/** 时间线是否有任一版摘要：决定来源标注是否在场（摘要行本身不带出处，
+ *  没有摘要的时间线也不冒充有 GitHub Releases 数据） */
+const hasReleaseSummaries = computed(() =>
+  (selected.value?.tool.version_history ?? []).some((p) => p.summary),
+)
+
 // ---------- Agent 语义（反向索引、归因链接与识别事实的呈现辅助） ----------
 
 /** 「识别方式」信息行文案（详情信息表；agent_confidence 有值才渲染——
@@ -1572,7 +1578,16 @@ defineExpose({
                竖连线（末行无连线）。条目服务端 8 条封顶，区块内 max-h
                兜底可滚（滚动条隐藏是全局约定） -->
           <div v-if="(selected.tool.version_history?.length ?? 0) > 0" class="mt-5">
-            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.versionHistory") }}</h3>
+            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">
+              {{ t("cli.versionHistory") }}
+              <!-- 摘要来源标注（2026-09-30 真机反馈可发现性）：单行摘要没带
+                   出处，标题旁说明它是谁说的；无摘要的时间线不标注（P2 摘要
+                   仅 GitHub Releases 路线，缺席=未拿到不冒充） -->
+              <span
+                v-if="hasReleaseSummaries"
+                class="ml-2 text-[11px] font-normal text-ink-muted"
+              >{{ t("cli.tlSummarySource") }}</span>
+            </h3>
             <div class="max-h-[288px] overflow-y-auto rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-2.5">
               <div
                 v-for="(point, i) in selected.tool.version_history ?? []"

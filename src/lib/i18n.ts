@@ -429,6 +429,7 @@ const zh = {
     versionHistory: "版本历史",
     tlCurrent: "当前安装",
     tlLatest: "最新",
+    tlSummarySource: "摘要来自 GitHub Releases",
   },
 } as const
 
@@ -818,6 +819,7 @@ const en: Record<MessageKey, string> = {
   "cli.versionHistory": "Version history",
   "cli.tlCurrent": "Current",
   "cli.tlLatest": "Latest",
+  "cli.tlSummarySource": "Summaries from GitHub Releases",
 }
 
 const DICTS: Record<Locale, Record<string, string>> = { zh: flatten(zh), en }
