@@ -90,6 +90,9 @@ const cliDetail = ref<{
   ignored: boolean
   pinned: boolean
   canTerminal: boolean
+  /** 有二进制路径 → ⋯ 菜单「在 Finder 中显示」（2026-09-29 频率归位对调：
+   *  工具域低频收菜单；项目域对称地进动作行） */
+  canReveal: boolean
   canRegistry: boolean
   canUninstall: boolean
   /** 独立工具可删（Standalone/Unknown 且无包语义）→ ⋯ 菜单「删除工具…」 */
@@ -110,6 +113,7 @@ function onCliDetailAction(
     | "ignore"
     | "pin"
     | "terminal"
+    | "reveal"
     | "registry"
     | "markAgent"
     | "markTool"
@@ -125,6 +129,7 @@ function onCliDetailAction(
   else if (id === "markTool") pane.markToolSelected()
   else if (id === "clearKind") pane.clearKindSelected()
   else if (id === "terminal") pane.openSelectedTerminal()
+  else if (id === "reveal") pane.revealSelected()
   else if (id === "registry") pane.openSelectedRegistry()
 }
 
@@ -633,6 +638,8 @@ async function openDetailTerminal() {
   }
 }
 
+/** 项目详情「在 Finder 中显示」（2026-09-29 频率归位对调：自 TitleBar ⋯ 菜单
+ *  迁入页头动作行；失败归因走项目日志——Finder 弹出即成功反馈，不出 toast） */
 async function revealDetail() {
   const snapshot = activeSnapshot.value
   const path = snapshot?.config.path
@@ -1280,7 +1287,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @stop-all="requestStopAll"
       @open-settings="settingsOpen = true"
       @set-view-form="setViewForm"
-      @reveal-detail="revealDetail"
       @open-detail-terminal="openDetailTerminal"
       @copy-detail-path="copyDetailPath"
       @delete-detail="requestDeleteDetail"
@@ -1485,7 +1491,8 @@ function isBlankArea(el: HTMLElement | null): boolean {
           />
 
           <!-- 详情页（View Transitions 目标）：两页签；v6 动作归位——对象级高频
-               （启停/重启/打开）在页头动作行（经事件回此处统一执行与失败归因） -->
+               （启停/重启/打开/Finder）在页头动作行（经事件回此处统一执行与
+               失败归因；Finder 系 2026-09-29 频率归位对调进动作行） -->
           <ServiceDetail
             v-else-if="activeSnapshot"
             ref="detailRef"
@@ -1495,6 +1502,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             @stop="runDetailAction('stop')"
             @restart="runDetailAction('restart')"
             @update:tab="detailTab = $event"
+            @reveal="revealDetail"
             @open-tool="onDetailOpenTool"
           />
         </main>

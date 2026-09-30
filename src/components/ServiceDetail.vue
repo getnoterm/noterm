@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Folder,
   Loader2,
   Play,
   RotateCw,
@@ -52,6 +53,9 @@ const emit = defineEmits<{
   start: []
   stop: []
   restart: []
+  /** 页头动作行「在 Finder 中显示」（2026-09-29 频率归位对调：项目域路径
+   *  高频进动作行；执行在 App 的 revealDetail，失败归因走项目日志） */
+  reveal: []
   /** 跨域跳转（Tools×Projects 依赖索引）：「本地工具」行点击 → App 编排
    *  切工具域并直达该工具详情（瞬时落位，不引入新形变命名） */
   "open-tool": [toolKey: string]
@@ -300,6 +304,13 @@ const breakablePath = computed(() =>
           >
             <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("ctx.openUrl") }}
+          </button>
+          <!-- 在 Finder 中显示（2026-09-29 频率归位对调：项目域路径是高频
+               操作对象——查看/拖拽/IDE 打开都从它出发，常驻动作行；工具域
+               的 Finder 低频，对称地收 ⋯ 菜单） -->
+          <button type="button" class="btn-secondary" @click="emit('reveal')">
+            <Folder class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t("detail.tipReveal") }}
           </button>
         </div>
       </div>

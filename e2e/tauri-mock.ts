@@ -60,6 +60,10 @@ export function installTauriMock(state: MockState): void {
       case "plugin:clipboard-manager|write_text":
         mock.clipboard.push(String(args.text))
         return null
+      case "plugin:opener|reveal_item_in_dir":
+      case "plugin:opener|open_url":
+        // opener 插件（Finder 显示 / 打开访问入口）：e2e 无系统可弹，记调用即成功
+        return null
       case "plugin:dialog|ask":
         return true
       case "window:set_focus":

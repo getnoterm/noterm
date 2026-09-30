@@ -41,13 +41,17 @@ const props = defineProps<{
   /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
   cliChecking?: boolean
   /** CLI 工具详情语境（tools 域详情态，v6 收敛后只喂 ⋯ 菜单与置顶钮）：
-   *  高频动作（更新/检查/Finder）已迁页头动作行，此处只剩低频/破坏性项的条件 */
+   *  高频动作（更新/检查）在页头动作行；2026-09-29 频率归位对调后 Finder
+   *  收进 ⋯ 菜单（工具域低频），此处只剩低频/破坏性项的条件 */
   cliDetail?: {
     name: string
     ignored: boolean
     pinned: boolean
     /** 有二进制路径 → 「在终端中打开」可用（pending 存根无路径） */
     canTerminal: boolean
+    /** 有二进制路径 → 「在 Finder 中显示」可用（2026-09-29 频率归位对调：
+     *  工具域 Finder 低频，自动作行收进 ⋯ 菜单） */
+    canReveal: boolean
     /** 注册表/仓库页可打开 → 「注册表页面」可用 */
     canRegistry: boolean
     /** 来源支持卸载 → ⋯ 菜单出「卸载…」（两步确认的第二步在页面弹确认框） */
@@ -71,7 +75,6 @@ const emit = defineEmits<{
   stopAll: []
   openSettings: []
   setViewForm: [form: "card" | "list"]
-  revealDetail: []
   copyDetailPath: []
   /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
   openDetailTerminal: []
@@ -84,6 +87,7 @@ const emit = defineEmits<{
       | "ignore"
       | "pin"
       | "terminal"
+      | "reveal"
       | "registry"
       | "markAgent"
       | "markTool"
@@ -182,13 +186,14 @@ async function showMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 工具详情态 ⋯ 更多（2026-09-29 v6 收敛）：对象级高频（更新/检查/Finder）
- *  已迁页头动作行，菜单只收低频/破坏性/因状态而异——在终端中打开 / 注册表
- *  页面 / 忽略更新检查（↔取消忽略）/ Agent 标记（三态各一项）/ 卸载…
- *  / 删除工具…（独立工具，废纸篓语义；两个破坏性动作均两步确认，第一步
- *  意图在此、页面弹确认框；复制路径走 CopyValue 就地不设菜单项）。
- *  Agent 标记按当前条目态条件出一项（2026-09-28 评审 P1-2）：与清单
- *  右键同一写入口 */
+/** 工具详情态 ⋯ 更多（2026-09-29 v6 收敛；同日 Finder 频率归位对调）：对象级
+ *  高频（更新/检查）在页头动作行，菜单只收低频/破坏性/因状态而异——在终端
+ *  中打开 / 在 Finder 中显示（工具域低频排查动作，2026-09-29 自动作行收
+ *  回菜单——与项目域对调）/ 注册表页面 / 忽略更新检查（↔取消忽略）/
+ *  Agent 标记（三态各一项）/ 卸载… / 删除工具…（独立工具，废纸篓语义；
+ *  两个破坏性动作均两步确认，第一步意图在此、页面弹确认框；复制路径走
+ *  CopyValue 就地不设菜单项）。Agent 标记按当前条目态条件出一项
+ *  （2026-09-28 评审 P1-2）：与清单右键同一写入口 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
@@ -197,6 +202,12 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
       id: "terminal",
       label: t("common.openInTerminal"),
       disabled: !d?.canTerminal,
+    },
+    {
+      type: "item",
+      id: "reveal",
+      label: t("cli.revealInFinder"),
+      disabled: !d?.canReveal,
     },
     {
       type: "item",
@@ -246,6 +257,7 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
           | "ignore"
           | "pin"
           | "terminal"
+          | "reveal"
           | "registry"
           | "markAgent"
           | "markTool"
@@ -256,13 +268,13 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛）：启停/重启/打开已迁页头动作行，
- *  菜单收低频/破坏性——Finder 显示 / 终端打开 / 编辑配置 / 删除…
+/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛 + 同日 Finder 频率归位对调）：
+ *  启停/重启/打开/Finder 已迁页头动作行（Finder 在项目域是高频——路径
+ *  是详情的首要心智），菜单收低频/破坏性——终端打开 / 编辑配置 / 删除…
  *  （复制路径走 CopyValue 就地交互不设菜单项，与工具域对称——§3.1） */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
-      { type: "item", id: "reveal", label: t("detail.tipReveal") },
       { type: "item", id: "terminal", label: t("common.openInTerminal") },
       { type: "separator" },
       { type: "item", id: "edit", label: t("detail.tipEdit") },
@@ -270,8 +282,7 @@ async function showDetailMoreMenu(e: MouseEvent) {
       { type: "item", id: "delete", label: t("detail.menuDelete") },
     ],
     (id) => {
-      if (id === "reveal") emit("revealDetail")
-      else if (id === "terminal") emit("openDetailTerminal")
+      if (id === "terminal") emit("openDetailTerminal")
       else if (id === "copy") emit("copyDetailPath")
       else if (id === "edit") emit("edit")
       else emit("deleteDetail")
