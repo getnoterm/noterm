@@ -372,8 +372,9 @@ onBeforeUnmount(() => {
       <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
            图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
            切换时滑块平移（全局缓动 --ease-smooth，位移 = 段序×30px）。
-           提示随工具栏约定走 :title。键盘模型（macOS 分段控制惯例）：Tab 进
-           组、←/→ 移动并激活——这是进入工具域的唯一键盘入口 -->
+           提示随工具栏约定走 :title（附 ⌘P/⌘T 快捷键提示，App 全局 keydown
+           的镜像）。键盘模型（macOS 分段控制惯例）：Tab 进组、←/→ 移动并
+           激活——这是进入工具域的唯一键盘入口 -->
       <div
         class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
@@ -392,7 +393,7 @@ onBeforeUnmount(() => {
           data-domain="projects"
           class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'projects' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
-          :title="t('sidebar.projects')"
+          :title="`${t('sidebar.projects')} (⌘P)`"
           :aria-label="t('sidebar.projects')"
           :aria-pressed="contextDomain === 'projects'"
           @click="emit('switchDomain', 'projects')"
@@ -404,7 +405,7 @@ onBeforeUnmount(() => {
           data-domain="tools"
           class="relative z-10 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors"
           :class="contextDomain === 'tools' ? 'text-ink' : 'text-ink-muted hover:text-ink'"
-          :title="t('cli.sectionTools')"
+          :title="`${t('cli.sectionTools')} (⌘T)`"
           :aria-label="t('cli.sectionTools')"
           :aria-pressed="contextDomain === 'tools'"
           @click="emit('switchDomain', 'tools')"

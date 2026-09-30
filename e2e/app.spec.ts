@@ -55,6 +55,47 @@ test.describe("项目域", () => {
   })
 })
 
+test.describe("域切换快捷键（⌘P / ⌘T）", () => {
+  test("Meta+p/Meta+t 切换分段控制的 aria-pressed；带 ⌥/⇧ 修饰不触发", async ({ app }) => {
+    const { page } = app
+    const projects = page.getByRole("button", { name: "项目", exact: true })
+    const tools = page.getByRole("button", { name: "工具", exact: true })
+    await expect(projects).toHaveAttribute("aria-pressed", "true")
+
+    // ⌘T → 工具域；⌘P → 回项目域（与点击分段控制同一 onSwitchDomain 语义）
+    await page.keyboard.press("Meta+t")
+    await expect(tools).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByText("全部工具")).toBeVisible()
+    await page.keyboard.press("Meta+p")
+    await expect(projects).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByText("演示 API 服务")).toBeVisible()
+
+    // 修饰键变体不触发（限定 !alt && !shift；分段控制不被动）
+    await page.keyboard.press("Meta+Shift+t")
+    await expect(projects).toHaveAttribute("aria-pressed", "true")
+    await page.keyboard.press("Meta+Alt+p")
+    await expect(projects).toHaveAttribute("aria-pressed", "true")
+  })
+
+  test("详情态按 ⌘T 切域即收详情（onSwitchDomain 既有收详情语义）", async ({ app }) => {
+    const { page } = app
+    await page.getByText("文档站").first().click()
+    await expect(page.getByText("启动命令")).toBeVisible()
+    await page.keyboard.press("Meta+t")
+    // 项目详情收起 + 工具域激活
+    await expect(page.getByRole("button", { name: "工具", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveCount(0)
+    await expect(page.getByText("全部工具")).toBeVisible()
+    // ⌘P 回项目域落画廊（详情已收，不复活）
+    await page.keyboard.press("Meta+p")
+    await expect(page.getByText("演示 API 服务")).toBeVisible()
+    await expect(page.locator('[data-parity="detail-title"]')).toHaveCount(0)
+  })
+})
+
 test.describe("CLI 工具域", () => {
   test.beforeEach(async ({ app }) => {
     // 侧栏"工具"分组标题不可点；域切换走导航项"全部工具"
