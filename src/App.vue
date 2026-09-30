@@ -1022,7 +1022,7 @@ async function batchAction(kind: "start" | "stop") {
   )
 }
 
-// ---------- 全局键盘快捷键（⌘F 聚焦搜索 / ⌘N 新建项目） ----------
+// ---------- 全局键盘快捷键（⌘F 聚焦搜索 / ⌘N 新建 / ⌘P⌘T 切域） ----------
 
 /** Tab 停靠点（区域模型）：搜索框 → 侧栏 → 卡片区。
  *  隐藏态侧栏有 inert 兜底；详情态搜索框不渲染，停靠点自动收敛 */
@@ -1083,6 +1083,14 @@ function onGlobalKeydown(e: KeyboardEvent) {
     // ⌘O 打开已有项目（与 ＋ 菜单同管线：系统目录选择器 → 自动识别 → 预填表单）
     e.preventDefault()
     void openExistingFolder()
+  } else if ((key === "p" || key === "t") && !e.altKey && !e.shiftKey) {
+    // ⌘P/⌘T 域切换（分段控制的快捷键镜像；工具栏两段的 :title 同步标注）。
+    // WKWebView 里 ⌘P 打印/⌘T 新标签不适用但必须防默认（否则进系统打印
+    // 面板）。与既有快捷键无冲突（前端 ⌘F/⌘N/⌘O，原生菜单 ⌘,/⌃⌘S/⌘1/⌘2）；
+    // 修饰键限定不带 ⌥/⇧（留给将来的变体）。详情态按下走 onSwitchDomain
+    // 既有收详情语义（详情态全屏，两域内容不能叠）
+    e.preventDefault()
+    onSwitchDomain(key === "p" ? "projects" : "tools")
   }
 }
 /** 列表区键盘（备忘录式区域模型）：容器持有 tabindex，
