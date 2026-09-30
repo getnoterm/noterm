@@ -5,11 +5,14 @@
  */
 
 /** 备选调色板：全部为深色可读色（作文字色时白/浅底对比度够用） */
-const PALETTE = ["#007aff", "#af52de", "#d97a3f", "#5e5ce6", "#0d9d90", "#b8446e"] as const
+// 首色不用 accent 蓝（强调色只用于主操作/选中/状态指示——栈身份点不算，
+// apple-design 2026-09-30），换钢蓝
+const PALETTE = ["#3a6ea5", "#af52de", "#d97a3f", "#5e5ce6", "#0d9d90", "#b8446e"] as const
 
 /** 常见栈校准表（Node.js/Rust 取 v5 规范样例值） */
 const KNOWN: Record<string, string> = {
-  "Node.js": "#007aff",
+  // Node 官方绿（压暗到 4.5:1）——原 accent 蓝与选中态/链接同色，身份稀释
+  "Node.js": "#43853d",
   Rust: "#d97a3f",
   Python: "#af52de",
   Go: "#0d9d90",

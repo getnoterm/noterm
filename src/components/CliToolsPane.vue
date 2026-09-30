@@ -1278,9 +1278,7 @@ defineExpose({
             </div>
             <div class="fcell">
               <small>{{ t("cli.infoSource") }}</small>
-              <div class="fval" :class="cliSourceMeta(selected.tool.source).text">
-                {{ t(cliSourceMeta(selected.tool.source).label) }}
-              </div>
+              <div class="fval">{{ t(cliSourceMeta(selected.tool.source).label) }}</div>
             </div>
             <div class="fcell">
               <small>{{ t("cli.infoInstalled") }}</small>

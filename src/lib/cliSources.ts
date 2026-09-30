@@ -12,23 +12,23 @@ import type { MessageKey } from "@/lib/i18n"
  */
 export interface CliSourceMeta {
   label: MessageKey
-  /** 详情表来源行的文字色 */
-  text: string
-  /** 侧栏来源分组的圆点底色 */
+  /** 侧栏来源分组的圆点底色（来源身份色的唯一载体——密集处与详情表
+   *  来源行都是纯文本，见 v5 来源色使用注释；npm 红与错误红同族，
+   *  作文字色会被误读为告警，apple-design 审计 2026-09-30） */
   dot: string
 }
 
 const META: Record<CliSource, CliSourceMeta> = {
-  homebrew: { label: "cli.srcHomebrew", text: "text-src-brew", dot: "bg-src-brew" },
-  npm: { label: "cli.srcNpm", text: "text-src-npm", dot: "bg-src-npm" },
-  pnpm: { label: "cli.srcPnpm", text: "text-src-npm", dot: "bg-src-npm" },
-  bun: { label: "cli.srcBun", text: "text-src-npm", dot: "bg-src-npm" },
-  cargo: { label: "cli.srcCargo", text: "text-src-cargo", dot: "bg-src-cargo" },
-  pipx: { label: "cli.srcPipx", text: "text-src-plain", dot: "bg-src-plain" },
-  go: { label: "cli.srcGo", text: "text-src-plain", dot: "bg-src-plain" },
-  npx: { label: "cli.srcNpx", text: "text-src-plain", dot: "bg-src-plain" },
-  standalone: { label: "cli.srcStandalone", text: "text-src-plain", dot: "bg-src-plain" },
-  unknown: { label: "cli.srcUnknown", text: "text-src-plain", dot: "bg-src-plain" },
+  homebrew: { label: "cli.srcHomebrew", dot: "bg-src-brew" },
+  npm: { label: "cli.srcNpm", dot: "bg-src-npm" },
+  pnpm: { label: "cli.srcPnpm", dot: "bg-src-npm" },
+  bun: { label: "cli.srcBun", dot: "bg-src-npm" },
+  cargo: { label: "cli.srcCargo", dot: "bg-src-cargo" },
+  pipx: { label: "cli.srcPipx", dot: "bg-src-plain" },
+  go: { label: "cli.srcGo", dot: "bg-src-plain" },
+  npx: { label: "cli.srcNpx", dot: "bg-src-plain" },
+  standalone: { label: "cli.srcStandalone", dot: "bg-src-plain" },
+  unknown: { label: "cli.srcUnknown", dot: "bg-src-plain" },
 }
 
 /** 侧栏来源分组的候选序（unknown 不成组：未知来源无筛选价值，

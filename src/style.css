@@ -35,10 +35,12 @@
   --nt-hairline: rgba(0, 0, 0, 0.08);
   --nt-hairline-strong: rgba(0, 0, 0, 0.16);
 
-  /* 文本三级 */
+  /* 文本三级（apple-design 2026-09-30 校准）：muted 用 systemGray 的增强
+     对比度浅色变体 #6C6C70（5.25:1，过 4.5 硬线）——默认变体 #8E8E93 是
+     "次级控件与填充块"色，规范明文不作正文文本（3.2:1 < 4.5） */
   --nt-ink: #1d1d1f;
   --nt-ink-secondary: #55555a;
-  --nt-ink-muted: #8e8e93;
+  --nt-ink-muted: #6c6c70;
 
   /* 强调与中性控件（启停按钮材质，v5 §6） */
   --nt-accent: #007aff;
