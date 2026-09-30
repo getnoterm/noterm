@@ -15,8 +15,7 @@
   /* 分层背景（2026-09-30 对齐 apple-design）：材质（半透明+系统模糊）只用于
      浮在内容之上的功能层——工具栏/侧栏（bg-sidebar）；内容层用实色（规范
      "内容层用实色"，与 Finder/System Settings 一致）。card=抬升面白、
-     panel=分组底。hairline 采用官方分隔线两档：透底 rgba(60,60,67,.29) 与
-     不透底 #C6C6C8（strong，用于窗口边/hover 边） */
+     panel=分组底。hairline 保持 v5 超轻值（真机 A/B 用户裁定，见 hairline 注释） */
   --nt-bg-window: #fbfbfc;
   --nt-bg-sidebar: rgba(246, 246, 247, 0.55);
   --nt-bg-content: #fbfbfc;
@@ -32,10 +31,11 @@
   /* 表单/代码字段底（settings 页 kv 字段与代码块，settings.html --bg-field） */
   --nt-field: #ececed;
 
-  /* hairline：0.5px 官方分隔线（2026-09-30 对齐：透底 .29 / 不透底 strong）。
-     原 .08 是 v5 的超轻 web 风，实测低于官方分隔线可见度 3 倍以上 */
-  --nt-hairline: rgba(60, 60, 67, 0.29);
-  --nt-hairline-strong: #c6c6c8;
+  /* hairline：0.5px 超轻线（2026-09-30 真机 A/B 后用户裁定保留 v5 值：
+     官方分隔线 rgba(60,60,67,.29) 在本应用 0.5px 语境下过于硬朗，
+     规范符合让位实际观感；strong 仍用于窗口边/hover 边） */
+  --nt-hairline: rgba(0, 0, 0, 0.08);
+  --nt-hairline-strong: rgba(0, 0, 0, 0.16);
 
   /* 文本三级（apple-design 2026-09-30 校准）：muted 用 systemGray 的增强
      对比度浅色变体 #6C6C70（5.25:1，过 4.5 硬线）——默认变体 #8E8E93 是
@@ -104,8 +104,8 @@
 
     --nt-field: #2f2f31;
 
-    --nt-hairline: rgba(84, 84, 88, 0.65);
-    --nt-hairline-strong: #38383a;
+    --nt-hairline: rgba(255, 255, 255, 0.08);
+    --nt-hairline-strong: rgba(255, 255, 255, 0.16);
 
     --nt-ink: #f5f5f7;
     --nt-ink-secondary: #c7c7cc;
