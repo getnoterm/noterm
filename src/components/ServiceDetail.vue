@@ -482,7 +482,7 @@ const breakablePath = computed(() =>
                点击经 App 跨域直达工具详情——工具域详情的反向（used_by）同一索引 -->
           <div v-if="localTools.length > 0" class="mt-6">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("detail.localTools") }}</h3>
-            <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg">
+            <div class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg">
               <button
                 v-for="[toolKey, toolName] in localTools"
                 :key="toolKey"

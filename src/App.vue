@@ -1346,7 +1346,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
               >
                 <div class="flex max-w-sm flex-col items-center text-center">
                   <div
-                    class="mb-5 flex h-14 w-14 items-center justify-center rounded-[12px] bg-fill-active text-ink-muted"
+                    class="mb-5 flex h-14 w-14 items-center justify-center rounded-[10px] bg-fill-active text-ink-muted"
                   >
                     <Rocket class="h-7 w-7" :stroke-width="1.5" />
                   </div>
@@ -1578,7 +1578,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
       class="drag-veil pointer-events-none fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[2px]"
     >
       <div
-        class="flex flex-col items-center gap-2.5 rounded-[12px] border-[0.5px] border-dashed border-hairline-strong bg-card-bg px-12 py-9 shadow-[var(--nt-shadow-float)]"
+        class="flex flex-col items-center gap-2.5 rounded-[16px] border-[0.5px] border-dashed border-hairline-strong bg-card-bg px-12 py-9 shadow-[var(--nt-shadow-float)]"
       >
         <FolderOpen class="h-6 w-6 text-ink-muted" :stroke-width="1.5" />
         <span class="text-[13px] font-medium text-ink-secondary">{{ t("app.dropHint") }}</span>

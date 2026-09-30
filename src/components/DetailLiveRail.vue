@@ -182,7 +182,7 @@ function eventTime(tsMs: number): string {
 <template>
   <div class="flex w-[410px] min-w-0 shrink-0 flex-col gap-3">
     <!-- ① 访问体检 -->
-    <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+    <section class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railProbe") }}</h3>
         <InfoTip :text="t('detail.railProbeHint')" end />
@@ -228,7 +228,7 @@ function eventTime(tsMs: number): string {
     </section>
 
     <!-- ② 资源 · 进程树 -->
-    <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+    <section class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railResource") }}</h3>
         <InfoTip :text="resourceTip" end />
@@ -302,7 +302,7 @@ function eventTime(tsMs: number): string {
     </section>
 
     <!-- ③ 动态 -->
-    <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+    <section class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-1.5 flex items-center gap-1.5">
         <h3 class="text-[12px] font-semibold text-ink-muted">{{ t("detail.railEvents") }}</h3>
         <InfoTip :text="t('detail.railEventsHint')" end />

@@ -80,7 +80,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 分层背景：window（沟槽）/ sidebar（侧栏岛）/ content（内容岛）/ card（卡片）/ panel（内嵌面板），加上 fill / fill-hover / fill-active（凹陷轨道与 hover 底）。
 - 系统字体栈 `-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif`；基准 `text-[13px]`；mono 栈 `"SF Mono", ui-monospace, Menlo`。层级靠字重和文本三级 token（ink / ink-secondary / ink-muted），不放大字号、不用全大写字距标签。
 - **边框一律 0.5px hairline**（`border-[0.5px] border-hairline`，hover 用 `hairline-strong`），禁 1px 实体灰边框与纯黑文本。
-- 三级圆角：控件/页签 `6px`、按钮 `8px`、卡片与浮岛/浮层 `12px`（v5 刻度，取代旧的 8-10/12-16/20）。
+- 五级圆角：控件/页签 `6px`、按钮/输入框 `8px`、**卡片/列表分组容器 `10px`**、浮层/菜单 `12px`、**模态窗口/大面板 `16px`**（2026-09-30 对齐 apple-design 刻度，含同心规则：内层 = 外层 − 内边距档）。
 - 状态色：运行 `#34c759`、错误 `#ff3b30`、警告 `#ff9500`（文字用 `-deep` 变体，暗色自动回基色）；已停止 `#8e8e93`。卡片/密集列表用「色点 + 文字」（`StatusBadge dense`），胶囊徽章只出现在详情页头。
 - **启停按钮禁止按状态着色**（v5 反模式）：一律中性 `--control-bg` 灰底 + `currentColor` 图标，仅按压透 accent（`.control-btn`）；方向（启动/停止）由图标形状表达。
 - 布局骨架（v5 project-list.html）：全宽 52px 工具条（红绿灯 + 侧栏开关在左、动作/搜索在右，底 hairline）→ 平铺侧栏（190px，bg-sidebar + 右 hairline）+ 内容区平铺（卡片直接铺底）→ 26px 状态栏全宽贴底。工具栏只放动作，计数只在状态栏；画廊态无大标题（身份由侧栏承载）。

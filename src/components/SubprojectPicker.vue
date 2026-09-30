@@ -30,7 +30,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
     <div
       ref="panelRef"
       tabindex="-1"
-      class="modal-panel flex max-h-full w-[520px] flex-col rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)] focus:outline-none"
+      class="modal-panel flex max-h-full w-[520px] flex-col rounded-[16px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)] focus:outline-none"
       role="dialog"
       aria-modal="true"
       :aria-label="t('picker.title')"

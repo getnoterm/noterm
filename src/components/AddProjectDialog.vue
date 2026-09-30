@@ -145,7 +145,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
     >
       <div
         ref="panelRef"
-        class="modal-panel flex max-h-full w-[460px] flex-col rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)]"
+        class="modal-panel flex max-h-full w-[460px] flex-col rounded-[16px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)]"
         role="dialog"
         aria-modal="true"
         :aria-label="isEditing ? t('dialog.editTitle') : t('dialog.addTitle')"

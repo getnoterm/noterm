@@ -55,10 +55,12 @@ Sentence case everywhere. No tracked-out uppercase labels, no `WORD — fragment
 ## 4. Spacing & radius
 
 - Spacing scale: `4, 8, 12, 14, 16, 18, 20, 24, 28` px — pick from this list, don't invent in-between values.
-- Radius scale:
+- Radius scale (2026-09-30 aligned to the apple-design scale):
   - `--radius-sm: 6px` — small controls (search field, sidebar item, segmented tab)
   - `--radius-md: 8px` — buttons, icon buttons
-  - `--radius-lg: 12px` — cards, floating panels, window corners
+  - `--radius-lg: 10px` — cards, list group containers
+  - `--radius-xl: 12px` — floating panels, menus, tooltips
+  - `--radius-2xl: 16px` — modal windows, large sheets
 - Borders are hairline: `0.5px solid var(--border)`, not 1px.
 
 ## 5. Layout structure (applies to every screen)

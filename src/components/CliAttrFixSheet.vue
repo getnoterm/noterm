@@ -66,7 +66,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
     >
       <div
         ref="panelRef"
-        class="w-[430px] max-w-[88vw] rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-5 shadow-[var(--nt-shadow-float)]"
+        class="w-[430px] max-w-[88vw] rounded-[16px] border-[0.5px] border-hairline bg-card-bg p-5 shadow-[var(--nt-shadow-float)]"
       >
         <p class="mb-3 flex items-center gap-1.5 text-[15px] font-bold text-ink">
           {{ t("cli.attrFixTitle") }}

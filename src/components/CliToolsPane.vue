@@ -1521,7 +1521,7 @@ defineExpose({
                name 只管展示，旧档形态无 id 回落按名） -->
           <div v-if="(selected.tool.used_by?.length ?? 0) > 0" class="mt-5">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.usedByTitle") }}</h3>
-            <div class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg">
+            <div class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg">
               <button
                 v-for="project in selected.tool.used_by ?? []"
                 :key="project.id ?? project.name"
@@ -1550,7 +1550,7 @@ defineExpose({
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.mcpMounts") }}</h3>
             <div
               v-if="(selected.tool.mcp_servers?.length ?? 0) > 0"
-              class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg"
+              class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg"
             >
               <div
                 v-for="server in selected.tool.mcp_servers ?? []"
@@ -1586,7 +1586,7 @@ defineExpose({
                 class="ml-2 text-[11px] font-normal text-ink-muted"
               >{{ t("cli.tlSummarySource") }}</span>
             </h3>
-            <div class="max-h-[288px] overflow-y-auto rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-2.5">
+            <div class="max-h-[288px] overflow-y-auto rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-2.5">
               <div
                 v-for="(point, i) in selected.tool.version_history ?? []"
                 :key="point.version"
@@ -1638,7 +1638,7 @@ defineExpose({
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.installedByAgent") }}</h3>
             <div
               v-if="installedByAgent.length > 0"
-              class="overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-panel-bg"
+              class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg"
             >
               <button
                 v-for="e in installedByAgent"
@@ -1675,7 +1675,7 @@ defineExpose({
                内容；执行中标题带 spinner，结束保留终态供回看 -->
           <section
             v-if="visibleActionLog"
-            class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
+            class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
           >
             <h3 class="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted">
               {{ t("cli.actionLogTitle") }}
@@ -1709,7 +1709,7 @@ defineExpose({
               class="max-h-40 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink-secondary select-text"
             >{{ visibleActionLog.text || "—" }}</div>
           </section>
-          <section v-if="railCommands.length > 0" class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
+          <section v-if="railCommands.length > 0" class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.cmdCard") }}</h3>
             <div class="space-y-1">
               <div
@@ -1731,7 +1731,7 @@ defineExpose({
                无路径的 pending 存根不给入口 -->
           <section
             v-if="selected.tool.path"
-            class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
+            class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
           >
             <button
               type="button"
@@ -1781,7 +1781,7 @@ defineExpose({
     <!-- 空结果（扫完仍空 / 域内空 / 筛选搜索无命中） -->
     <div v-else-if="filtered.length === 0" class="flex flex-1 items-center justify-center p-8">
       <div class="flex flex-col items-center gap-1.5 text-center">
-        <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[12px] bg-fill-active text-ink-muted">
+        <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[10px] bg-fill-active text-ink-muted">
           <Wrench class="h-6 w-6" :stroke-width="1.5" />
         </div>
         <div class="text-[13px] font-medium text-ink-secondary">{{ emptyState.title }}</div>
@@ -1799,7 +1799,7 @@ defineExpose({
           v-for="entry in filtered"
           :key="entry.tool.key"
           data-parity="card"
-          class="flex min-h-[150px] cursor-pointer flex-col justify-between overflow-hidden rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-4 transition-[box-shadow,border-color] duration-150 hover:border-hairline-strong hover:shadow-[var(--nt-shadow-card-hover)] focus-visible:border-hairline-strong focus-visible:shadow-[var(--nt-shadow-card-hover)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          class="flex min-h-[150px] cursor-pointer flex-col justify-between overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-card-bg p-4 transition-[box-shadow,border-color] duration-150 hover:border-hairline-strong hover:shadow-[var(--nt-shadow-card-hover)] focus-visible:border-hairline-strong focus-visible:shadow-[var(--nt-shadow-card-hover)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           :class="[
             entry.status === 'ignored' ? 'opacity-55' : '',
             transitioningKey === entry.tool.key ? 'vt-cli-card' : '',

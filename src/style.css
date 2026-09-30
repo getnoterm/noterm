@@ -82,7 +82,7 @@
 
   /* 详情页头状态胶囊的浅底（v5 反模式禁 pill 撒网格，详情页头唯一允许；
      不用 /alpha 修饰符——编译成 color-mix，macOS 13 Safari 16.1 不支持） */
-  --nt-accent-wash: rgba(0, 122, 255, 0.1);
+  --nt-accent-wash: rgba(0, 122, 255, 0.12);
   --nt-running-wash: rgba(52, 199, 89, 0.12);
 }
 
@@ -96,9 +96,9 @@
     --nt-bg-panel: rgba(38, 38, 40, 0.6);
     --nt-accent-soft: rgba(255, 255, 255, 0.12);
 
-    --nt-fill: rgba(255, 255, 255, 0.07);
-    --nt-fill-hover: rgba(255, 255, 255, 0.08);
-    --nt-fill-active: rgba(255, 255, 255, 0.05);
+    --nt-fill: rgba(120, 120, 128, 0.32);
+    --nt-fill-hover: rgba(255, 255, 255, 0.06);
+    --nt-fill-active: rgba(255, 255, 255, 0.06);
 
     --nt-field: #2f2f31;
 
@@ -136,7 +136,7 @@
     --nt-src-cargo: #d97a3f;
     --nt-src-plain: #8e8e93;
 
-    --nt-accent-wash: rgba(10, 132, 255, 0.16);
+    --nt-accent-wash: rgba(10, 132, 255, 0.18);
     --nt-running-wash: rgba(52, 199, 89, 0.16);
   }
 

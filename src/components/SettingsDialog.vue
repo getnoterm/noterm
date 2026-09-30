@@ -153,7 +153,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
       <div
         ref="panelRef"
         tabindex="-1"
-        class="modal-panel flex max-h-full w-[620px] flex-col rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)] focus:outline-none"
+        class="modal-panel flex max-h-full w-[620px] flex-col rounded-[16px] border-[0.5px] border-hairline bg-card-bg p-6 shadow-[var(--nt-shadow-float)] focus:outline-none"
         role="dialog"
         aria-modal="true"
         :aria-label="t('settings.title')"
@@ -167,7 +167,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
 
         <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
           <!-- 语言：section 分区（bg-panel + 图标芯片节标题，settings.html 形制） -->
-          <section class="rounded-[12px] bg-panel-bg p-4">
+          <section class="rounded-[10px] bg-panel-bg p-4">
             <div class="mb-3 flex items-center gap-2">
               <span
                 class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
@@ -185,7 +185,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
           </section>
 
           <!-- 默认终端：ⓘ 说明 + 下拉单选（settings-terminal.html 定稿形制） -->
-          <section class="rounded-[12px] bg-panel-bg p-4">
+          <section class="rounded-[10px] bg-panel-bg p-4">
             <div class="mb-3 flex items-center gap-2">
               <span
                 class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
@@ -214,7 +214,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
           </section>
 
           <!-- MCP 信息：kv 行（bg-field 字段容器 + 内联按钮） -->
-          <section class="rounded-[12px] bg-panel-bg p-4">
+          <section class="rounded-[10px] bg-panel-bg p-4">
             <div class="mb-3 flex items-center gap-2">
               <span
                 class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
@@ -288,7 +288,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
           </section>
 
           <!-- 接入配置：全宽分段 + 代码块（bg-field + 右上复制） -->
-          <section class="rounded-[12px] bg-panel-bg p-4">
+          <section class="rounded-[10px] bg-panel-bg p-4">
             <div class="mb-3 flex items-center gap-2">
               <span
                 class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
