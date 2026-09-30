@@ -25,7 +25,6 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderOpen,
   Loader2,
   Package,
   Pin,
@@ -78,6 +77,9 @@ const emit = defineEmits<{
       ignored: boolean
       pinned: boolean
       canTerminal: boolean
+      /** 有二进制路径 → ⋯ 菜单「在 Finder 中显示」可用（2026-09-29 频率
+       *  归位对调：工具域低频，自动作行收进菜单） */
+      canReveal: boolean
       /** 注册表/仓库页可打开（⋯ 菜单「注册表页面」的可用性） */
       canRegistry: boolean
       canUninstall: boolean
@@ -492,8 +494,9 @@ async function setUserFor(key: string, patch: CliUserPatch) {
 
 // ---------- 详情动作（页头动作行，v6 动作归位；形变切换路径上的元素——落位瞬时） ----------
 
-/** 动作行条件（2026-09-29 v6 迁移定稿）：更新仅有新版本（或自配升级命令）时出、
- *  检查仅可查（注册表源或自定义检查命令）时出、Finder 仅二进制有路径时出 */
+/** 动作行条件（2026-09-29 v6 迁移定稿；同日 Finder 频率归位对调）：更新仅有
+ *  新版本（或自配升级命令）时出、检查仅可查（注册表源或自定义检查命令）
+ *  时出；Finder 收 ⋯ 菜单（canReveal 上报 TitleBar），不在动作行 */
 const detailCanUpdate = computed(() => {
   const s = selected.value
   return (
@@ -918,6 +921,7 @@ const detailCtx = computed(() => {
     ignored: s.status === "ignored",
     pinned: s.pinned,
     canTerminal: Boolean(s.tool.path),
+    canReveal: Boolean(s.tool.path),
     canRegistry: registryUrl(s.tool, s.repo_url) != null,
     canUninstall: actionSupported(s.tool),
     canRemove: removableStandalone(s.tool),
@@ -1134,6 +1138,7 @@ defineExpose({
   clearKindSelected,
   openSelectedTerminal,
   openSelectedRegistry,
+  revealSelected,
 })
 </script>
 
@@ -1204,8 +1209,9 @@ defineExpose({
             </p>
           </div>
           <!-- 动作行（对象级高频，取代"命令驻标题栏"旧模型）：更新（仅有新版本时，
-               排首位）→ 检查更新（无更新源工具不出）→ 在 Finder 中显示；低频/
-               破坏性动作在 TitleBar ⋯ 菜单。执行中按钮内转 spinner -->
+               排首位）→ 检查更新（无更新源工具不出）。Finder 显示在工具域是
+               低频排查动作（2026-09-29 频率归位对调）→ 收 TitleBar ⋯ 菜单；
+               低频/破坏性动作同样在 ⋯ 菜单。执行中按钮内转 spinner -->
           <div
             data-parity="detail-actions"
             class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-px"
@@ -1231,15 +1237,6 @@ defineExpose({
               <Loader2 v-if="detailChecking" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
               {{ t("cli.checkUpdates") }}
-            </button>
-            <button
-              v-if="selected.tool.path"
-              type="button"
-              class="btn-secondary"
-              @click="revealSelected()"
-            >
-              <FolderOpen class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ t("cli.revealInFinder") }}
             </button>
           </div>
         </div>

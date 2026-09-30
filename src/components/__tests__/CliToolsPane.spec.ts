@@ -7,6 +7,7 @@ import type { CliActionLog, CliEntry, CliSnapshot, CliTool } from "@/lib/cliType
 import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import { popupNativeMenu } from "@/lib/nativeMenu"
+import { revealInFinder } from "@/lib/opener"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
@@ -146,24 +147,27 @@ describe("CliToolsPane 渲染", () => {
     await card.trigger("click")
     expect(wrapper.text()).toContain(t("cli.infoSource"))
     // 详情语境上报 TitleBar（v6 收敛后只剩 ⋯ 菜单/置顶所需的最小集）；
-    // brew + 有新版本 → 可卸载、注册表页可开
+    // brew + 有新版本 → 可卸载、注册表页可开；canReveal 随路径在场
+    //（2026-09-29 频率归位对调：工具域 Finder 收 ⋯ 菜单）
     const last = wrapper.emitted("detail-change")?.at(-1)?.[0]
     expect(last).toMatchObject({
       name: "demo",
       ignored: false,
       canTerminal: true,
+      canReveal: true,
       canRegistry: true,
       canUninstall: true,
     })
-    // 页头动作行（v6 动作归位）：更新（有新版本）+ 检查更新 + Finder 都在场
-    // （按钮文案精确匹配——「更新」是「检查更新」的子串，不能用 contains 糊弄）
+    // 页头动作行（v6 动作归位）：更新（有新版本）+ 检查更新在场；Finder
+    // 不在动作行（频率归位对调收 ⋯ 菜单）（按钮文案精确匹配——「更新」是
+    // 「检查更新」的子串，不能用 contains 糊弄）
     const actionButtons = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
       .map((b) => b.text().trim())
     expect(actionButtons).toContain(t("cli.update"))
     expect(actionButtons).toContain(t("cli.checkUpdates"))
-    expect(actionButtons).toContain(t("cli.revealInFinder"))
+    expect(actionButtons).not.toContain(t("cli.revealInFinder"))
     // 打开归因修正 sheet（入口在归因值区；Teleport 到 body，不在 wrapper 树内）
     await wrapper
       .findAll("button")
@@ -659,14 +663,16 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     expect(labels).toContain(t("cli.infoUpdateCmd"))
     expect(labels).toContain(t("cli.infoFileSize"))
     expect(labels).toContain(t("cli.infoCodeSigned"))
-    // 动作行：自配检查/升级命令 → 检查更新 + 更新都在
+    // 动作行：自配检查/升级命令 → 检查更新 + 更新都在；Finder 不在动作行
+    //（2026-09-29 频率归位对调——工具域收 ⋯ 菜单，canReveal 上报菜单可用性）
     const actionButtons = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
       .map((b) => b.text().trim())
     expect(actionButtons).toContain(t("cli.checkUpdates"))
     expect(actionButtons).toContain(t("cli.update"))
-    expect(actionButtons).toContain(t("cli.revealInFinder"))
+    expect(actionButtons).not.toContain(t("cli.revealInFinder"))
+    expect(wrapper.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({ canReveal: true })
     wrapper.unmount()
   })
 
@@ -1021,6 +1027,25 @@ describe("Agent 识别的人工兜底（右键菜单 → cli_set_user kind）", 
     onAction("clearKind")
     await new Promise((r) => setTimeout(r, 0))
     expect(api.cliSetUser).toHaveBeenCalledWith("npm:@openai/codex:codex", { clear_kind: true })
+    wrapper.unmount()
+  })
+})
+
+describe("Finder 频率归位对调（2026-09-29：工具域收 ⋯ 菜单）", () => {
+  it("动作行无 Finder；expose 的 revealSelected 供 TitleBar ⋯ 菜单调用（revealInFinder 携二进制路径）", async () => {
+    const wrapper = await mountWithTools([entry()])
+    await wrapper.find("article").trigger("click")
+    // 动作行不再有 Finder（对调：项目域进动作行、工具域收菜单）
+    const actionButtons = wrapper
+      .find('[data-parity="detail-actions"]')
+      .findAll("button")
+      .map((b) => b.text().trim())
+    expect(actionButtons).not.toContain(t("cli.revealInFinder"))
+    // ⋯ 菜单路径：App 经 onCliDetailAction("reveal") 调 expose 方法
+    const vm = wrapper.vm as unknown as { revealSelected: () => void }
+    vm.revealSelected()
+    await flushPromises()
+    expect(revealInFinder).toHaveBeenCalledWith("/opt/homebrew/bin/demo")
     wrapper.unmount()
   })
 })

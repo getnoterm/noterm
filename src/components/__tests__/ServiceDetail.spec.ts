@@ -63,10 +63,10 @@ beforeEach(() => {
 })
 
 describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
-  it("停止态：只有「启动」（无重启/打开），点击 emit start", async () => {
+  it("停止态：只有「启动」+ 常驻「在 Finder 中显示」（无重启/打开），点击 emit start/reveal", async () => {
     const wrapper = mountDetail(snapshot())
     const buttons = actionButtons(wrapper)
-    expect(buttons.map((b) => b.text)).toEqual([t("common.start")])
+    expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("detail.tipReveal")])
     await wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
@@ -76,7 +76,21 @@ describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
     wrapper.unmount()
   })
 
-  it("运行态 + 访问入口：停止/重启/打开都在场，点击分别 emit stop/restart", async () => {
+  it("「在 Finder 中显示」（2026-09-29 频率归位对调进动作行）：常驻在场、点击 emit reveal", async () => {
+    const wrapper = mountDetail(snapshot({}, { status: "running", pid: 1 }))
+    const finder = wrapper
+      .find('[data-parity="detail-actions"]')
+      .findAll("button")
+      .find((b) => b.text().trim() === t("detail.tipReveal"))
+    expect(finder).toBeTruthy()
+    const finderEl = finder?.element as HTMLButtonElement
+    expect(finderEl.disabled).toBe(false)
+    await finder?.trigger("click")
+    expect(wrapper.emitted("reveal")).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it("运行态 + 访问入口：停止/重启/打开/Finder 都在场，点击分别 emit stop/restart", async () => {
     const wrapper = mountDetail(
       snapshot({ url: "http://127.0.0.1:8000" }, { status: "running", pid: 48213 }),
     )
@@ -85,6 +99,7 @@ describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
       t("common.stop"),
       t("common.restart"),
       t("ctx.openUrl"),
+      t("detail.tipReveal"),
     ])
     expect(buttons.every((b) => !b.disabled)).toBe(true)
     const zone = wrapper.find('[data-parity="detail-actions"]').findAll("button")
@@ -95,11 +110,18 @@ describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
     wrapper.unmount()
   })
 
-  it("启动中：按钮禁用转 spinner；停止态配了访问入口 → 「打开」禁用", async () => {
+  it("启动中：按钮禁用转 spinner（Finder 常驻不禁用）；停止态配了访问入口 → 「打开」禁用", async () => {
     const starting = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "starting" }))
     const buttons = actionButtons(starting)
-    expect(buttons.map((b) => b.text)).toEqual([t("common.stop"), t("ctx.openUrl")])
-    expect(buttons.every((b) => b.disabled)).toBe(true)
+    expect(buttons.map((b) => b.text)).toEqual([
+      t("common.stop"),
+      t("ctx.openUrl"),
+      t("detail.tipReveal"),
+    ])
+    const disabledByText = Object.fromEntries(buttons.map((b) => [b.text, b.disabled]))
+    expect(disabledByText[t("common.stop")]).toBe(true)
+    expect(disabledByText[t("ctx.openUrl")]).toBe(true)
+    expect(disabledByText[t("detail.tipReveal")]).toBe(false)
     expect(starting.find('[data-parity="detail-actions"] .animate-spin')).toBeTruthy()
     starting.unmount()
 

@@ -107,11 +107,12 @@ test("详情态交互契约（v6 动作归位）：TitleBar 收敛为记录级�
   await expect(page.getByPlaceholder("搜索")).toBeHidden()
   // 侧栏全屏让位（对齐项目详情态）
   await expect(page.getByText("全部工具")).toBeHidden()
-  // 对象级高频动作在页头动作行（图标+文字双编码；gh 有新版本 → 「更新」在场）
+  // 对象级高频动作在页头动作行（图标+文字双编码；gh 有新版本 → 「更新」在场）。
+  // Finder 频率归位对调（2026-09-29）：工具域收 ⋯ 菜单 → 动作行不在场
   const actions = page.locator('[data-parity="detail-actions"]')
   await expect(actions.getByRole("button", { name: "更新", exact: true })).toBeVisible()
   await expect(actions.getByRole("button", { name: "检查更新", exact: true })).toBeVisible()
-  await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toBeVisible()
+  await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toHaveCount(0)
   // 操作组不再驻标题栏（检查/更新/帮助手册图标钮已迁出）
   await expect(page.locator("header").getByTitle("检查更新")).toHaveCount(0)
   await expect(page.locator("header").getByTitle("更新", { exact: true })).toHaveCount(0)
