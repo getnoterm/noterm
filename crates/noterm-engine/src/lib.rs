@@ -19,7 +19,7 @@ pub mod url_detect;
 pub use cli::{
     AgentConfidence, Attribution, AttributionKind, CliEntry, CliEvent, CliKind, CliRegistryMeta,
     CliSnapshot, CliSource, CliStatus, CliTool, CliUserEntry, CliUserPatch, GitHostKind,
-    ManualAttribution, ProjectLocalTools, VersionPoint, VersionSource, parse_repo_url,
+    ManualAttribution, ProjectLocalTools, ReleaseNote, VersionPoint, VersionSource, parse_repo_url,
 };
 pub use engine::Engine;
 pub use error::{EngineError, EngineResult};

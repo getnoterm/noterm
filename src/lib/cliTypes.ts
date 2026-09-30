@@ -39,6 +39,10 @@ export interface VersionPoint {
   version: string
   /** ISO 8601 发布时间（相对时间由前端计算） */
   iso_time: string
+  /** 该版 GitHub Release 的单行摘要（P2：server 拉 releases 首个非空行、
+   *  剥链接、截 140 字符，按 version 匹配写入）。undefined = 无摘要（非
+   *  GitHub 仓库/无 release/没匹配上/拉取缺席），时间线行不渲染摘要行 */
+  summary?: string
 }
 
 /** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；每轮扫描重算） */

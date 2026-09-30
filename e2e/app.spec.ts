@@ -367,6 +367,9 @@ test.describe("Tools×Projects 依赖索引（跨域双向跳转）", () => {
     // 标记各一枚：最新（首位 2.98.0 ≠ 当前 2.97.0）+ 当前安装（2.97.0 行）
     await expect(page.getByText("最新", { exact: true })).toBeVisible()
     await expect(page.getByText("当前安装", { exact: true })).toBeVisible()
+    // 每版摘要（P2 GitHub Releases 路线）：fixtures 只有 2.98.0 带摘要——
+    // 有值渲染一行，其余行（无 release）缺席
+    await expect(page.getByText("修复了 enterprise 登录与 pr create 卡顿")).toBeVisible()
     // 新增详情形态进基准（UI-RULES §7.4）：滚到「被项目使用」起位，两区块 +
     // 时间线 .tl 形态（色点/连线/标记）进帧——既有 cli-detail 视口盖不到这里
     await page.getByText("被项目使用").scrollIntoViewIfNeeded()

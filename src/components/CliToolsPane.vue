@@ -1570,8 +1570,9 @@ defineExpose({
           <!-- 版本历史时间线（v6 .tl 形态）：version_history 有值才渲染——
                brew/git 源没有逐版发布时间，引擎恒 None（诚实降级，不拿安装
                时间冒充发布时间）。行 = 版本号(mono 600) + 相对时间(muted) +
-               标记（当前安装=中性 / 首位且≠当前=最新 accent 文字）；左侧
-               色点 + 竖连线（末行无连线）。条目服务端 8 条封顶，区块内 max-h
+               标记（当前安装=中性 / 首位且≠当前=最新 accent 文字）+ 每版
+               摘要行（P2 GitHub Releases，summary 有值才渲染）；左侧色点 +
+               竖连线（末行无连线）。条目服务端 8 条封顶，区块内 max-h
                兜底可滚（滚动条隐藏是全局约定） -->
           <div v-if="(selected.tool.version_history?.length ?? 0) > 0" class="mt-5">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.versionHistory") }}</h3>
@@ -1608,6 +1609,12 @@ defineExpose({
                     v-else-if="histMark(point, i) === 'current'"
                     class="ml-2 text-[11px] text-ink-secondary"
                   >{{ t("cli.tlCurrent") }}</span>
+                  <!-- 每版摘要（P2，GitHub Releases 路线）：有值才渲染——单行
+                       truncate 不换行，非必须可见的提示不上 tooltip；None 缺席 -->
+                  <p
+                    v-if="point.summary"
+                    class="mt-0.5 truncate text-[12px] leading-[16px] text-ink-secondary"
+                  >{{ point.summary }}</p>
                 </div>
               </div>
             </div>

@@ -246,6 +246,21 @@ pub struct VersionPoint {
     pub version: String,
     /// 发布时间（ISO 8601 字符串原样保存；相对时间由前端计算）
     pub iso_time: String,
+    /// 该版 GitHub Release 的单行摘要（P2：server 从 releases 拉 body 首个
+    /// 非空行、剥 markdown 链接、截 140 字符；serde additive——旧缓存无此
+    /// 字段兼容）。None = 无摘要（非 GitHub 仓库 / 无 release / 版本没
+    /// 匹配上 / 本轮拉取缺席保旧失败），前端不渲染该行
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// GitHub Releases 的逐版摘要（server 查回，[`CliState::set_meta`] 按
+/// version 严格匹配写进 [`VersionPoint::summary`]——匹配不上的丢弃，
+/// 不按位串行）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNote {
+    pub version: String,
+    pub summary: String,
 }
 
 /// Tools×Projects 依赖索引的工具侧条目（[`CliTool::used_by`] 元素）：
@@ -457,6 +472,10 @@ pub struct CliRegistryMeta {
     pub description: Option<String>,
     pub license: Option<String>,
     pub history: Option<Vec<VersionPoint>>,
+    /// GitHub Releases 逐版摘要（P2）：按 version 匹配进 history 条目。
+    /// None = 本次未拿到（非 GitHub 源 / 无 release / 限流缺席）——已匹配进
+    /// 条目的旧摘要保旧（与 description/license 同语义），不拿"没查到"抹掉
+    pub release_notes: Option<Vec<ReleaseNote>>,
 }
 
 /// Tools×Projects 依赖索引的项目侧视图（快照携带，前端项目详情「本地工具」
@@ -905,7 +924,8 @@ impl CliState {
     /// 仍刷 checked_at）；description/license 缺席（None）保旧值——失败/字段
     /// 缺失不清已知的简介，与 latest 三态里"查询失败保留旧值"同一精神；
     /// history 与 latest 同批**覆盖**（版本历史跟着本次查询的真相源走，不
-    /// 跨检查周期拼接）。引擎自己不发网络请求。
+    /// 跨检查周期拼接）；release_notes（P2）按 version 匹配进 history 条目，
+    /// 缺席时同版旧摘要保旧。引擎自己不发网络请求。
     pub fn set_meta(&self, meta: HashMap<String, CliRegistryMeta>) {
         if meta.is_empty() {
             return;
@@ -922,7 +942,32 @@ impl CliState {
                 if m.license.is_some() {
                     t.license = m.license;
                 }
-                t.version_history = m.history;
+                // 版本历史同批覆盖（跟 latest 同一真相源），GitHub Releases
+                // 摘要（P2）按 version 严格匹配写进条目：匹配不上的丢弃（不
+                // 按位串行——错位匹配比没有更糟）；本次拉取缺席（None）时同
+                // 版旧摘要保旧（与 description/license 同语义）；history 本身
+                // 缺席（404 等）不构造——摘要服务于时间线，无时间线即无载体
+                let mut history = m.history;
+                if let Some(hist) = &mut history {
+                    for point in hist.iter_mut() {
+                        point.summary = m
+                            .release_notes
+                            .as_ref()
+                            .and_then(|ns| {
+                                ns.iter()
+                                    .find(|n| n.version == point.version)
+                                    .map(|n| n.summary.clone())
+                            })
+                            .or_else(|| {
+                                t.version_history.as_ref().and_then(|old| {
+                                    old.iter()
+                                        .find(|p| p.version == point.version)
+                                        .and_then(|p| p.summary.clone())
+                                })
+                            });
+                    }
+                }
+                t.version_history = history;
             }
         }
         drop(tools);
@@ -2442,10 +2487,12 @@ mod tests {
             VersionPoint {
                 version: "2.0.0".into(),
                 iso_time: "2026-09-20T00:00:00.000Z".into(),
+                summary: None,
             },
             VersionPoint {
                 version: "1.0.0".into(),
                 iso_time: "2026-01-01T00:00:00.000Z".into(),
+                summary: None,
             },
         ];
         state.set_meta(HashMap::from([(
@@ -2476,6 +2523,121 @@ mod tests {
         let snap = state.snapshot();
         assert_eq!(snap.tools[0].tool.latest, None);
         assert_eq!(snap.tools[0].tool.version_history, None);
+    }
+
+    /// GitHub Releases 每版摘要（P2）：set_meta 按 version 严格匹配写进
+    /// history 条目（错位不串行）、缺席保旧、history 缺席不构造；serde
+    /// additive——旧缓存（无 summary 字段）兼容载入
+    #[test]
+    fn release_notes_match_by_version_absent_keeps_old() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:a:a", "a");
+        t.source = CliSource::Npm;
+        t.package = Some("a".into());
+        state.apply_scan(HashMap::from([("npm:a:a".into(), t)]));
+
+        let hist = || {
+            vec![
+                VersionPoint {
+                    version: "2.0.0".into(),
+                    iso_time: "2026-09-20T00:00:00.000Z".into(),
+                    summary: None,
+                },
+                VersionPoint {
+                    version: "1.5.0".into(),
+                    iso_time: "2026-08-01T00:00:00.000Z".into(),
+                    summary: None,
+                },
+            ]
+        };
+        // 第一轮：notes 只命中 2.0.0（1.5.0 无 release、9.9.9 不在 history
+        // ——匹配不上的丢弃，不挤占别人的位置）
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                latest: Some("2.0.0".into()),
+                history: Some(hist()),
+                release_notes: Some(vec![
+                    ReleaseNote {
+                        version: "2.0.0".into(),
+                        summary: "修复了安装路径解析".into(),
+                    },
+                    ReleaseNote {
+                        version: "9.9.9".into(),
+                        summary: "不在 history 的摘要".into(),
+                    },
+                ]),
+                ..Default::default()
+            },
+        )]));
+        let snap = state.snapshot();
+        let written = snap.tools[0].tool.version_history.clone().unwrap();
+        assert_eq!(written[0].summary.as_deref(), Some("修复了安装路径解析"));
+        assert_eq!(written[1].summary, None, "没匹配上就留空，不串行");
+        assert!(
+            !written
+                .iter()
+                .any(|p| p.summary.as_deref() == Some("不在 history 的摘要")),
+            "不在 history 的版本摘要被丢弃"
+        );
+
+        // 第二轮：拉取缺席（release_notes=None，限流/无 release）→ 同版
+        // 旧摘要保旧（description/license 同语义，不拿"没查到"抹掉已知）
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                latest: Some("2.0.0".into()),
+                history: Some(hist()),
+                release_notes: None,
+                ..Default::default()
+            },
+        )]));
+        let snap = state.snapshot();
+        let kept = snap.tools[0].tool.version_history.clone().unwrap();
+        assert_eq!(
+            kept[0].summary.as_deref(),
+            Some("修复了安装路径解析"),
+            "摘要缺席保旧"
+        );
+
+        // 404（确认不存在）：history 归 None，摘要没有载体——不构造
+        state.set_meta(HashMap::from([(
+            "npm:a:a".to_string(),
+            CliRegistryMeta {
+                release_notes: Some(vec![ReleaseNote {
+                    version: "2.0.0".into(),
+                    summary: "不该出现".into(),
+                }]),
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(
+            state.snapshot().tools[0].tool.version_history,
+            None,
+            "history 缺席时不为摘要构造时间线"
+        );
+    }
+
+    /// serde 旧缓存兼容：version_history 条目无 summary 字段的 cli-cache.json
+    /// 反序列化不炸，summary 归 None（additive 增量的回归锁）
+    #[test]
+    fn old_history_without_summary_loads() {
+        let cache: store::CliCacheFile = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "tools": [{
+                    "key": "npm:a:a", "name": "a", "path": "/opt/homebrew/bin/a",
+                    "source": "npm", "package": "a", "version": "1.0.0",
+                    "version_history": [
+                        {"version": "2.0.0", "iso_time": "2026-09-20T00:00:00.000Z"}
+                    ],
+                    "attribution": {"kind": "unknown"}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let hist = cache.tools[0].version_history.as_ref().unwrap();
+        assert_eq!(hist[0].summary, None, "旧档条目 summary 归 None");
     }
 
     /// Tools×Projects 依赖索引的引擎侧挂载语义：used_by 由 dep_index 挂在
