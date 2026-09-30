@@ -114,26 +114,48 @@ async fn git_tags_latest(url: &str) -> Option<String> {
 /// ——`NOTERM_GITHUB_TOKEN`），per_page=30 封顶单次成本。**缺席语义**：404
 /// （仓库无 release）/403（限流）/网络失败/无一条可解析 → None——不失败不
 /// 重试，latest/history 的确定性答案不受累，摘要缺席不阻塞时间线。
+/// releases 拉取三态：Notes=拿到；Absent=404/网络/解析失败（缺席，不退避）；
+/// RateLimited=403（配额尽，调用方应退避一段时间再试）
+pub(crate) enum ReleasesOutcome {
+    Notes(Vec<noterm_engine::ReleaseNote>),
+    Absent,
+    RateLimited,
+}
+
 pub(crate) async fn github_release_notes(
     http: &reqwest::Client,
     api_base: &str,
     token: Option<&str>,
     repo: &str,
-) -> Option<Vec<noterm_engine::ReleaseNote>> {
+) -> ReleasesOutcome {
     let mut req = http
         .get(format!("{api_base}/repos/{repo}/releases?per_page=30"))
         .header("Accept", "application/vnd.github+json");
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }
-    let resp = req.send().await.ok()?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(_) => return ReleasesOutcome::Absent,
+    };
+    if resp.status().as_u16() == 403 {
+        return ReleasesOutcome::RateLimited;
+    }
     if !resp.status().is_success() {
-        return None;
+        return ReleasesOutcome::Absent;
     }
     // 有界读（与 releases/latest 同一上限）
-    let bytes = super::read_body_capped(resp).await.ok()?;
-    let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let releases = body.as_array()?;
+    let bytes = match super::read_body_capped(resp).await {
+        Ok(b) => b,
+        Err(_) => return ReleasesOutcome::Absent,
+    };
+    let body: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(b) => b,
+        Err(_) => return ReleasesOutcome::Absent,
+    };
+    let Some(releases) = body.as_array() else {
+        return ReleasesOutcome::Absent;
+    };
     let notes = releases
         .iter()
         // prerelease 不进摘要（与最新版判定的既有语义对齐）
@@ -145,7 +167,11 @@ pub(crate) async fn github_release_notes(
             })
         })
         .collect::<Vec<_>>();
-    if notes.is_empty() { None } else { Some(notes) }
+    if notes.is_empty() {
+        ReleasesOutcome::Absent
+    } else {
+        ReleasesOutcome::Notes(notes)
+    }
 }
 
 /// release body → 单行摘要：首个非空行，剥离 markdown 链接语法

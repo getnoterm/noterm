@@ -110,6 +110,15 @@ Handy for end-to-end checks without touching the UI:
 NOTERM_SEED_DEMO=1 pnpm tauri:dev   # seed a demo project and auto-start it
 ```
 
+Optional environment variables:
+
+- `NOTERM_GITHUB_TOKEN` — a GitHub personal access token for the CLI tools
+  domain. Raises the unauthenticated GitHub API quota (60 req/h, shared by
+  version checks and release-note summaries) to 5,000 req/h; useful when you
+  track many git-hosted tools. No scopes required for public repos.
+- `NOTERM_API_PORT` — override the local API port (default `19858`).
+
+
 ## Architecture
 
 ```

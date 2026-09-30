@@ -651,17 +651,6 @@ async function revealDetail() {
   }
 }
 
-async function copyDetailPath() {
-  const path = activeSnapshot.value?.config.path
-  if (!path) return
-  try {
-    // 菜单点击即确认：静默复制
-    await writeText(path)
-  } catch (e) {
-    notify("error", t("common.copyFailed", { error: String(e) }))
-  }
-}
-
 /** 详情页删除：系统原生确认（warning），确认后移除。
  *  成功就地（详情关闭即结果，历史进系统日志）；失败保留 toast 同列表删除 */
 async function requestDeleteDetail() {
@@ -1090,12 +1079,19 @@ function onGlobalKeydown(e: KeyboardEvent) {
     // ⌘O 打开已有项目（与 ＋ 菜单同管线：系统目录选择器 → 自动识别 → 预填表单）
     e.preventDefault()
     void openExistingFolder()
-  } else if ((key === "p" || key === "t") && !e.altKey && !e.shiftKey) {
+  } else if (
+    (key === "p" || key === "t") &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !showAddDialog.value &&
+    !settingsOpen.value
+  ) {
     // ⌘P/⌘T 域切换（分段控制的快捷键镜像；工具栏两段的 :title 同步标注）。
     // WKWebView 里 ⌘P 打印/⌘T 新标签不适用但必须防默认（否则进系统打印
     // 面板）。与既有快捷键无冲突（前端 ⌘F/⌘N/⌘O，原生菜单 ⌘,/⌃⌘S/⌘1/⌘2）；
-    // 修饰键限定不带 ⌥/⇧（留给将来的变体）。详情态按下走 onSwitchDomain
-    // 既有收详情语义（详情态全屏，两域内容不能叠）
+    // 修饰键限定不带 ⌥/⇧（留给将来的变体）；弹层开着不切（⌘N/⌘O 同款
+    // 守卫——设置/新建面板开着在背后切域是视觉怪异）。详情态按下走
+    // onSwitchDomain 既有收详情语义（详情态全屏，两域内容不能叠）
     e.preventDefault()
     onSwitchDomain(key === "p" ? "projects" : "tools")
   }
@@ -1288,7 +1284,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @open-settings="settingsOpen = true"
       @set-view-form="setViewForm"
       @open-detail-terminal="openDetailTerminal"
-      @copy-detail-path="copyDetailPath"
       @delete-detail="requestDeleteDetail"
     />
 

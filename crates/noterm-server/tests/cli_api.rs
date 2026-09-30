@@ -373,7 +373,17 @@ async fn release_notes_flow_from_repository_field_to_history() {
         attribution: noterm_engine::Attribution::unknown(),
     };
     engine.seed_cli_tools([npm_tool("npm:noted:noted", "noted")]);
-    check_latest_once(&engine, &registry, None, true).await;
+    // 新 Registry 实例：上面第一批里 403 的仓库已把旧实例退避置位，
+    // 端到端段要验证的是正常链路（退避语义由上面的降级矩阵断言覆盖）
+    let fresh_registry = Arc::new(
+        Registry::with_bases(
+            format!("http://{addr}/npm"),
+            format!("http://{addr}/crates"),
+            format!("http://{addr}/formula"),
+        )
+        .with_github_api(format!("http://{addr}")),
+    );
+    check_latest_once(&engine, &fresh_registry, None, true).await;
     let snap = engine.cli_snapshot();
     let hist = snap.tools[0]
         .tool
