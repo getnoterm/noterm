@@ -165,10 +165,26 @@ test.describe("CLI 工具域", () => {
 
   test("卡片 ⟳ 只检查该工具", async ({ app }) => {
     const { page } = app
-    await page.locator("article", { hasText: "gh" }).locator(".control-btn").click()
+    await page
+      .locator("article", { hasText: "gh" })
+      .getByRole("button", { name: "检查更新", exact: true })
+      .click()
     const calls = await app.invoked()
     const checkCall = calls.find((c) => c.cmd === "cli_check_updates")
     expect(checkCall?.args).toEqual({ key: "brew:gh:gh" })
+  })
+
+  test("卡片更新钮：有新版本的工具先出更新钮，点击携带身份键", async ({ app }) => {
+    const { page } = app
+    // fixtures 里 gh 是 update_available（2.97.0 → 2.98.0）：更新钮在前
+    // （最高频动作）。精确匹配名称文本——hasText 会把归因行「由 Claude Code
+    // 安装」等其它卡片也命中
+    const ghCard = page.locator("article").filter({ has: page.getByText("gh", { exact: true }) })
+    await expect(ghCard.getByRole("button", { name: "更新", exact: true })).toBeVisible()
+    await ghCard.getByRole("button", { name: "更新", exact: true }).click()
+    const calls = await app.invoked()
+    const updateCall = calls.find((c) => c.cmd === "cli_run_action")
+    expect(updateCall?.args).toMatchObject({ key: "brew:gh:gh", action: "update" })
   })
 
   test("单工具检查 spinner 随事件回流清除（不靠 15s 兜底）", async ({ app }) => {

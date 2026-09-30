@@ -318,7 +318,7 @@ const breakablePath = computed(() =>
 
     <!-- 信息页签：双栏——左基础信息 fgrid（标签上值下两列网格 + 长值跨列收尾，
          阅读动线收在 ~700px），右「实时体检」栏（探活/资源曲线/进程树/动态，
-         见 DetailLiveRail，统一 300px） -->
+         见 DetailLiveRail，统一 410px） -->
     <div
       v-if="activeTab === 'info'"
       data-parity="detail-scroll"

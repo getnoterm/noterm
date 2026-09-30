@@ -180,7 +180,7 @@ function eventTime(tsMs: number): string {
 </script>
 
 <template>
-  <div class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3">
+  <div class="flex w-[410px] min-w-0 shrink-0 flex-col gap-3">
     <!-- ① 访问体检 -->
     <section class="rounded-[12px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
       <div class="mb-2 flex items-center gap-1.5">
@@ -234,7 +234,7 @@ function eventTime(tsMs: number): string {
         <InfoTip :text="resourceTip" end />
       </div>
       <template v-if="running">
-        <!-- 2×2 网格：CPU/内存各占一列，峰值/增量作次行——300px 栏内一行塞
+        <!-- 2×2 网格：CPU/内存各占一列，峰值/增量作次行——410px 栏内一行塞
              六段内容必然挤压折行（2026-09-21 截图实测），且溢出会把 rail 撑宽、
              连带详情页出现横向滚动 -->
         <!-- stat 块：标签行（含峰值/增量注记）在上、大数值在下——次行悬空

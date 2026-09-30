@@ -233,6 +233,44 @@ describe("CliToolsPane 渲染", () => {
     expect(api.cliSetUser).toHaveBeenCalledWith("npm:demo:demo", { note: "公司内部工具" })
   })
 
+  it("卡片更新钮：有新版本时先于检查钮出现，点击走 update 动作", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry()],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    // 更新钮在前（最高频动作），检查钮在后
+    const btns = wrapper.findAll(".control-btn")
+    expect(btns.length).toBe(2)
+    expect(btns[0].attributes("title")).toBe(t("cli.update"))
+    await btns[0].trigger("click")
+    await flushPromises()
+    expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "update")
+    wrapper.unmount()
+  })
+
+  it("卡片更新钮：无新版且无自配升级命令时不出（仅检查钮）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry({ status: "up_to_date" })],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const btns = wrapper.findAll(".control-btn")
+    expect(btns.length).toBe(1)
+    expect(btns[0].attributes("title")).toBe(t("cli.checkUpdates"))
+    wrapper.unmount()
+  })
+
   it("卡片 ⟳ 只检查该工具（携带身份键），不是全量", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
@@ -244,7 +282,7 @@ describe("CliToolsPane 渲染", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
-    const checkBtn = wrapper.find(".control-btn")
+    const checkBtn = wrapper.find('[title="检查更新"]')
     expect(checkBtn.exists()).toBe(true)
     await checkBtn.trigger("click")
     await flushPromises()
@@ -453,7 +491,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).toContain(t("cli.updating"))
-    const checkBtn = wrapper.find(".control-btn")
+    const checkBtn = wrapper.find('[title="检查更新"]')
     expect((checkBtn.element as HTMLButtonElement).disabled).toBe(true)
     wrapper.unmount()
   })
@@ -472,7 +510,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await new Promise((r) => setTimeout(r, 0))
 
     // 点卡片 ⟳：徽章位进入检测中
-    await wrapper.find(".control-btn").trigger("click")
+    await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
     expect(wrapper.text()).toContain(t("cli.checking"))
@@ -1509,7 +1547,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     await new Promise((r) => setTimeout(r, 0))
 
     // A 的手动检查（卡片 ⟳）：在跑、不落地
-    await wrapper.find(".control-btn").trigger("click")
+    await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
     expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("npm:demo:demo")
@@ -1556,7 +1594,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     await new Promise((r) => setTimeout(r, 0))
 
     // 手动检查失败：error toast 保留（点检查必须有可见反馈）
-    await wrapper.find(".control-btn").trigger("click")
+    await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(toasts.items).toHaveLength(1)
     expect(toasts.items[0].kind).toBe("error")
@@ -1600,7 +1638,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
       await flushPromises()
 
       // 手动检查不落地：15s 兜底熄火 + error toast
-      await wrapper.find(".control-btn").trigger("click")
+      await wrapper.find('[title="检查更新"]').trigger("click")
       await flushPromises()
       vi.advanceTimersByTime(15_000)
       await flushPromises()

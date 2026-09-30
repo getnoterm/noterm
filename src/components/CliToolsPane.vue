@@ -17,7 +17,7 @@
  * v6 详情页模式（2026-09-29 迁移定稿，参照 docs/design/v6/tools-agents.html）：
  * 页头 dheadrow 左列身份 + 右上动作行（对象级高频：更新/检查/Finder，
  * 图标+文字双编码）；信息块 fgrid（标签上值下两列网格，style.css 两域共用）；
- * 右栏 300px（动作输出/常用指令/帮助手册折叠卡）；TitleBar 详情态只留
+ * 右栏 410px=主栏 4:3（动作输出/常用指令/帮助手册折叠卡）；TitleBar 详情态只留
  * 返回/域分段/置顶 + ⋯（低频/破坏性/因状态而异）。
  */
 import {
@@ -1647,7 +1647,7 @@ defineExpose({
           </div>
         </section>
 
- <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言，统一 300px）：
+ <!-- 右栏 = 动作与制品区（对齐 DetailLiveRail 卡片语言，统一 410px（主:右=4:3））：
              动作输出 / 常用指令（可复制）/ 帮助手册（v6 自 TitleBar 迁入的折叠卡，
              按需执行 --help）。三样皆无时整栏不渲染，左表自然全宽 -->
         <aside
@@ -1656,7 +1656,7 @@ defineExpose({
             visibleActionLog ||
             selected.tool.path
           "
-          class="flex w-[300px] min-w-0 shrink-0 flex-col gap-3"
+          class="flex w-[410px] min-w-0 shrink-0 flex-col gap-3"
         >
           <!-- 动作输出（更新/卸载/自定义命令）：置顶——执行期是右栏最要紧的
                内容；执行中标题带 spinner，结束保留终态供回看 -->
@@ -1704,7 +1704,9 @@ defineExpose({
                 :key="row.label"
                 class="flex items-baseline gap-2"
               >
-                <span class="w-[34px] shrink-0 text-[11px] text-ink-muted">{{ row.label }}</span>
+                <!-- 标签不固定宽度：英文 "Upgrade"/"Uninstall" 在 34px 定宽里
+                     溢出压到命令文本上（真机反馈），改自然宽度+不收缩 -->
+                <span class="shrink-0 whitespace-nowrap text-[11px] text-ink-muted">{{ row.label }}</span>
                 <CopyValue :text="row.cmd" class="min-w-0 flex-1 break-all font-mono text-[12px] text-ink">
                   {{ row.cmd }}
                 </CopyValue>
@@ -1800,10 +1802,9 @@ defineExpose({
           <div>
             <div class="mb-3 flex items-start justify-between gap-2">
               <p data-parity="card-title" class="flex min-w-0 items-center gap-[5px] text-[14px] font-semibold text-ink" :title="entry.tool.path">
-                <!-- 置顶槽位：固定宽度，未置顶保留空位，名称不跳动 -->
-                <span class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                  <Pin v-if="entry.pinned" class="h-[11px] w-[11px] text-ink-muted" aria-hidden="true" />
-                </span>
+                <!-- 卡片网格内各行独立，置顶图标仅在置顶时出现（列表行的固定位
+                     是为跨行对齐，卡片没有跨行基线，空槽只会显得费解） -->
+                <Pin v-if="entry.pinned" class="h-[11px] w-[11px] shrink-0 text-ink-muted" aria-hidden="true" />
                 <span class="truncate">{{ entry.tool.name }}</span>
               </p>
               <span
@@ -1854,8 +1855,22 @@ defineExpose({
 
           <!-- 操作行：共享 .control-btn（v5 §6 中性钮）+ 归因（推断/未知不上卡）。
                归因到识别名录中的 Agent 时整段可点 → 跳该 Agent 详情（同域）；
-               .stop 防止触发卡片自身的进详情，静态观感与纯文本一致 -->
+               .stop 防止触发卡片自身的进详情，静态观感与纯文本一致。
+               有新版（或自配升级命令）先出更新钮——卡片上是该工具最高频动作；
+               检查次之。两钮不按状态着色（v5 铁律） -->
           <div class="flex items-center gap-2 pt-2.5">
+            <button
+              v-if="entry.status === 'update_available' || entry.update_cmd !== undefined"
+              type="button"
+              class="control-btn"
+              :disabled="store.runningActions[entry.tool.key] !== undefined"
+              :title="t('cli.update')"
+              tabindex="-1"
+              @click.stop="updateEntry(entry)"
+            >
+              <Loader2 v-if="store.runningActions[entry.tool.key] === 'update'" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <ArrowDownToLine v-else class="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
             <button
               type="button"
               class="control-btn"
