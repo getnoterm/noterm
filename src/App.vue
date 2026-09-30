@@ -1515,8 +1515,10 @@ function isBlankArea(el: HTMLElement | null): boolean {
                 ? t("status.selected", { n: selectedIds.length })
                 : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
           }}
+      <!-- 错误计数只在项目域（「无法启动」是项目语义；工具域无此状态，
+           点击后的 errorsOnly 筛选在工具域也没有可见效果） -->
       <button
-        v-if="errorCount > 0"
+        v-if="domain === 'projects' && errorCount > 0"
         type="button"
         tabindex="-1"
         class="ml-1.5 cursor-pointer font-medium transition-colors"
