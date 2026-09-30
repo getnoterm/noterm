@@ -75,7 +75,6 @@ const emit = defineEmits<{
   stopAll: []
   openSettings: []
   setViewForm: [form: "card" | "list"]
-  copyDetailPath: []
   /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
   openDetailTerminal: []
   deleteDetail: []
@@ -283,7 +282,6 @@ async function showDetailMoreMenu(e: MouseEvent) {
     ],
     (id) => {
       if (id === "terminal") emit("openDetailTerminal")
-      else if (id === "copy") emit("copyDetailPath")
       else if (id === "edit") emit("edit")
       else emit("deleteDetail")
     },

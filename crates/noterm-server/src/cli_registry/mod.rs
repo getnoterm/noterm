@@ -76,7 +76,8 @@ impl PackageMeta {
 /// 吃 {type,url} 对象的 url 与裸字符串、`git+https://` 前缀、`.git` 尾、
 /// 深路径截断（复用引擎 `parse_repo_url` 的宽容解析）；`git+ssh://` 剥前缀
 /// 后走同一解析。CNB/自建 host 与无 host 的 shorthand（"owner/repo"）不认
-/// ——前者无 releases API 可用，后者无法确认就是 GitHub
+/// ——前者无 releases API 可用，后者无法确认就是 GitHub；`github:owner/repo`
+/// 前缀 shorthand 例外（前缀本身即 GitHub 声明）
 pub(crate) fn github_repo_from_field(raw: &str) -> Option<String> {
     let mut url = raw.trim();
     // npm 常见 `git+https://` 与 `git+ssh://git@host:path` 前缀；剥掉 ssh://
@@ -88,11 +89,19 @@ pub(crate) fn github_repo_from_field(raw: &str) -> Option<String> {
         Some((noterm_engine::GitHostKind::GitHub, repo)) => Some(repo),
         _ => None,
     };
-    github(url).or_else(|| {
-        // scp-like 斜杠形 `git@github.com/o/r.git`：剥用户名前缀后按 URL 形
-        // 解析（冒号 SSH 形上面已原生接住，这里只兜斜杠变体）
-        url.strip_prefix("git@").and_then(github)
-    })
+    github(url)
+        .or_else(|| {
+            // scp-like 斜杠形 `git@github.com/o/r.git`：剥用户名前缀后按 URL 形
+            // 解析（冒号 SSH 形上面已原生接住，这里只兜斜杠变体）
+            url.strip_prefix("git@").and_then(github)
+        })
+        .or_else(|| {
+            // `github:owner/repo` shorthand：无 host 但前缀即 GitHub 声明，
+            // 直接按 owner/repo 收（仍走两段形态校验，单段/三段拒绝）
+            url.strip_prefix("github:")
+                .filter(|r| r.split('/').count() == 2 && !r.is_empty())
+                .map(|r| r.trim_end_matches(".git").to_string())
+        })
 }
 
 /// (版本, ISO 时间) 对 → 时间倒序、版本去重、截前 HISTORY_CAP 条的发布
@@ -167,6 +176,9 @@ pub struct Registry {
     brew_cask_base: String,
     github_api: String,
     github_token: Option<String>,
+    /// 403 限流后的退避截止：到期前整批跳过 releases 拉取（烧配额无意义），
+    /// 跳过=缺席（保旧在上层）；实例级状态而非全局静态（测试天然隔离）
+    releases_backoff: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl Default for Registry {
@@ -188,6 +200,7 @@ impl Registry {
             brew_cask_base: env_or("NOTERM_BREW_CASK_API", "https://formulae.brew.sh/api/cask"),
             github_api: env_or("NOTERM_GITHUB_API", "https://api.github.com"),
             github_token: std::env::var("NOTERM_GITHUB_TOKEN").ok(),
+            releases_backoff: std::sync::Mutex::new(None),
         }
     }
 
@@ -206,6 +219,7 @@ impl Registry {
             brew_base,
             github_api: "https://api.github.com".into(),
             github_token: None,
+            releases_backoff: std::sync::Mutex::new(None),
         }
     }
 
@@ -276,6 +290,15 @@ impl Registry {
     /// 404（无 release）/403（限流）/其他失败 → 该批条目 release_notes=None
     /// ——不失败不重试，latest/history 的确定性答案不受累（上层无感）。
     async fn attach_release_notes(&self, out: &mut HashMap<String, Option<PackageMeta>>) {
+        // 403 退避期内整批跳过：继续发只会烧配额且注定缺席（保旧在上层）
+        if self
+            .releases_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|until| std::time::Instant::now() < until)
+        {
+            return;
+        }
         // 去重的仓库清单：只拉至少被一个"有 history"条目指向的仓库
         let mut seen = std::collections::HashSet::new();
         let repos: Vec<String> = out
@@ -295,6 +318,7 @@ impl Registry {
         // 单源内并发上限与注册表查询同纪律（CONCURRENCY=4），对 GitHub 礼貌
         let mut set = tokio::task::JoinSet::new();
         let mut notes: HashMap<String, Vec<noterm_engine::ReleaseNote>> = HashMap::new();
+        let mut rate_limited = false;
         for repo in repos {
             let http = self.http.clone();
             let api = self.github_api.clone();
@@ -305,15 +329,36 @@ impl Registry {
                 (repo, found)
             });
             while set.len() >= CONCURRENCY {
-                if let Some(Ok((repo, Some(found)))) = set.join_next().await {
-                    notes.insert(repo, found);
+                if let Some(Ok((repo, outcome))) = set.join_next().await {
+                    match outcome {
+                        githost::ReleasesOutcome::Notes(found) => {
+                            notes.insert(repo, found);
+                        }
+                        githost::ReleasesOutcome::RateLimited => rate_limited = true,
+                        githost::ReleasesOutcome::Absent => {}
+                    }
                 }
             }
         }
         while let Some(joined) = set.join_next().await {
-            if let Ok((repo, Some(found))) = joined {
-                notes.insert(repo, found);
+            if let Ok((repo, outcome)) = joined {
+                match outcome {
+                    githost::ReleasesOutcome::Notes(found) => {
+                        notes.insert(repo, found);
+                    }
+                    githost::ReleasesOutcome::RateLimited => rate_limited = true,
+                    githost::ReleasesOutcome::Absent => {}
+                }
             }
+        }
+        if rate_limited {
+            // 退避 10 分钟：未认证配额按小时计，短退避只是礼貌性止血，
+            // 到期后自动恢复（缺席期间旧摘要保旧）
+            *self
+                .releases_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(600));
         }
         // 按 history 版本交集过滤进各条目；交集为空 → None（缺席）
         for meta in out.values_mut().flatten() {
@@ -441,5 +486,38 @@ mod tests {
         assert_eq!(f("owner/repo"), None);
         assert_eq!(f(""), None);
         assert_eq!(f("https://github.com"), None);
+        // `github:` 前缀 shorthand：前缀即 GitHub 声明，两段形态才收
+        assert_eq!(f("github:owner/repo").as_deref(), Some("owner/repo"));
+        assert_eq!(f("github:owner/repo.git").as_deref(), Some("owner/repo"));
+        assert_eq!(f("github:owner"), None, "单段拒绝");
+        assert_eq!(f("github:owner/repo/extra"), None, "三段拒绝");
+    }
+    /// 403 退避期内 attach 整批跳过：不发请求、条目摘要保持缺席（不发网络，
+    /// 早退路径本身即是被测行为）
+    #[tokio::test]
+    async fn releases_backoff_skips_entire_batch() {
+        let reg = Registry::default();
+        *reg.releases_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(600));
+        let mut out: HashMap<String, Option<PackageMeta>> = HashMap::from([(
+            "noted".to_string(),
+            Some(PackageMeta {
+                version: "9.9.9".into(),
+                description: None,
+                license: None,
+                github_repo: Some("o/notes".into()),
+                history: Some(vec![noterm_engine::VersionPoint {
+                    version: "9.9.9".into(),
+                    iso_time: "2026-01-01T00:00:00Z".into(),
+                    summary: None,
+                }]),
+                release_notes: None,
+            }),
+        )]);
+        reg.attach_release_notes(&mut out).await;
+        let meta = out.get("noted").cloned().flatten().unwrap();
+        assert!(meta.release_notes.is_none(), "退避期内摘要保持缺席");
     }
 }
