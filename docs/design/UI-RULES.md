@@ -105,7 +105,7 @@
 3. **tooltip 分法**（§5）、**动效曲线**（§5）、**反馈语言**（§4）三问。
 4. **截图基准**：新页面关键形态进 `e2e/app.spec.ts`（`toHaveScreenshot`），重建基准 `pnpm test:e2e:base`。
 5. **菜单/动作**：域语义检查（§1）；对象级高频进详情页头动作行、低频/破坏性收 ⋯ 菜单（§3.1）。
-6. **遮罩浮层**：`bg-overlay` + `backdrop-blur-[2px]`（ConfirmDialog 配方）；v5 内容 token 全是半透明色，**覆盖式浮层改互斥渲染**，否则透出下层叠字。
+6. **遮罩浮层**：`bg-overlay` + `backdrop-blur-[2px]`（ConfirmDialog 配方）；内容层已实色（2026-09-30 对齐 apple-design：材质只给工具栏/侧栏），但**侧栏与材质层之上仍遵守半透不叠字**——覆盖到侧栏的浮层改互斥渲染。
 7. 全套验证：`pnpm lint && pnpm check:ts && pnpm test:web && pnpm test:e2e`。
 
 ## 8. 实现层已知坑（速查，详版见 AGENTS.md）
@@ -115,5 +115,5 @@
 - `view-transition-name` 创建独立 stacking context，容器层级要自己扛。
 - 侧栏键盘导航条目必须带 `data-nav-key`，否则游标断链。
 - 滚动容器顶部 mask 渐隐必须落在 padding 上（`pt-[10px]`），否则静置时吃掉第一行。
-- `--nt-bg-*` 内容层 token 是半透明（vibrancy），叠加层必须有实底或改互斥渲染。
+- `--nt-bg-*` 分层：内容/卡片/面板已实色（2026-09-30 起），**bg-sidebar 仍是半透明材质**（材质只给工具栏/侧栏/浮层）——叠在侧栏上的内容必须有实底或互斥渲染。
 - WKWebView：原生 title 不渲染（→ .nt-tip）；鼠标点击按钮不保证落焦（→ 显式 focus）。

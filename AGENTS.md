@@ -77,7 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 权威规范：`docs/design/v5/DESIGN-SPEC.md`（视觉，随版本演进）+ `docs/design/UI-RULES.md`（交互与实现，跨版本；含一致性自检清单）。以下为速查摘要，冲突时以两份文档为准。
 
 - **双主题**：语义色全走 `src/style.css` 的 `--nt-*` CSS 变量（light + `prefers-color-scheme: dark` 覆盖），`@theme inline` 映射成 Tailwind token——写界面只用语义 token（`bg-card-bg` / `text-ink-secondary` / `border-hairline` / `bg-fill` 等），**禁止新增 `black/xx`、`#0071e3` 这类硬编码**；基于变量的 token 不要用 `/alpha` 修饰符（编译成 color-mix，macOS 13.0 的 Safari 16.1 不支持），需要透明度变体时在 style.css 定义专用变量。
-- 分层背景：window（沟槽）/ sidebar（侧栏岛）/ content（内容岛）/ card（卡片）/ panel（内嵌面板），加上 fill / fill-hover / fill-active（凹陷轨道与 hover 底）。
+- 分层背景：window/content（实色内容层）/ card（抬升面白）/ panel（分组底）为实色；**sidebar（侧栏+工具栏材质）保留半透明 vibrancy**（2026-09-30 对齐 apple-design：材质只给浮在内容之上的功能层）；fill / fill-hover / fill-active 为官方 gray-alpha 填充与 hover/按压系。
 - 系统字体栈 `-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif`；基准 `text-[13px]`；mono 栈 `"SF Mono", ui-monospace, Menlo`。层级靠字重和文本三级 token（ink / ink-secondary / ink-muted），不放大字号、不用全大写字距标签。
 - **边框一律 0.5px hairline**（`border-[0.5px] border-hairline`，hover 用 `hairline-strong`），禁 1px 实体灰边框与纯黑文本。
 - 五级圆角：控件/页签 `6px`、按钮/输入框 `8px`、**卡片/列表分组容器 `10px`**、浮层/菜单 `12px`、**模态窗口/大面板 `16px`**（2026-09-30 对齐 apple-design 刻度，含同心规则：内层 = 外层 − 内边距档）。

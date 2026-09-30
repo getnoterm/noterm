@@ -12,15 +12,16 @@
 
 /* ---------- 双主题变量 ---------- */
 :root {
-  /* 分层背景（v5 §2）：app 平铺底色（内容区无外框）、sidebar 侧栏浮岛、
-     card 卡片、panel 内嵌面板。红绿灯所在的侧栏岛是唯一常驻浮层。
-     毛玻璃（vibrancy sidebar 材质）：表面带 alpha 让系统模糊透出；
-     alpha 保持较高水位，小字号文本可读性优先 */
-  --nt-bg-window: rgba(251, 251, 252, 0.6);
+  /* 分层背景（2026-09-30 对齐 apple-design）：材质（半透明+系统模糊）只用于
+     浮在内容之上的功能层——工具栏/侧栏（bg-sidebar）；内容层用实色（规范
+     "内容层用实色"，与 Finder/System Settings 一致）。card=抬升面白、
+     panel=分组底。hairline 采用官方分隔线两档：透底 rgba(60,60,67,.29) 与
+     不透底 #C6C6C8（strong，用于窗口边/hover 边） */
+  --nt-bg-window: #fbfbfc;
   --nt-bg-sidebar: rgba(246, 246, 247, 0.55);
-  --nt-bg-content: rgba(251, 251, 252, 0.6);
-  --nt-bg-card: rgba(255, 255, 255, 0.78);
-  --nt-bg-panel: rgba(246, 246, 247, 0.6);
+  --nt-bg-content: #fbfbfc;
+  --nt-bg-card: #ffffff;
+  --nt-bg-panel: #f6f6f7;
   --nt-accent-soft: rgba(0, 0, 0, 0.08);
 
   /* 中性填充：凹陷轨道（搜索/页签/日志底）与 hover 底 */
@@ -31,9 +32,10 @@
   /* 表单/代码字段底（settings 页 kv 字段与代码块，settings.html --bg-field） */
   --nt-field: #ececed;
 
-  /* hairline：0.5px 细线（强变体给 hover 边/窗口边） */
-  --nt-hairline: rgba(0, 0, 0, 0.08);
-  --nt-hairline-strong: rgba(0, 0, 0, 0.16);
+  /* hairline：0.5px 官方分隔线（2026-09-30 对齐：透底 .29 / 不透底 strong）。
+     原 .08 是 v5 的超轻 web 风，实测低于官方分隔线可见度 3 倍以上 */
+  --nt-hairline: rgba(60, 60, 67, 0.29);
+  --nt-hairline-strong: #c6c6c8;
 
   /* 文本三级（apple-design 2026-09-30 校准）：muted 用 systemGray 的增强
      对比度浅色变体 #6C6C70（5.25:1，过 4.5 硬线）——默认变体 #8E8E93 是
@@ -89,11 +91,11 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --nt-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.4);
-    --nt-bg-window: rgba(30, 30, 30, 0.62);
+    --nt-bg-window: #1e1e1e;
     --nt-bg-sidebar: rgba(38, 38, 40, 0.55);
-    --nt-bg-content: rgba(30, 30, 30, 0.62);
-    --nt-bg-card: rgba(44, 44, 46, 0.78);
-    --nt-bg-panel: rgba(38, 38, 40, 0.6);
+    --nt-bg-content: #1e1e1e;
+    --nt-bg-card: #2c2c2e;
+    --nt-bg-panel: #262628;
     --nt-accent-soft: rgba(255, 255, 255, 0.12);
 
     --nt-fill: rgba(120, 120, 128, 0.32);
@@ -102,8 +104,8 @@
 
     --nt-field: #2f2f31;
 
-    --nt-hairline: rgba(255, 255, 255, 0.08);
-    --nt-hairline-strong: rgba(255, 255, 255, 0.16);
+    --nt-hairline: rgba(84, 84, 88, 0.65);
+    --nt-hairline-strong: #38383a;
 
     --nt-ink: #f5f5f7;
     --nt-ink-secondary: #c7c7cc;
@@ -144,21 +146,14 @@
      摘除 vibrancy）：分层背景与 HUD 全部实色化，模糊整体禁用——用户显式要求
      降低合成开销。色值 = 各 token 去掉 alpha 的不透明底 */
   :root.reduce-transparency {
-    --nt-bg-window: #fbfbfc;
+    /* 内容层已实色，仅剩侧栏材质需要实色化 */
     --nt-bg-sidebar: #f6f6f7;
-    --nt-bg-content: #fbfbfc;
-    --nt-bg-card: #ffffff;
-    --nt-bg-panel: #f6f6f7;
     --nt-hud: #1d1d1f;
     --nt-toast: #1d1d1f;
   }
   @media (prefers-color-scheme: dark) {
     :root.reduce-transparency {
-      --nt-bg-window: #1e1e1e;
       --nt-bg-sidebar: #262628;
-      --nt-bg-content: #1e1e1e;
-      --nt-bg-card: #2c2c2e;
-      --nt-bg-panel: #262628;
       --nt-hud: #303032;
       --nt-toast: #303032;
     }
