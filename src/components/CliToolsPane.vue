@@ -1548,16 +1548,18 @@ defineExpose({
             class="mt-5"
           >
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.mcpMounts") }}</h3>
-            <div
-              v-if="(selected.tool.mcp_servers?.length ?? 0) > 0"
-              class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg"
-            >
+            <!-- 无填充列表（2026-09-30 detail-fix 裁定）：行间只用发丝线、
+                 与左栏字段区同一套处理——灰底框堆叠让 Commands 失去强调；
+                 图标 = 16px 小符号位，不再整行色块 -->
+            <div v-if="(selected.tool.mcp_servers?.length ?? 0) > 0">
               <div
                 v-for="server in selected.tool.mcp_servers ?? []"
                 :key="server"
-                class="flex items-center gap-[6px] border-b-[0.5px] border-hairline px-4 py-2 last:border-b-0"
+                class="flex items-center gap-2.5 border-b-[0.5px] border-hairline py-2.5 last:border-b-0"
               >
-                <Package class="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
+                <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-panel-bg" aria-hidden="true">
+                  <Package class="h-2.5 w-2.5 text-ink-muted" />
+                </span>
                 <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{{ server }}</span>
                 <span
                   v-if="server === 'noterm'"
@@ -1636,15 +1638,12 @@ defineExpose({
                不留引导语 -->
           <div v-if="selected.tool.agent_confidence != null" class="mt-5">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.installedByAgent") }}</h3>
-            <div
-              v-if="installedByAgent.length > 0"
-              class="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-panel-bg"
-            >
+            <div v-if="installedByAgent.length > 0">
               <button
                 v-for="e in installedByAgent"
                 :key="e.tool.key"
                 type="button"
-                class="focus-ring flex w-full min-w-0 cursor-pointer items-baseline gap-3 border-b-[0.5px] border-hairline px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
+                class="focus-ring flex w-full min-w-0 cursor-pointer items-baseline gap-3 border-b-[0.5px] border-hairline py-2.5 text-left transition-colors last:border-b-0 hover:bg-fill-hover"
                 :title="e.tool.name"
                 @click="openToolDetail(e.tool.key)"
               >
@@ -1729,10 +1728,10 @@ defineExpose({
           <!-- 帮助手册折叠卡（v6：自 TitleBar 📖 迁入右栏）：点击实时执行
                --help → -h → help 三通道拉全文（不缓存，重开重拉），再点收起；
                无路径的 pending 存根不给入口 -->
-          <section
-            v-if="selected.tool.path"
-            class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3"
-          >
+          <!-- 长内容、低频查阅的辅助信息（2026-09-30 detail-fix 裁定）：
+               不用卡片容器——顶部分隔线 + 小标题，正文直铺页面背景，
+               消除"灰底里套灰底"；整页唯一强调容器留给常用指令 -->
+          <section v-if="selected.tool.path" class="border-t-[0.5px] border-hairline pt-3">
             <button
               type="button"
               class="focus-ring -mx-1 flex w-[calc(100%+8px)] items-center gap-1.5 rounded-[6px] px-1 py-0.5 text-left"
@@ -1755,7 +1754,7 @@ defineExpose({
             </button>
             <div
               v-if="helpManual && !helpManual.loading"
-              class="mt-2 max-h-72 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-ink-secondary select-text"
+              class="mt-2 max-h-72 overflow-y-auto font-mono text-[11.5px] leading-[1.7] break-words whitespace-pre-wrap text-ink select-text"
             >
               <template v-if="helpManual.failed">{{ t("cli.helpUnavailable") }}</template>
               <template v-else>{{ helpManual.text }}</template>
