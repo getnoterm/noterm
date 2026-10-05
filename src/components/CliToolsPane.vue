@@ -54,6 +54,7 @@ import { api } from "@/lib/commands"
 import { type MessageKey, t } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
+import { useGallerySelection } from "@/lib/useGallerySelection"
 import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
@@ -95,6 +96,8 @@ const emit = defineEmits<{
    *  切项目域并开该项目详情（瞬时落位，不引入新形变命名）。载荷带稳定
    *  id（跳转键）+ name（展示）；旧档形态 id 缺省，App 回落按名解析 */
   "open-project": [project: UsedByProject]
+  /** 列表选中数（App 状态栏「已选 n 项」镜像项目域；pane 卸载时上报 0） */
+  "selection-change": [count: number]
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
@@ -151,6 +154,166 @@ const filtered = computed(() => {
   }
   return list
 })
+
+// ---------- 列表多选与键盘导航（Finder 惯例，对齐项目画廊的区域模型） ----------
+// 复用 useGallerySelection 纯状态机（行序 = 当前筛选结果）；工具域自包含裁定
+// 不变——选择/游标/区域激活态都在 pane 内，不与项目画廊共享任何状态。
+// 行内按钮 tabindex=-1（点击照常），键盘路径 = 方向键移动 + Enter 进详情
+const {
+  selectedIds: listSelectedIds,
+  focusedId: listCursorId,
+  isSelected,
+  clearSelection,
+  toggleSelect,
+  rangeSelectTo,
+  selectAllRows,
+  selectSingle,
+} = useGallerySelection(() => filtered.value.map((e) => e.tool.key))
+
+/** 区域激活态（单一信号量，纪律与 App 画廊 galleryFocused 一致，详见
+ *  AGENTS.md 焦点链已知坑）：写点仅三处事实信号——document 按压落点、
+ *  focusin 落点、区域 keydown 到达；窗口级失焦由祖先类 app-window-blurred
+ *  的 CSS 兜底置灰。监听器随 pane 挂载/卸载，只在工具域在场 */
+const toolsFocused = ref(true)
+
+/** 带选中按压空白：按压期间选中保持灰、松手清除（防闪强调色，画廊同款） */
+const pressSuppress = ref(false)
+/** 鼠标按压期间进入的容器焦点不做"首项落位"（防按下瞬间首卡闪现选中态） */
+let mousePressInRegion = false
+
+function onDocPointerdown(e: PointerEvent) {
+  const el = e.target as HTMLElement | null
+  const inRegion = !!el?.closest("[data-tools-region]")
+  toolsFocused.value = inRegion
+  if (inRegion) mousePressInRegion = true
+  // 仅左键：右键菜单期间选中应保持原色
+  pressSuppress.value =
+    e.button === 0 && inRegion && isBlankArea(el) && listSelectedIds.value.length > 0
+}
+
+function onDocFocusin(e: FocusEvent) {
+  const el = e.target
+  if (el instanceof HTMLElement) toolsFocused.value = !!el.closest("[data-tools-region]")
+}
+
+function resetMousePressFlag() {
+  mousePressInRegion = false
+}
+
+/** 按压被系统打断（无 click 跟随）：按压期状态全部复位 */
+function cancelPressState() {
+  mousePressInRegion = false
+  pressSuppress.value = false
+}
+
+/** 清单区键盘（区域模型，画廊同款）：pane 根持有 tabindex，方向键/⌘A/Enter
+ *  只在焦点位于本区域时生效；详情态/弹层开着时键盘语境归后者。空格无动作
+ *  （启停类动词在工具域无对应物），Delete 不绑——卸载/删除按 §3.1 动作归位
+ *  只从 ⋯ 菜单/右键菜单进（两步确认入口不旁路） */
+function onToolsKeydown(e: KeyboardEvent) {
+  if (selected.value || attrFixOpen.value || uninstallTarget.value || removeTarget.value) return
+  // 键盘到达容器 = 区域持有键盘语境（WebKit 点击非聚焦骨架可能不移走焦点）
+  toolsFocused.value = true
+  const keys = filtered.value.map((x) => x.tool.key)
+  if (keys.length === 0) return
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+    e.preventDefault()
+    selectAllRows()
+    return
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+
+  // 方向键四向：卡片网格按实际列数折行，列表视图仅上下
+  if (e.key.startsWith("Arrow")) {
+    e.preventDefault()
+    let cols = 1
+    if (props.viewForm === "card") {
+      const grid = document.querySelector("[data-tools-grid]")
+      cols = Math.max(
+        1,
+        grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length : 3,
+      )
+    }
+    if (props.viewForm === "list" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return
+    const cur = keys.indexOf(listCursorId.value ?? listSelectedIds.value.at(-1) ?? "")
+    let next = cur < 0 ? 0 : cur
+    if (e.key === "ArrowRight") next = Math.min(cur + 1, keys.length - 1)
+    if (e.key === "ArrowLeft") next = Math.max(cur - 1, 0)
+    if (e.key === "ArrowDown") next = Math.min(cur + cols, keys.length - 1)
+    if (e.key === "ArrowUp") next = Math.max(cur - cols, 0)
+    const key = keys[next]
+    selectSingle(key)
+    document.querySelector(`[data-row-id="${key}"]`)?.scrollIntoView({ block: "nearest" })
+    return
+  }
+  if (e.key === "Enter") {
+    const key = listCursorId.value
+    if (key && keys.includes(key)) {
+      e.preventDefault()
+      void openDetail(key)
+    }
+  }
+}
+
+/** 区域获得焦点的落点（区域模型，画廊同款）：行内落点选中该行；鼠标按压
+ *  产生的容器焦点不动选择（选中交给随后的 click 语义）；Tab 进区无选中时
+ *  落到方向键游标残留位置，否则第一项 */
+function onToolsFocusin(e: FocusEvent) {
+  if (selected.value || attrFixOpen.value || uninstallTarget.value || removeTarget.value) return
+  const row = (e.target as HTMLElement | null)?.closest("[data-row-id]")
+  if (row instanceof HTMLElement) {
+    const key = row.dataset.rowId
+    if (key && !isSelected(key)) selectSingle(key)
+    return
+  }
+  if (mousePressInRegion) {
+    mousePressInRegion = false // 消费掉：本次容器焦点由鼠标按压带出
+    return
+  }
+  if (listSelectedIds.value.length > 0) return
+  const keys = filtered.value.map((x) => x.tool.key)
+  const key = listCursorId.value && keys.includes(listCursorId.value) ? listCursorId.value : keys[0]
+  if (key) selectSingle(key)
+}
+
+/** 点击语义（Finder 惯例，项目画廊同款）：Cmd/Ctrl 加减选、Shift 范围选、
+ *  普通点击进详情 */
+function onRowClick(entry: CliEntry, e: MouseEvent) {
+  if (e.metaKey || e.ctrlKey) {
+    toggleSelect(entry.tool.key)
+    return
+  }
+  if (e.shiftKey) {
+    rangeSelectTo(entry.tool.key)
+    return
+  }
+  void openDetail(entry.tool.key)
+}
+
+/** 区域点击：行点击把焦点拉回区域（WKWebView 点击后焦点可能留在 body，
+ *  方向键就到不了区域 keydown，AGENTS.md 四坑）；空白点击清多选——骨架
+ *  区域（侧栏/工具栏）不经此（App 级监听同款语义：保留选中转灰） */
+function onPaneClick(e: MouseEvent) {
+  const el = e.target as HTMLElement | null
+  if (!el) return
+  // 按压收尾：解除防闪置灰（空白清除同帧生效）
+  pressSuppress.value = false
+  if (el.closest("[data-row-id]")) {
+    const region = e.currentTarget as HTMLElement
+    if (!region.contains(document.activeElement)) region.focus()
+    return
+  }
+  if (selected.value || listSelectedIds.value.length === 0) return
+  if (e.metaKey || e.ctrlKey || e.shiftKey) return
+  if (el.closest("button, a, input, textarea, label, dialog, .modal-panel, .float-panel")) return
+  clearSelection()
+}
+
+/** 按压目标是否为空白区（非行/按钮/输入等交互元素） */
+function isBlankArea(el: HTMLElement | null): boolean {
+  return !el?.closest("[data-row-id], button, a, input, textarea, label")
+}
 
 /** 版本后缀措辞按可查性分流：有更新源或配了检查命令 → "未检查"（可查
  *  而未查）；两者皆无 → "未知"（无源可查，永远查不了——自写脚本/无上游
@@ -607,6 +770,9 @@ function openSelectedTerminal() {
  *  （禁用比消失诚实——看得见"有这能力但此刻不可用"） */
 async function onToolContext(entry: CliEntry) {
   const key = entry.tool.key
+  // 右键未选中的行：选择重置为该行（Finder 惯例）。多选态下菜单仍作用于
+  // 被右键的条目——批量动作未开，菜单内容不随多选切换
+  if (!isSelected(key)) selectSingle(key)
   const canUpdate =
     entry.update_cmd !== undefined ||
     (entry.status === "update_available" && actionSupported(entry.tool))
@@ -937,9 +1103,12 @@ const detailCtx = computed(() => {
   }
 })
 watch(detailCtx, (v) => emit("detail-change", v))
+// 列表选中数上报（App 状态栏）；卸载（域切走）时归零
+watch(listSelectedIds, (v) => emit("selection-change", v.length))
 // 组件卸载（域切走）时语境残留会让 TitleBar 卡在详情态；兜底定时器一并清
 onUnmounted(() => {
   emit("detail-change", null)
+  emit("selection-change", 0)
   clearTimeout(checkingKeyTimer)
 })
 
@@ -1058,6 +1227,10 @@ const transitioningKey = ref<string | null>(null)
 async function openDetail(key: string) {
   if (selectedKey.value) return
   noteEditing.value = false
+  // 进入详情即离开列表语境：清空多选；游标留在本次打开的行上——
+  // 返回清单后 Tab 回区，落位指向用户看过的行（画廊同款）
+  clearSelection()
+  listCursorId.value = key
   transitioningKey.value = key
   await nextTick()
   await withViewTransition(() => {
@@ -1125,8 +1298,20 @@ function onWindowKeydown(e: KeyboardEvent) {
     void closeDetail()
   }
 }
-onMounted(() => window.addEventListener("keydown", onWindowKeydown))
-onBeforeUnmount(() => window.removeEventListener("keydown", onWindowKeydown))
+onMounted(() => {
+  window.addEventListener("keydown", onWindowKeydown)
+  document.addEventListener("pointerdown", onDocPointerdown)
+  document.addEventListener("focusin", onDocFocusin)
+  window.addEventListener("pointerup", resetMousePressFlag)
+  window.addEventListener("pointercancel", cancelPressState)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onWindowKeydown)
+  document.removeEventListener("pointerdown", onDocPointerdown)
+  document.removeEventListener("focusin", onDocFocusin)
+  window.removeEventListener("pointerup", resetMousePressFlag)
+  window.removeEventListener("pointercancel", cancelPressState)
+})
 
 defineExpose({
   checkAll,
@@ -1149,9 +1334,20 @@ defineExpose({
 </script>
 
 <template>
-  <!-- tabindex 保留作空白点击的焦点沉降（WKWebView 点非聚焦骨架时落最近可
-       聚焦祖先，避免丢回 body 死键）；Esc 走 window 级 onWindowKeydown -->
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none" tabindex="0">
+  <!-- 区域键盘模型（对齐项目画廊）：pane 根持有 tabindex + data-tools-region，
+       方向键/⌘A/Enter 只在焦点位于本区域时生效；gallery-unfocused/is-pressing
+       复用画廊的失焦置灰/防闪类（CSS 按 [data-row-id] 行的 is-selected/
+       row-selected 生效，与项目域同一套视觉语言）。Esc 走 window 级
+       onWindowKeydown -->
+  <div
+    data-tools-region
+    tabindex="0"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none"
+    :class="{ 'gallery-unfocused': !toolsFocused, 'is-pressing': pressSuppress }"
+    @keydown="onToolsKeydown"
+    @focusin="onToolsFocusin"
+    @click="onPaneClick"
+  >
     <!-- 工具详情：与清单互斥渲染（对齐 App 画廊↔ServiceDetail 模式）——
          内容层 token 是 vibrancy 半透明色，叠加式浮层会把清单透出来叠字，
          必须让清单卸载、详情独占文档流。形变锚点 .vt-cli-card 与卡片同组，
@@ -1788,12 +1984,17 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 卡片网格（规格对齐 ProjectCard：150px 等高、hairline、hover 只加阴影加深边） -->
+    <!-- 卡片网格（规格对齐 ProjectCard：150px 等高、hairline、hover 只加阴影加深边）。
+         区域键盘模型：卡片自身不可聚焦（画廊同款），方向键经 pane 根游标选中，
+         Enter 进详情；⌘/⇧ 点击多选，普通点击进详情 -->
     <div
       v-else-if="props.viewForm === 'card'"
       class="@container min-h-0 flex-1 overflow-y-auto p-3 [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
     >
-      <div class="grid grid-cols-1 gap-3.5 @[460px]:grid-cols-2 @[720px]:grid-cols-3">
+      <div
+        data-tools-grid
+        class="grid grid-cols-1 gap-3.5 @[460px]:grid-cols-2 @[720px]:grid-cols-3"
+      >
         <article
           v-for="entry in filtered"
           :key="entry.tool.key"
@@ -1802,13 +2003,11 @@ defineExpose({
           :class="[
             entry.status === 'ignored' ? 'opacity-55' : '',
             transitioningKey === entry.tool.key ? 'vt-cli-card' : '',
+            isSelected(entry.tool.key) ? 'is-selected' : '',
           ]"
           :aria-label="entry.tool.name"
-          role="button"
-          tabindex="0"
-          @click="openDetail(entry.tool.key)"
-          @keydown.enter.self="openDetail(entry.tool.key)"
-          @keydown.space.self.prevent="openDetail(entry.tool.key)"
+          :data-row-id="entry.tool.key"
+          @click="onRowClick(entry, $event)"
           @contextmenu.prevent.stop="onToolContext(entry)"
         >
           <div>
@@ -1921,22 +2120,29 @@ defineExpose({
         <span class="w-[110px] shrink-0">{{ t("cli.colInstaller") }}</span>
       </div>
       <!-- pt-[10px]：mask 顶部 10px 渐隐要落在 padding 上——否则静置时第一行
-           被渐隐吃掉一截（2026-09-21 真机验收）；滚动时行穿过渐隐带效果不变 -->
-      <div class="min-h-0 flex-1 overflow-y-auto pt-[10px] [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]">
+           被渐隐吃掉一截（2026-09-21 真机验收）；滚动时行穿过渐隐带效果不变。
+           listbox + aria-activedescendant 跟随键盘游标（对齐项目列表） -->
+      <div
+        class="min-h-0 flex-1 overflow-y-auto pt-[10px] [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
+        role="listbox"
+        :aria-label="t('cli.ariaList')"
+        :aria-activedescendant="listCursorId ? `cli-row-${listCursorId}` : undefined"
+      >
         <div
           v-for="entry in filtered"
+          :id="`cli-row-${entry.tool.key}`"
           :key="entry.tool.key"
           class="mx-3 my-[2px] flex cursor-pointer items-center gap-4 rounded-[8px] py-[10px] pl-3 pr-4 hover:bg-fill-active"
           :class="[
             entry.status === 'ignored' ? 'opacity-55' : '',
             transitioningKey === entry.tool.key ? 'vt-cli-card' : '',
+            isSelected(entry.tool.key) ? 'row-selected' : '',
           ]"
-          role="button"
+          role="option"
           :aria-label="entry.tool.name"
-          tabindex="0"
-          @click="openDetail(entry.tool.key)"
-          @keydown.enter.self="openDetail(entry.tool.key)"
-          @keydown.space.self.prevent="openDetail(entry.tool.key)"
+          :aria-selected="isSelected(entry.tool.key)"
+          :data-row-id="entry.tool.key"
+          @click="onRowClick(entry, $event)"
           @contextmenu.prevent.stop="onToolContext(entry)"
         >
           <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true">

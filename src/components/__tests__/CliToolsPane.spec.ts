@@ -289,9 +289,47 @@ describe("CliToolsPane 渲染", () => {
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
   })
 
-  it("Space 激活卡片（role=button 语义：不只 Enter）", async () => {
+  it("区域键盘：方向键移动游标选中（列表视图 role=option + aria-activedescendant）", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
-      tools: [entry()],
+      tools: [
+        entry(),
+        entry({ tool: { key: "s:a:a", name: "a" } }),
+        entry({ tool: { key: "c:b:b", name: "b" } }),
+      ],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "list" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const region = wrapper.find("[data-tools-region]")
+    const rows = wrapper.findAll("[data-row-id]")
+    expect(rows).toHaveLength(3)
+
+    // 首次 ArrowDown 落位第一行（游标空 → 0），再按到第二行
+    await region.trigger("keydown", { key: "ArrowDown" })
+    expect(rows[0].classes()).toContain("row-selected")
+    expect(rows[0].attributes("aria-selected")).toBe("true")
+    await region.trigger("keydown", { key: "ArrowDown" })
+    expect(rows[1].classes()).toContain("row-selected")
+    expect(rows[0].classes()).not.toContain("row-selected")
+    // 键盘游标随行推进（屏幕阅读器位置）
+    const listbox = wrapper.find('[role="listbox"]')
+    expect(listbox.attributes("aria-activedescendant")).toBe("cli-row-s:a:a")
+    // 列表视图左右键不消费（仅上下移动）
+    await region.trigger("keydown", { key: "ArrowRight" })
+    expect(rows[1].classes()).toContain("row-selected")
+  })
+
+  it("区域键盘：卡片网格方向键 + Enter 进详情（区域模型，卡片自身不可聚焦）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [
+        entry(),
+        entry({ tool: { key: "s:a:a", name: "a" } }),
+        entry({ tool: { key: "c:b:b", name: "b" } }),
+      ],
       seq: 1,
     } as CliSnapshot)
     const store = useCliToolsStore()
@@ -300,11 +338,82 @@ describe("CliToolsPane 渲染", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
+    // 区域模型：卡片不再是独立按钮（Tab 停靠点收敛到区域容器）
     const card = wrapper.find("article")
-    expect(card.attributes("role")).toBe("button")
-    await card.trigger("keydown", { key: " " })
+    expect(card.attributes("role")).toBeUndefined()
+    expect(card.attributes("tabindex")).toBeUndefined()
+
+    const region = wrapper.find("[data-tools-region]")
+    const cards = wrapper.findAll("article")
+    await region.trigger("keydown", { key: "ArrowRight" })
+    expect(cards[0].classes()).toContain("is-selected")
+    await region.trigger("keydown", { key: "ArrowRight" })
+    expect(cards[1].classes()).toContain("is-selected")
+    await region.trigger("keydown", { key: "ArrowLeft" })
+    expect(cards[0].classes()).toContain("is-selected")
+
+    // Enter 打开游标行详情；进入详情即清空列表选中
+    await region.trigger("keydown", { key: "Enter" })
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).toContain(t("cli.infoSource")) // Space 与 Enter 同路径进详情
+    expect(wrapper.text()).toContain(t("cli.infoSource"))
+    expect(wrapper.find("article").exists()).toBe(false)
+  })
+
+  it("⌘/⇧ 点击多选、⌘A 全选、空白点击清空（Finder 惯例）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [
+        entry(),
+        entry({ tool: { key: "s:a:a", name: "a" } }),
+        entry({ tool: { key: "c:b:b", name: "b" } }),
+      ],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const region = wrapper.find("[data-tools-region]")
+    const cards = wrapper.findAll("article")
+
+    // ⌘ 点击第二张：加减选该卡（不进详情）
+    await cards[1].trigger("click", { metaKey: true })
+    expect(cards[1].classes()).toContain("is-selected")
+    expect(cards[0].classes()).not.toContain("is-selected")
+    // ⇧ 点击第三张：从锚点（第二张）起范围选
+    await cards[2].trigger("click", { shiftKey: true })
+    expect(cards[1].classes()).toContain("is-selected")
+    expect(cards[2].classes()).toContain("is-selected")
+    // 选中数上报（App 状态栏消费）
+    expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([2])
+
+    // ⌘A 全选
+    await region.trigger("keydown", { key: "a", metaKey: true })
+    for (const c of cards) expect(c.classes()).toContain("is-selected")
+    expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([3])
+
+    // 点击区域空白（非行非按钮）清空多选
+    await region.trigger("click")
+    for (const c of cards) expect(c.classes()).not.toContain("is-selected")
+    expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([0])
+  })
+
+  it("右键未选中的行：选择重置为该行（Finder 惯例）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry(), entry({ tool: { key: "s:a:a", name: "a" } })],
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "list" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const rows = wrapper.findAll("[data-row-id]")
+    await rows[1].trigger("contextmenu")
+    expect(rows[1].classes()).toContain("row-selected")
+    expect(rows[0].classes()).not.toContain("row-selected")
   })
 
   it("归因 sheet：window 级 Esc 关闭 sheet，且不连带关掉详情", async () => {

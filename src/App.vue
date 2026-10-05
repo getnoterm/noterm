@@ -106,6 +106,10 @@ const sidebarVisible = computed(
   () => sidebarOpen.value && !activeSnapshot.value && !cliDetail.value,
 )
 
+/** 工具域列表选中数（CliToolsPane 上报；状态栏「已选 n 项」镜像项目域，pane
+ *  卸载时自清 0） */
+const cliSelectedCount = ref(0)
+
 function onCliDetailAction(
   id:
     | "uninstall"
@@ -940,7 +944,8 @@ function restoreRegionFocus() {
     stopAllPending.value
   )
     return
-  document.querySelector<HTMLElement>("[data-gallery-region]")?.focus()
+  // 两域的区域容器互斥挂载（画廊 / 工具清单），选中其一即当前域的键盘落点
+  document.querySelector<HTMLElement>("[data-gallery-region], [data-tools-region]")?.focus()
 }
 
 function closeDialog() {
@@ -1021,12 +1026,13 @@ async function batchAction(kind: "start" | "stop") {
 // ---------- 全局键盘快捷键（⌘F 聚焦搜索 / ⌘N 新建 / ⌘P⌘T 切域） ----------
 
 /** Tab 停靠点（区域模型）：搜索框 → 侧栏 → 卡片区。
- *  隐藏态侧栏有 inert 兜底；详情态搜索框不渲染，停靠点自动收敛 */
+ *  隐藏态侧栏有 inert 兜底；详情态搜索框不渲染，停靠点自动收敛；
+ *  工具域的区域容器（data-tools-region）与画廊互斥挂载，同为一个停靠点 */
 function regionStops(): HTMLElement[] {
   const stops: HTMLElement[] = []
   const search = document.querySelector<HTMLElement>("[data-search-input]")
   const nav = document.querySelector<HTMLElement>("aside nav")
-  const gallery = document.querySelector<HTMLElement>("[data-gallery-region]")
+  const gallery = document.querySelector<HTMLElement>("[data-gallery-region], [data-tools-region]")
   if (search) stops.push(search)
   if (nav && !nav.closest("aside")?.inert) stops.push(nav)
   if (gallery) stops.push(gallery)
@@ -1482,6 +1488,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             :filter="toolsFilter"
             :view-form="viewForm"
             @detail-change="cliDetail = $event"
+            @selection-change="cliSelectedCount = $event"
             @open-project="onCliOpenProject"
           />
 
@@ -1510,7 +1517,9 @@ function isBlankArea(el: HTMLElement | null): boolean {
     >
       {{
             domain === 'tools'
-              ? t("cli.statusCount", { n: clitools.tools.length, m: clitools.updatableCount })
+              ? cliSelectedCount > 1
+                ? t("status.selected", { n: cliSelectedCount })
+                : t("cli.statusCount", { n: clitools.tools.length, m: clitools.updatableCount })
               : selectedIds.length > 1
                 ? t("status.selected", { n: selectedIds.length })
                 : t("title.count", { n: projects.snapshots.length, m: projects.runningCount })
