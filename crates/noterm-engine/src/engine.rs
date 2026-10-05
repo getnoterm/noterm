@@ -548,48 +548,58 @@ impl Engine {
     /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
     /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
     pub async fn run_cli_scan(self: Arc<Self>) {
-        // CAS 防重入：check-then-set 在并发触发（HTTP scan 端点 + 壳命令 +
-        // 动作后重扫）下会双双放行
-        if !self.cli.start_scanning() {
-            return;
+        loop {
+            // CAS 防重入：check-then-set 在并发触发（HTTP scan 端点 + 壳命令 +
+            // 动作后重扫）下会双双放行。被挡下的请求不能静默丢弃（2026-10-05
+            // codex 事故：动作后重扫撞上在途扫描被吞，npm 半更新窗口里丢的
+            // 条目从此再无自愈机会）——登记补跑标记，本轮收尾后由当前持有
+            // 者续跑一轮，保证最后一个请求者的扫描一定落地
+            if !self.cli.start_scanning() {
+                self.cli.request_scan_redrive();
+                return;
+            }
+            let path = crate::shellenv::shell_path().await;
+            // 已有签名结论且文件大小未变的身份键不重探（对齐 version 保留语义
+            // ——codesign 是子进程，独立工具多时每轮全量重跑纯属浪费）；大小
+            // 变化即失效：独立工具自升级换二进制后，旧签名结论对不上新文件，
+            // 必须重探。旧条目无大小（升级前的缓存）无法证不变 → 重探一次后
+            // 快照里就有大小，后续轮次恢复快路径
+            let signed_known: std::collections::HashMap<String, u64> = {
+                let tools = self.cli.tools_snapshot();
+                tools
+                    .values()
+                    .filter_map(|t| {
+                        t.code_signed
+                            .and(t.file_size)
+                            .map(|size| (t.key.clone(), size))
+                    })
+                    .collect()
+            };
+            let mut fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
+            // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
+            // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
+            crate::cli::agent_meta::enrich(&mut fresh).await;
+            // Tools×Projects 依赖索引（P1 循环 B，dep_index.rs）：项目目录的
+            // node_modules/.bin 软链 + Cargo.toml 声明 → 包名索引。used_by 挂在
+            // fresh 上随 apply_scan 一次性入表（每轮整轮覆盖）；项目侧
+            // ProjectLocalTools 存 CliState 随快照出。项目增删改的重算走下一轮
+            // 扫描（MVP 不做实时）；fs 读打包 spawn_blocking 对齐扫描纪律
+            let projects = self.project_refs();
+            let scan_projects = projects.clone();
+            let index =
+                tokio::task::spawn_blocking(move || crate::cli::dep_index::build(&scan_projects))
+                    .await
+                    .unwrap_or_default();
+            crate::cli::dep_index::mount_used_by(&mut fresh, &index);
+            let local = crate::cli::dep_index::project_tools(&fresh, &projects, &index);
+            self.cli.set_project_tools(local);
+            self.cli.apply_scan(fresh);
+            self.cli.set_scanning(false);
+            // 收尾接补跑：扫描期间被挡下的请求在此兑现（无请求则退出）
+            if !self.cli.take_scan_redrive() {
+                return;
+            }
         }
-        let path = crate::shellenv::shell_path().await;
-        // 已有签名结论且文件大小未变的身份键不重探（对齐 version 保留语义
-        // ——codesign 是子进程，独立工具多时每轮全量重跑纯属浪费）；大小
-        // 变化即失效：独立工具自升级换二进制后，旧签名结论对不上新文件，
-        // 必须重探。旧条目无大小（升级前的缓存）无法证不变 → 重探一次后
-        // 快照里就有大小，后续轮次恢复快路径
-        let signed_known: std::collections::HashMap<String, u64> = {
-            let tools = self.cli.tools_snapshot();
-            tools
-                .values()
-                .filter_map(|t| {
-                    t.code_signed
-                        .and(t.file_size)
-                        .map(|size| (t.key.clone(), size))
-                })
-                .collect()
-        };
-        let mut fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
-        // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
-        // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
-        crate::cli::agent_meta::enrich(&mut fresh).await;
-        // Tools×Projects 依赖索引（P1 循环 B，dep_index.rs）：项目目录的
-        // node_modules/.bin 软链 + Cargo.toml 声明 → 包名索引。used_by 挂在
-        // fresh 上随 apply_scan 一次性入表（每轮整轮覆盖）；项目侧
-        // ProjectLocalTools 存 CliState 随快照出。项目增删改的重算走下一轮
-        // 扫描（MVP 不做实时）；fs 读打包 spawn_blocking 对齐扫描纪律
-        let projects = self.project_refs();
-        let scan_projects = projects.clone();
-        let index =
-            tokio::task::spawn_blocking(move || crate::cli::dep_index::build(&scan_projects))
-                .await
-                .unwrap_or_default();
-        crate::cli::dep_index::mount_used_by(&mut fresh, &index);
-        let local = crate::cli::dep_index::project_tools(&fresh, &projects, &index);
-        self.cli.set_project_tools(local);
-        self.cli.apply_scan(fresh);
-        self.cli.set_scanning(false);
     }
 
     /// Tools×Projects 依赖索引的项目侧来源（注册序：(id, 名称, 根目录)）。

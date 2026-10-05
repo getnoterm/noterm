@@ -554,6 +554,10 @@ pub struct CliState {
     last_logs: StdMutex<HashMap<String, CliActionLog>>,
     seq: AtomicU64,
     scanning: AtomicBool,
+    /// 被防重入挡下的扫描请求标记：当前扫描收尾后由持有者补跑一轮
+    ///（2026-10-05 codex 事故：动作后重扫撞上在途扫描被 CAS 静默吞掉，
+    /// 半更新窗口里丢失的条目从此再无自愈机会，见 run_cli_scan）
+    scan_redrive: AtomicBool,
     /// Tools×Projects 依赖索引的项目侧视图（扫描轮重算；derived 数据不落盘）
     project_tools: StdMutex<Vec<ProjectLocalTools>>,
     /// 进行中的动作（二期更新/卸载；UI 局部 spinner 依据）
@@ -590,6 +594,7 @@ impl CliState {
             last_logs: StdMutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
+            scan_redrive: AtomicBool::new(false),
             project_tools: StdMutex::new(Vec::new()),
             active_actions: action::ActiveActions::default(),
             cache_path,
@@ -1131,7 +1136,8 @@ impl CliState {
     /// 保留旧值除非新证据更强（重扫不能把查过的最新版丢回"未检查"）。
     /// 上报存根（pending）按 name/package 收编进真身（存根上的人工层配置
     /// 随之迁到真身键，见 adopt_orphaned_user_entries）；本轮没扫到的
-    /// pending 存根保留（安装可能仍在进行），其余消失的工具（已卸载）移除。
+    /// pending 存根保留（安装可能仍在进行），其余消失的工具（已卸载）移除
+    /// ——但有消失保护（见函数内注释）：扫描竞态下没扫到 ≠ 已卸载。
     /// 返回是否真的有变化（无变化不落盘不广播，避免后台扫描刷事件）。
     pub fn apply_scan(&self, fresh: HashMap<String, CliTool>) -> bool {
         self.apply_scan_with(fresh, keeps_demo_entries())
@@ -1237,6 +1243,29 @@ impl CliState {
         if keep_demo {
             for (k, t) in tools.iter() {
                 if k.starts_with("demo:") {
+                    merged.insert(k.clone(), t.clone());
+                }
+            }
+        }
+        // 消失保护（2026-10-05 codex 事故）：本轮没扫到 ≠ 已卸载。npm 系
+        // 包管理器更新/安装的 reify 阶段会先把旧 bin 软链改名挪走、数秒后
+        // 才建新链，恰在间隙里运行或收尾的扫描读不到该工具——旧实现无条件
+        // 删除，codex 在与另一工具动作后重扫的竞态中整条蒸发（用户视角：
+        // 更新完版本，工具从清单消失）。两条防线，命中任一即保旧一轮：
+        // ① 该键有动作在途——NoTerm 自己发起的更新/卸载窗口内，半更新态
+        // 是预期中的，条目归动作收尾的重扫负责；② 二进制路径仍在盘上
+        // （symlink_metadata 不跟随软链——链接自身在场即算，断链宁可多留
+        // 一轮也不误删）——真卸载链路（npm/brew uninstall、废纸篓）必删
+        // 路径，文件还在就轮不到扫描宣判死亡。保护只认非空路径；pending
+        // 存根（收编逻辑管生命周期）与 demo 条目（keep_demo 管）不适用。
+        {
+            let active = self.active_actions.snapshot();
+            for (k, t) in tools.iter() {
+                if merged.contains_key(k) || k.starts_with("pending:") || k.starts_with("demo:") {
+                    continue;
+                }
+                let on_disk = !t.path.is_empty() && std::fs::symlink_metadata(&t.path).is_ok();
+                if active.contains_key(k) || on_disk {
                     merged.insert(k.clone(), t.clone());
                 }
             }
@@ -1380,6 +1409,16 @@ impl CliState {
 
     pub fn set_scanning(&self, v: bool) {
         self.scanning.store(v, Ordering::SeqCst);
+    }
+
+    /// 已有扫描在途时的补跑登记（run_cli_scan 的 CAS 早退路径调用）
+    pub fn request_scan_redrive(&self) {
+        self.scan_redrive.store(true, Ordering::SeqCst);
+    }
+
+    /// 扫描收尾时取走补跑标记：true = 期间有被挡下的请求，需要再跑一轮
+    pub fn take_scan_redrive(&self) -> bool {
+        self.scan_redrive.swap(false, Ordering::SeqCst)
     }
 
     fn persist_cache(&self) {
@@ -1766,6 +1805,116 @@ mod tests {
         // 未知键：无操作不 panic
         state.set_version("nope", "9.9.9".into());
         assert_eq!(state.snapshot().seq, seq1);
+    }
+
+    /// 消失保护回归（2026-10-05 codex 事故）：本轮没扫到 ≠ 已卸载。
+    /// 形态一：npm reify 间隙里旧链已挪走、新链未建——扫描结束时新链已
+    /// 重建（扫描远慢于 npm），二进制路径回到盘上 → 条目必须保旧一轮；
+    /// 路径真消失（uninstall 删链）才允许清掉
+    #[test]
+    fn apply_scan_keeps_unscanned_entry_while_binary_on_disk() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.path = "/bin/ls".into(); // 真实在盘的路径（darwin 测试机恒存在）
+        state.apply_scan(HashMap::from([(
+            "npm:@openai/codex:codex".into(),
+            t.clone(),
+        )]));
+        // 空扫描（没扫到）+ 路径仍在 → 保旧；保旧 = 无变化（不广播不落盘，
+        // 判定看快照而非返回值——旧实现在这里会删条目并返回 true）
+        state.apply_scan(HashMap::new());
+        let snap = state.snapshot();
+        assert_eq!(snap.tools.len(), 1, "盘上还有二进制的条目不能被扫描清除");
+        assert_eq!(snap.tools[0].tool.key, "npm:@openai/codex:codex");
+        // 换成不存在的路径（模拟真卸载删链）再空扫 → 允许清掉
+        let mut gone = t.clone();
+        gone.path = "/nonexistent/noterm-disappear-guard".into();
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), gone)]));
+        assert!(state.apply_scan(HashMap::new()));
+        assert_eq!(state.snapshot().tools.len(), 0, "路径真消失后照常清理");
+    }
+
+    /// 消失保护回归形态二：扫描收尾落在动作执行窗口内（路径仍处于 reify
+    /// 间隙、盘上不可见）——该键有动作在途就保旧，条目归动作收尾的重扫
+    /// 负责；动作结束且路径仍不在 → 下一轮照常清理
+    #[test]
+    fn apply_scan_keeps_unscanned_entry_while_action_in_flight() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.path = "/nonexistent/noterm-codex-reify-gap".into();
+        state.apply_scan(HashMap::from([("npm:@openai/codex:codex".into(), t)]));
+        // 动作在途（NoTerm 发起的更新正跑，bin 软链正被 npm 挪走）+ 空扫描
+        assert!(
+            state
+                .active_actions
+                .insert_if_absent("npm:@openai/codex:codex", action::CliAction::Update)
+        );
+        state.apply_scan(HashMap::new());
+        assert_eq!(
+            state.snapshot().tools.len(),
+            1,
+            "动作在途的条目不能被并发扫描清除"
+        );
+        // 动作结束、路径仍不存在（真卸载形态）→ 允许清掉
+        state.active_actions.remove("npm:@openai/codex:codex");
+        assert!(state.apply_scan(HashMap::new()));
+        assert_eq!(state.snapshot().tools.len(), 0);
+    }
+
+    /// 空路径条目不受消失保护（保护只认非空路径——空路径无从复核，
+    /// 维持"没扫到即移除"的旧语义；pending 存根另有收编逻辑管生命周期）
+    #[test]
+    fn apply_scan_disappear_guard_requires_path() {
+        let state = CliState::new(None, None);
+        let mut t = tool("bin:legacy:legacy", "legacy");
+        t.path = String::new();
+        state.apply_scan(HashMap::from([("bin:legacy:legacy".into(), t)]));
+        assert!(state.apply_scan(HashMap::new()));
+        assert_eq!(state.snapshot().tools.len(), 0);
+    }
+
+    /// 扫描补跑标记契约：request 置位、take 取走一次即复位（run_cli_scan
+    /// 的 CAS 早退路径与收尾路径各调用一头，多次 request 合并为一次补跑）
+    #[test]
+    fn scan_redrive_flag_request_take_contract() {
+        let state = CliState::new(None, None);
+        assert!(!state.take_scan_redrive(), "无请求时不补跑");
+        state.request_scan_redrive();
+        state.request_scan_redrive();
+        assert!(state.take_scan_redrive(), "有请求时补跑（多次合并为一次）");
+        assert!(!state.take_scan_redrive(), "取走即复位");
+    }
+
+    /// 动作留档落盘（2026-10-05）：end 时写终态，重启（新 CliState 同路径）
+    /// 可回看；纯内存态（无 cache 路径）不落盘也不 panic
+    #[test]
+    fn action_logs_persist_across_restart() {
+        let dir = std::env::temp_dir().join(format!("nt-cli-alogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let state = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+            state.begin_action_log("bin:x:x", "update");
+            state.append_action_log("bin:x:x", "downloading 50%\n");
+            state.append_action_log("bin:x:x", "Error: 403 rate limited\n");
+            state.end_action_log("bin:x:x", false);
+            assert!(
+                dir.join("cli-action-logs.json").exists(),
+                "终态时机必须落盘"
+            );
+        }
+        // "重启"：同路径新实例，冷开回看上次会话的动作终态
+        let state2 = CliState::new(Some(dir.join("cache.json")), Some(dir.join("user.json")));
+        let log = state2.action_log("bin:x:x").expect("重启后留档可回看");
+        assert!(!log.running);
+        assert_eq!(log.ok, Some(false));
+        assert!(log.text.contains("403"));
+        assert_eq!(log.kind, "update");
+        // 纯内存态（测试无路径）：不落盘、end 不 panic
+        let bare = CliState::new(None, None);
+        bare.begin_action_log("k", "update");
+        bare.end_action_log("k", true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
