@@ -135,6 +135,56 @@ pub(crate) fn meta_kind(name: &str, package: Option<&str>) -> Option<AgentMetaKi
     }
 }
 
+/// 名录成员的官方仓库（2026-10-05 opencode 事故催生：standalone 安装的
+/// Agent 连"去哪查版本"都无处可查，用户被迫手填仓库地址）。只收**经
+/// 机器核实**的地址（npm registry 元数据 / PyPI / gh 逐一验证过，2026-10-05
+/// 批量核验）；私有或核不实的成员返回 None——宁缺毋滥，错的仓库比没有
+/// 更糟（版本检查会一直空转在「未检查」）。写进自动层 `repository`
+/// （人工层 repo_url 仍终局覆盖），有包语义的成员注册表通道优先、此值
+/// 仅作展示与兜底。
+pub(crate) fn known_repo(name: &str, package: Option<&str>) -> Option<&'static str> {
+    let ident = package.unwrap_or(name);
+    match ident {
+        // Codex：npm 元数据
+        "@openai/codex" | "codex" => Some("https://github.com/openai/codex"),
+        // Gemini CLI：npm 元数据
+        "@google/gemini-cli" | "gemini-cli" => Some("https://github.com/google-gemini/gemini-cli"),
+        // Qwen Code：npm 元数据
+        "@qwen-code/qwen-code" | "qwen-code" => Some("https://github.com/QwenLM/qwen-code"),
+        // opencode：官方已从 sst 迁移改名（gh 验证 301 → anomalyco）
+        "opencode-ai" | "opencode" => Some("https://github.com/anomalyco/opencode"),
+        // aider：PyPI Homepage
+        "aider-chat" => Some("https://github.com/Aider-AI/aider"),
+        // goose：go install 的 module path 即仓库（名录 ident 本身）
+        "github.com/block/goose" | "goose" => Some("https://github.com/block/goose"),
+        // GitHub Copilot CLI：npm 元数据
+        "@github/copilot" | "copilot" => Some("https://github.com/github/copilot-cli"),
+        // Amp 旧包名（现包 @ampcode/cli 未声明仓库；闭源，只收旧名的）
+        "@sourcegraph/amp" => Some("https://github.com/sourcegraph/amp"),
+        // Continue CLI：npm 元数据
+        "@continuedev/cli" | "cn" => Some("https://github.com/continuedev/continue"),
+        // OpenHands：组织已改名（gh 验证 All-Hands-AI → OpenHands）
+        "openhands" => Some("https://github.com/OpenHands/OpenHands"),
+        // Crush：brew tap（charmbracelet/tap）对应的仓库
+        "crush" => Some("https://github.com/charmbracelet/crush"),
+        // Kimi Code：npm 元数据
+        "@moonshot-ai/kimi-code" | "kimi" => Some("https://github.com/MoonshotAI/kimi-code"),
+        // iFlow CLI：npm 元数据（与 brew tap 同名对齐）
+        "@iflow-ai/iflow-cli" | "iflow-cli" | "iflow" => {
+            Some("https://github.com/iflow-ai/iflow-cli")
+        }
+        // Deep Code：npm 元数据
+        "@vegamo/deepcode-cli" | "deepcode" => Some("https://github.com/lessweb/deepcode-cli"),
+        // TRAE Agent：bin 名与仓库名不同（gh 验证）
+        "trae-cli" => Some("https://github.com/bytedance/trae-agent"),
+        // Pi：npm 元数据（仓库短名 pi）
+        "@earendil-works/pi-coding-agent" | "pi" => Some("https://github.com/earendil-works/pi"),
+        // 未收录（私有/无法核实，2026-10-05 核验空白）：claude-code（仓库
+        // 私有 404）、@cursor/cli、@ampcode/cli、zcode-cli、hermes、dsh
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +348,41 @@ mod tests {
         assert_eq!(meta_kind("ripgrep", Some("ripgrep")), None);
         // 有包名时认包名（与识别同构——借名/撞名 bin 不映射）
         assert_eq!(meta_kind("claude", Some("@evil/claude-code")), None);
+    }
+
+    /// 名录仓库元数据矩阵（2026-10-05）：三形态 ident 与识别同构对齐；
+    /// 私有/未核实成员（宁缺毋滥）与名录外都返回 None
+    #[test]
+    fn known_repo_matrix() {
+        // npm 包名形态与独立安装 bin 形态同指一个仓库
+        assert_eq!(
+            known_repo("codex", Some("@openai/codex")),
+            Some("https://github.com/openai/codex")
+        );
+        assert_eq!(
+            known_repo("codex", None),
+            Some("https://github.com/openai/codex")
+        );
+        // opencode：迁移后的新组织名（2026-10-05 gh 验证）
+        assert_eq!(
+            known_repo("opencode", Some("opencode-ai")),
+            Some("https://github.com/anomalyco/opencode")
+        );
+        // 三 ident 一组（iFlow）
+        for ident in ["@iflow-ai/iflow-cli", "iflow-cli", "iflow"] {
+            assert_eq!(
+                known_repo(ident, None),
+                Some("https://github.com/iflow-ai/iflow-cli")
+            );
+        }
+        // 名录在册但仓库未核实（claude-code 私有 404）：不出地址
+        assert_eq!(
+            known_repo("claude", Some("@anthropic-ai/claude-code")),
+            None
+        );
+        // 名录外：None
+        assert_eq!(known_repo("gh", Some("gh")), None);
+        // 有包名时认包名（与识别同构——借名 bin 不带出别人的仓库）
+        assert_eq!(known_repo("opencode", Some("@evil/pkg")), None);
     }
 }

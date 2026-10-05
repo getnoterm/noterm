@@ -29,6 +29,14 @@ pub struct CliUserFile {
     pub entries: std::collections::HashMap<String, CliUserEntry>,
 }
 
+/// cli-action-logs.json（2026-10-05：动作输出留档落盘，终态时机写入；
+/// 可再生数据——坏档隔离即可，不设"永不重建"约束）
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CliActionLogsFile {
+    pub version: u32,
+    pub logs: std::collections::HashMap<String, super::CliActionLog>,
+}
+
 /// 坏档/未知版本隔离：改名 `<原名>.corrupt` 保留现场（尽力而为，失败
 /// 忽略——隔离失败不该阻断"降级为空继续服务"）。对齐 projects.json 的
 /// .bak 精神：先保住数据再降级，静默覆盖等于永久丢失（user 层是

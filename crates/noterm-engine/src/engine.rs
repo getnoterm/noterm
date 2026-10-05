@@ -896,7 +896,7 @@ impl Engine {
         }
         if !out.success {
             let tail: String = text.lines().rev().take(5).collect::<Vec<_>>().join("\n");
-            return Err(format!(
+            let mut msg = format!(
                 "命令退出码 {}{}",
                 out.code.unwrap_or(-1),
                 if tail.is_empty() {
@@ -904,7 +904,15 @@ impl Engine {
                 } else {
                     format!("：\n{tail}")
                 }
-            ));
+            );
+            // 人话化病因（2026-10-05 opencode 排查催生）：升级/检查命令的
+            // 报错常是网络层问题（GitHub 限流/DNS 污染），原样 tail 对普通
+            // 用户是天书——识别常见形状补一句可行动的提示
+            if let Some(hint) = network_failure_hint(&text) {
+                msg.push_str("\n—— 可能原因：");
+                msg.push_str(hint);
+            }
+            return Err(msg);
         }
         Ok(text)
     }
@@ -939,7 +947,7 @@ impl Engine {
         }
         let tail = String::from_utf8_lossy(&out.stderr);
         let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join("\n");
-        Err(format!(
+        let mut msg = format!(
             "{} 退出码 {}{}",
             cmd.program,
             out.code.unwrap_or(-1),
@@ -948,7 +956,14 @@ impl Engine {
             } else {
                 format!("：\n{tail}")
             }
-        ))
+        );
+        // 同 spawn_shell_command：包管理器动作同样会撞网络墙（registry/
+        // GitHub 拉取失败），补人话病因
+        if let Some(hint) = network_failure_hint(&tail) {
+            msg.push_str("\n—— 可能原因：");
+            msg.push_str(hint);
+        }
+        Err(msg)
     }
 
     // ---------- 配置管理 ----------
@@ -1785,6 +1800,43 @@ fn humanize_timeout_secs(secs: u64) -> String {
     }
 }
 
+/// 命令输出里的常见网络故障形状 → 人话病因（2026-10-05 opencode 排查
+/// 催生：`opencode upgrade` 裸调 GitHub API 被 403 限流、github.com 被
+/// DNS 污染到 127.0.0.1，原样 tail 的报错对普通用户是天书，"一直失败
+/// 却不知为何"）。匹配刻意保守——只认高置信组合（域名字样 + 错误形状），
+/// 误报一句错误提示比漏报更伤信任。两处执行路径（用户自定义命令 /
+/// 包管理器动作）共用。
+///
+/// 文案纪律（2026-10-05 用户评审）：这是给**不懂 GitHub 的普通用户**看的
+/// toast——只说"发生了什么 + 现在能做什么"，不出现 API/未认证/环境变量
+/// 这类开发者词汇（曾把 NOTERM_GITHUB_TOKEN 写进提示，用户一问"去哪配"
+/// 即穿帮）。开发者向的诊断细节（限流按 IP 计数、token 可解）留在本注释
+/// 与 githost.rs，不进用户文案；待设置界面提供「连接 GitHub」入口后，
+/// 限流提示再升级为"可在设置中连接 GitHub 账号"。
+fn network_failure_hint(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    // GitHub 访问额度限流：域名字样 + 403/rate limit（诊断：国内共享出口
+    // IP 的未认证配额 60 次/时常年被陌生人耗尽；认证后 5000 次/时）
+    if lower.contains("api.github.com") && (lower.contains("403") || lower.contains("rate limit")) {
+        return Some(
+            "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，检查网络或开启代理",
+        );
+    }
+    // 连接被拒且目标是本机：域名被 DNS 污染解析到 127.0.0.1 的典型形状
+    if lower.contains("127.0.0.1") && lower.contains("connection refused") {
+        return Some("网络疑似被劫持（目标网站地址被指向了本机）——开启代理后重试");
+    }
+    // 域名解析失败（curl / Go / Rust 三种客户端的措辞）
+    if lower.contains("could not resolve host")
+        || lower.contains("no such host")
+        || lower.contains("nodename nor servname")
+        || lower.contains("temporary failure in name resolution")
+    {
+        return Some("网址解析失败——检查网络是否连通，或开启代理后重试");
+    }
+    None
+}
+
 /// 进程组内任一成员的工作目录是否与项目路径吻合（接管身份核验）。
 /// spawn 时以项目路径为 cwd 启动，目录即身份；lsof 无匹配时返回 false。
 fn group_cwd_matches(pgid: u32, path: &str) -> bool {
@@ -1849,6 +1901,33 @@ mod tests {
         assert_eq!(humanize_timeout_secs(30), "30 秒");
         assert_eq!(humanize_timeout_secs(10), "10 秒");
         assert_eq!(humanize_timeout_secs(90), "90 秒", "非整分钟不硬凑");
+    }
+
+    /// 网络故障人话化（2026-10-05 opencode 事故）：限流/DNS 污染/解析失败的
+    /// 高置信形状给可行动提示；普通失败不误报
+    #[test]
+    fn network_failure_hint_matches_known_shapes() {
+        // opencode upgrade 的真实报错（GitHub API 403 限流，2026-10-05 抓获）
+        assert!(network_failure_hint(
+            "Error: Unexpected error\nStatusCode: non 2xx status code (403 GET https://api.github.com/repos/anomalyco/opencode/releases/latest)"
+        )
+        .is_some());
+        // DNS 污染：连到 127.0.0.1 被拒（Go/curl 两方言）
+        assert!(
+            network_failure_hint("dial tcp 127.0.0.1:443: connect: connection refused").is_some()
+        );
+        assert!(network_failure_hint(
+            "Failed to connect to github.com port 443 after 202 ms: Couldn't connect to 127.0.0.1: Connection refused"
+        )
+        .is_some());
+        // 域名解析失败（curl / Go 两方言）
+        assert!(network_failure_hint("curl: (6) Could not resolve host: api.github.com").is_some());
+        assert!(network_failure_hint("dial tcp: lookup api.github.com: no such host").is_some());
+        // 普通失败：不误报（提示错误的原因比没有提示更伤信任）
+        assert!(network_failure_hint("error: command not found: foo").is_none());
+        assert!(network_failure_hint("npm ERR! code ELIFECYCLE").is_none());
+        // 只有 403 没有域名字样：不足以断言限流
+        assert!(network_failure_hint("StatusCode: 403").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

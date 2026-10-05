@@ -305,9 +305,15 @@ pub async fn full_scan(
 
     // Agent 识别（纯函数，见 agent.rs）：只认内置名录（Known）；人工层
     // kind 在快照合并时终局覆盖，不经过这里（依赖嗅探已按 2026-09-29
-    // 裁定整层删除）
+    // 裁定删除）。名录同时携带经核实的官方仓库（known_repo，2026-10-05）：
+    // standalone 安装的 Agent 借此自动获得版本检查来源（写自动层
+    // repository，人工层 repo_url 终局覆盖）——不覆盖安装脚本取证来的
+    // 仓库（机器证据比产品名录更贴近这台机器的事实）
     for t in &mut raw {
         t.agent_confidence = agent::detect(&t.name, t.package.as_deref());
+        if t.repository.is_none() {
+            t.repository = agent::known_repo(&t.name, t.package.as_deref()).map(String::from);
+        }
     }
 
     // 独立安装工具的代码签名（仅无包管理器元数据者；已有结论的身份键

@@ -509,9 +509,10 @@ pub struct CliEvent {
 }
 
 /// CLI 域状态容器（Engine 组合持有；自身线程安全）
-/// 单工具最近一次动作的输出留档（内存尾巴，重启即弃——动作输出的价值在
-/// 当下排查，不值得落盘铺日志文件）
-#[derive(Debug, Clone, Default, serde::Serialize)]
+/// 单工具最近一次动作的输出留档（2026-10-05 起落盘：终态写入
+/// cli-action-logs.json，重启可回看——内存留档重启即弃，opencode 排查
+/// 时报障无案可查是直接教训；文本已按 ACTION_LOG_CAP 封顶，体量有界）
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CliActionLog {
     /// 动作种类：check / update / uninstall
     pub kind: String,
@@ -622,6 +623,17 @@ impl CliState {
                 Err(()) => store::quarantine(p),
             }
         }
+        // 动作留档（cli-action-logs.json，与 cache 同目录派生）：冷开回看
+        // 上次会话的动作终态（内存档在 begin 时清空，历史只剩这里）
+        if let Some(p) = self.action_logs_path() {
+            match Self::parse_store::<store::CliActionLogsFile>(&p) {
+                Ok(Some(file)) => {
+                    *self.last_logs.lock().unwrap_or_else(|e| e.into_inner()) = file.logs;
+                }
+                Ok(None) => {}
+                Err(()) => store::quarantine(&p),
+            }
+        }
     }
 
     /// 解析一份存档：Ok(None) = 文件不存在（首次运行，无需隔离）；
@@ -707,7 +719,8 @@ impl CliState {
         let _ = self.log_tx.send(event);
     }
 
-    /// 动作结束：落 running=false + 结局（失败卡长驻，成功卡前端收起）
+    /// 动作结束：落 running=false + 结局（失败卡长驻，成功卡前端收起）；
+    /// 终态时机同步落盘（cli-action-logs.json）——重启后详情页/排查仍可回看
     pub(crate) fn end_action_log(&self, key: &str, ok: bool) {
         let mut logs = self.last_logs.lock().unwrap_or_else(|e| e.into_inner());
         let Some(log) = logs.get_mut(key) else { return };
@@ -722,7 +735,35 @@ impl CliState {
             ok: Some(ok),
         };
         drop(logs);
+        self.persist_action_logs();
         let _ = self.log_tx.send(event);
+    }
+
+    /// 动作留档文件路径（cli-cache.json 同目录派生——留档跟随 cache 走，
+    /// cache 缺席（纯内存态，如测试）不落盘）
+    fn action_logs_path(&self) -> Option<std::path::PathBuf> {
+        self.cache_path
+            .as_ref()
+            .map(|p| p.with_file_name("cli-action-logs.json"))
+    }
+
+    /// 留档终态落盘：整表写入（条目文本已按 ACTION_LOG_CAP 封顶，体量有界；
+    /// 工具消失后的陈旧键随下一次任意动作的整表写入自然淘汰）
+    fn persist_action_logs(&self) {
+        let Some(path) = self.action_logs_path() else {
+            return;
+        };
+        let logs = self
+            .last_logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let file = store::CliActionLogsFile {
+            version: store::FILE_VERSION,
+            logs,
+        };
+        let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store::write_json_atomic(&path, &file);
     }
 
     /// 读取人工层配置的自定义命令（None = 未配置）
