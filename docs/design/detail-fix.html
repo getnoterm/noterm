@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex 详情页 · 优化版</title>
+<style>
+:root{--pg:#e4e4e9;--bg:#fff;--side:#f5f5f7;--card:#f5f5f7;--tx:#1d1d1f;--mu:#86868b;--bd:#e5e5ea;--ac:#0a6cff;--acb:#e6f0ff}
+@media(prefers-color-scheme:dark){:root{--pg:#111113;--bg:#1e1e20;--side:#28282b;--card:#28282b;--tx:#f5f5f7;--mu:#98989d;--bd:#3a3a3c;--ac:#4c9aff;--acb:#14284a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pg);color:var(--tx);font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;padding:24px}
+.win{max-width:1100px;margin:0 auto;background:var(--bg);border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--bd)}
+.tl{display:flex;gap:8px}.tl i{width:12px;height:12px;border-radius:50%;background:var(--bd);display:block}
+.ib{width:28px;height:26px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--mu)}
+.seg{display:flex;gap:2px;margin-left:4px}
+.seg .ib.on{background:var(--side);color:var(--tx)}
+.grow{flex:1}
+.content{display:grid;grid-template-columns:1.7fr 1fr;gap:28px;padding:28px 32px}
+@media(max-width:760px){.content{grid-template-columns:1fr;padding:20px}}
+.hdtop{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.hname{font-weight:700;font-size:22px}
+.badge{font-size:12px;padding:3px 10px;border-radius:20px;background:var(--acb);color:var(--ac);display:inline-flex;align-items:center;gap:5px}
+.badge i{width:6px;height:6px;border-radius:50%;background:var(--ac);display:inline-block}
+.ver{font-size:14px;color:var(--tx)}
+.ver b{color:var(--ac);font-weight:600}
+.desc{font-size:13px;color:var(--mu);margin-top:8px}
+.btns{display:flex;gap:8px;flex-shrink:0}
+.btn{border:1px solid var(--bd);background:var(--side);color:var(--tx);border-radius:8px;padding:7px 14px;font:inherit;font-size:13px;display:flex;align-items:center;gap:6px;cursor:default}
+.btn.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-top:22px;border-top:1px solid var(--bd)}
+.fr{display:flex;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px solid var(--bd);font-size:13px}
+.fr span:first-child{color:var(--mu)}
+.fr.full{grid-column:1/-1}
+.link{color:var(--ac)}
+.code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;color:var(--tx)}
+.sh{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.03em;margin:24px 0 8px}
+.mrow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--bd);font-size:13px}
+.mrow:last-child{border-bottom:none}
+.mrow .dot{width:16px;height:16px;border-radius:4px;background:var(--side);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--mu)}
+.empty{font-size:13px;color:var(--mu);padding:4px 0}
+.panel{background:var(--card);border-radius:10px;padding:16px}
+.ph{font-size:13px;font-weight:600;margin-bottom:12px}
+.cl{font-size:11px;color:var(--mu);margin-bottom:4px}
+.cmd{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;background:var(--bg);padding:7px 10px;border-radius:6px;margin-bottom:12px;word-break:break-all}
+.hm{border-top:1px solid var(--bd);padding-top:16px;margin-top:20px}
+.hm summary{list-style:none;cursor:default;display:flex;justify-content:space-between;align-items:center}
+.hm summary::-webkit-details-marker{display:none}
+.hm summary .t{display:flex;align-items:baseline;gap:8px}
+.hm summary .t b{font-size:13px;font-weight:600}
+.hm summary .t small{font-size:11px;color:var(--mu)}
+.chev{color:var(--mu);transition:transform .15s}
+.hm[open] .chev{transform:rotate(180deg)}
+pre{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;line-height:1.7;color:var(--tx);white-space:pre-wrap;margin:12px 0 0}
+.st{padding:8px 16px;border-top:1px solid var(--bd);color:var(--mu);font-size:12px}
+</style>
+</head>
+<body>
+<div class="win">
+
+<div class="bar">
+  <div class="tl"><i></i><i></i><i></i></div>
+  <div class="ib">◫</div>
+  <div class="ib">‹</div>
+  <div class="seg"><div class="ib">📁</div><div class="ib on">🔧</div></div>
+  <div class="grow"></div>
+  <div class="ib">📌</div>
+  <div class="ib">⋯</div>
+</div>
+
+<div class="content">
+
+  <div>
+    <div class="hdtop">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="hname">codex</span>
+          <span class="badge"><i></i>Update available</span>
+          <span class="ver">0.155.1 → <b>0.159.2</b></span>
+        </div>
+        <div class="desc">Codex CLI is a coding agent from OpenAI that runs locally on your computer.</div>
+      </div>
+      <div class="btns">
+        <button class="btn pri">↓ Update</button>
+        <button class="btn">↻ Check for updates</button>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="fr"><span>Package</span><span class="link">@openai/codex ↗</span></div>
+      <div class="fr"><span>Source</span><span>npm</span></div>
+      <div class="fr"><span>Installed</span><span>10 days ago</span></div>
+      <div class="fr"><span>License</span><span>Apache-2.0</span></div>
+      <div class="fr"><span>Installed by</span><span>You marked it as manual</span></div>
+      <div class="fr"><span>Note</span><span class="link">Add note</span></div>
+      <div class="fr"><span>Detection</span><span>Built-in registry</span></div>
+      <div class="fr full"><span>Executable</span><span class="code">/Users/demo/.nvm/versions/node/v24.14.1/bin/codex</span></div>
+    </div>
+
+    <div class="sh">MCP servers</div>
+    <div>
+      <div class="mrow"><span class="dot">⬡</span>firecrawl-mcp</div>
+      <div class="mrow"><span class="dot">⬡</span>mysql</div>
+      <div class="mrow"><span class="dot">⬡</span>node_repl</div>
+      <div class="mrow"><span class="dot">⬡</span>computer-use</div>
+    </div>
+
+    <div class="sh">Tools installed by this agent</div>
+    <div class="empty">No install records yet</div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <div class="ph">Commands</div>
+      <div class="cl">Install</div>
+      <div class="cmd">npm install -g @openai/codex@latest</div>
+      <div class="cl">Upgrade</div>
+      <div class="cmd">npm install -g @openai/codex@latest</div>
+      <div class="cl">Uninstall</div>
+      <div class="cmd" style="margin-bottom:0">npm uninstall -g @openai/codex</div>
+    </div>
+
+    <details class="hm" open>
+      <summary>
+        <span class="t"><b>Help manual</b><small>runs --help on demand</small></span>
+        <span class="chev">⌃</span>
+      </summary>
+      <pre>Codex CLI
+
+If no subcommand is specified, options will be
+forwarded to the interactive CLI.
+
+Usage: codex [OPTIONS] [PROMPT]
+       codex [OPTIONS] &lt;COMMAND&gt; [ARGS]
+
+Commands:
+  agents    Browse all agent sessions on the
+            shared local app-server daemon
+  exec      Run Codex non-interactively [aliases: e]
+  review    Run a code review non-interactively
+  login     Manage login</pre>
+    </details>
+  </div>
+
+</div>
+
+<div class="st">60 tools · 14 updatable</div>
+
+</div>
+</body>
+</html>
