@@ -257,9 +257,12 @@ onBeforeUnmount(() => {
               <InfoTip :text="t('settings.terminalTip')" />
             </div>
             <div class="relative">
+              <!-- 白底浮起下拉（灰卡内值容器同款语言，2026-10-05 detail-fix
+                   裁定：灰底分组卡内不再用凹陷灰场）：几何沿用 field-input，
+                   静置白底无边、聚焦 accent 外环 -->
               <select
                 v-model="terminalModel"
-                class="field-input cursor-pointer appearance-none pr-9"
+                class="w-full cursor-pointer appearance-none rounded-[6px] bg-card-bg px-3 py-1.5 text-[13px] text-ink transition-shadow focus:shadow-[0_0_0_2px_var(--nt-accent)] focus:outline-none"
                 :aria-label="t('settings.terminal')"
                 @change="onTerminalChange"
               >
@@ -279,7 +282,7 @@ onBeforeUnmount(() => {
         <section v-else class="mx-auto max-w-[520px]">
           <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneAi") }}</h1>
           <div class="flex flex-col gap-3.5">
-            <!-- MCP 信息：kv 行（bg-field 字段容器 + 内联按钮）；芯片=Plug
+            <!-- MCP 信息：kv 行（白底值容器，灰卡内浮起——常用指令卡同款语言）；芯片=Plug
                  与 pane 导航同形（接入语义），Cpu 已让位 -->
             <div class="rounded-[10px] bg-panel-bg p-4">
               <div class="mb-3 flex items-center gap-2">
@@ -300,7 +303,7 @@ onBeforeUnmount(() => {
                     t("settings.port")
                   }}</span>
                   <div
-                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-field px-2.5 py-[7px] font-mono text-[12px] text-ink"
+                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink"
                   >
                     <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap select-text">
                       {{ info ? `127.0.0.1:${info.port}` : "—" }}
@@ -323,7 +326,7 @@ onBeforeUnmount(() => {
                     t("settings.token")
                   }}</span>
                   <div
-                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-field px-2.5 py-[7px] font-mono text-[12px] text-ink"
+                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink"
                   >
                     <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap select-text">
                       {{ tokenVisible ? (info?.token ?? "") : tokenDisplay }}
@@ -354,7 +357,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 接入配置：分段 + 代码块（bg-field + 右上复制） -->
+            <!-- 接入配置：分段 + 代码块（白底值容器 + 右上复制） -->
             <div class="rounded-[10px] bg-panel-bg p-4">
               <div class="mb-3 flex items-center gap-2">
                 <span
@@ -373,7 +376,7 @@ onBeforeUnmount(() => {
               <div class="relative mt-3">
                 <!-- 固定高度：切换应用 tab 时面板不跳动 -->
                 <pre
-                  class="h-36 overflow-y-auto rounded-[6px] bg-field p-3 pr-12 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text"
+                  class="h-36 overflow-y-auto rounded-[6px] bg-card-bg p-3 pr-12 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text"
                   >{{ snippet }}</pre>
                 <button
                   type="button"
