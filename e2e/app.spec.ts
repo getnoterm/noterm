@@ -556,7 +556,8 @@ test.describe("设置：独立窗口", () => {
   test("pane 导航 + 终端下拉切换默认终端 + 窗口截图基准", async ({ app }) => {
     const settings = await app.page.context().newPage()
     settings.on("pageerror", (err) => console.error(`[settings pageerror] ${err.message}`))
-    await settings.setViewportSize({ width: 680, height: 480 })
+    // 视口 = tauri.conf 的设置窗口默认尺寸（真窗口观感对齐；改 conf 尺寸须同步）
+    await settings.setViewportSize({ width: 680, height: 560 })
     await settings.goto("/settings.html")
 
     // 三个 pane（通用/终端/AI 接入）；默认落通用
