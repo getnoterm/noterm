@@ -963,6 +963,25 @@ function actionCommands(tool: CliTool, pkg: string) {
   }
 }
 
+/** 常用指令行点击：框选整行命令并写入剪贴板（2026-10-05 detail-fix 裁定：
+ *  选区即反馈，不出现复制图标、不弹 toast——复制成功静默与 CopyValue 同款
+ *  纪律；剪贴板写入失败极罕见，选区已是可见动作，不为此引入反馈面） */
+async function selectAndCopyRow(e: MouseEvent | KeyboardEvent, cmd: string) {
+  const el = e.currentTarget as HTMLElement
+  const sel = window.getSelection()
+  if (sel) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+  try {
+    await writeText(cmd)
+  } catch {
+    /* 失败静默（同 CopyValue 无项目日志场景） */
+  }
+}
+
 const railCommands = computed(() => {
   const sel = selected.value
   if (!sel) return []
@@ -1411,9 +1430,11 @@ defineExpose({
             </p>
           </div>
           <!-- 动作行（对象级高频，取代"命令驻标题栏"旧模型）：更新（仅有新版本时，
-               排首位）→ 检查更新（无更新源工具不出）。Finder 显示在工具域是
-               低频排查动作（2026-09-29 频率归位对调）→ 收 TitleBar ⋯ 菜单；
-               低频/破坏性动作同样在 ⋯ 菜单。执行中按钮内转 spinner -->
+               排首位，**accent 实底主按钮**——2026-10-05 用户裁定，对齐
+               detail-fix.html 的 .btn.pri；几何与其余按钮一致不自涨一号）→
+               检查更新（无更新源工具不出）。Finder 显示在工具域是低频排查动作
+               （2026-09-29 频率归位对调）→ 收 TitleBar ⋯ 菜单；低频/破坏性动作
+               同样在 ⋯ 菜单。执行中按钮内转 spinner -->
           <div
             data-parity="detail-actions"
             class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-px"
@@ -1421,7 +1442,7 @@ defineExpose({
             <button
               v-if="detailCanUpdate"
               type="button"
-              class="btn-secondary"
+              class="flex h-7 items-center justify-center gap-[5px] rounded-[6px] bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40"
               :disabled="detailUpdating"
               @click="updateSelected()"
             >
@@ -1904,20 +1925,22 @@ defineExpose({
               class="max-h-40 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink-secondary select-text"
             >{{ visibleActionLog.text || "—" }}</div>
           </section>
-          <section v-if="railCommands.length > 0" class="rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-3">
-            <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">{{ t("cli.cmdCard") }}</h3>
-            <div class="space-y-1">
+          <section v-if="railCommands.length > 0" class="rounded-[10px] bg-panel-bg p-4">
+            <h3 class="mb-3 text-[13px] font-semibold text-ink">{{ t("cli.cmdCard") }}</h3>
+            <!-- label 上 value 下（2026-10-05 detail-fix 裁定，对齐 .panel/.cmd：
+                 标签 11px muted、命令行白底圆角——行本身即点击目标：点击框选整行
+                 并复制，选区即反馈，不再出现复制图标（CopyValue 退役于此卡） -->
+            <div v-for="row in railCommands" :key="row.label" class="mb-3 last:mb-0">
+              <div class="mb-1 text-[11px] text-ink-muted">{{ row.label }}</div>
               <div
-                v-for="row in railCommands"
-                :key="row.label"
-                class="flex items-baseline gap-2"
+                role="button"
+                tabindex="0"
+                class="select-text focus-ring cursor-pointer break-all rounded-[6px] bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink"
+                :title="t('detail.clickCopy')"
+                @click="selectAndCopyRow($event, row.cmd)"
+                @keydown.enter.prevent="selectAndCopyRow($event, row.cmd)"
               >
-                <!-- 标签不固定宽度：英文 "Upgrade"/"Uninstall" 在 34px 定宽里
-                     溢出压到命令文本上（真机反馈），改自然宽度+不收缩 -->
-                <span class="shrink-0 whitespace-nowrap text-[11px] text-ink-muted">{{ row.label }}</span>
-                <CopyValue :text="row.cmd" class="min-w-0 flex-1 break-all font-mono text-[12px] text-ink">
-                  {{ row.cmd }}
-                </CopyValue>
+                {{ row.cmd }}
               </div>
             </div>
           </section>

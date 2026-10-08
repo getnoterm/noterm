@@ -1,3 +1,4 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -168,6 +169,21 @@ describe("CliToolsPane 渲染", () => {
     expect(actionButtons).toContain(t("cli.update"))
     expect(actionButtons).toContain(t("cli.checkUpdates"))
     expect(actionButtons).not.toContain(t("cli.revealInFinder"))
+    // 更新 = accent 实底主按钮（2026-10-05 detail-fix 裁定），检查更新保持中性
+    const updateBtn = wrapper
+      .find('[data-parity="detail-actions"]')
+      .findAll("button")
+      .find((b) => b.text().trim() === t("cli.update"))
+    expect(updateBtn?.classes()).toContain("bg-accent")
+    // 常用指令卡（右栏）：label 上 value 下；点命令行 = 框选 + 复制，
+    // 卡内不再出现 CopyValue 的复制图标（.copy-item）
+    const cmdCard = wrapper.findAll("section").find((s) => s.text().includes(t("cli.cmdCard")))
+    expect(cmdCard).toBeTruthy()
+    expect(cmdCard?.findAll(".copy-item") ?? []).toHaveLength(0)
+    const cmdRow = cmdCard?.find('[role="button"]')
+    expect(cmdRow?.text()).toContain("brew install demo")
+    await cmdRow?.trigger("click")
+    expect(writeText).toHaveBeenCalledWith("brew install demo")
     // 打开归因修正 sheet（入口在归因值区；Teleport 到 body，不在 wrapper 树内）
     await wrapper
       .findAll("button")
