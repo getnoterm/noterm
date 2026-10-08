@@ -17,10 +17,11 @@ import {
   Check,
   ChevronDown,
   Copy,
-  Cpu,
   Eye,
   EyeOff,
   Globe,
+  Plug,
+  SlidersVertical,
   SquareTerminal,
   X,
 } from "@lucide/vue"
@@ -35,10 +36,13 @@ import type { McpInfo } from "@/lib/types"
 
 type Pane = "general" | "terminal" | "ai"
 
+// pane 图标按语义对位（2026-10-05 用户参考图：General=滑杆 / Terminal=终端框 /
+// MCP & Integration=插头）——通用调参=SlidersVertical、终端=SquareTerminal、
+// AI 接入（接入语义）=Plug
 const PANES: { id: Pane; icon: typeof Globe; label: () => string }[] = [
-  { id: "general", icon: Globe, label: () => t("settings.paneGeneral") },
+  { id: "general", icon: SlidersVertical, label: () => t("settings.paneGeneral") },
   { id: "terminal", icon: SquareTerminal, label: () => t("settings.paneTerminal") },
-  { id: "ai", icon: Cpu, label: () => t("settings.paneAi") },
+  { id: "ai", icon: Plug, label: () => t("settings.paneAi") },
 ]
 
 const activePane = ref<Pane>("general")
@@ -275,13 +279,14 @@ onBeforeUnmount(() => {
         <section v-else class="mx-auto max-w-[520px]">
           <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneAi") }}</h1>
           <div class="flex flex-col gap-3.5">
-            <!-- MCP 信息：kv 行（bg-field 字段容器 + 内联按钮） -->
+            <!-- MCP 信息：kv 行（bg-field 字段容器 + 内联按钮）；芯片=Plug
+                 与 pane 导航同形（接入语义），Cpu 已让位 -->
             <div class="rounded-[10px] bg-panel-bg p-4">
               <div class="mb-3 flex items-center gap-2">
                 <span
                   class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
                 >
-                  <Cpu class="h-[13px] w-[13px]" />
+                  <Plug class="h-[13px] w-[13px]" />
                 </span>
                 <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.mcpInfo") }}</p>
                 <InfoTip :text="t('settings.mcpExplain')" />
