@@ -70,6 +70,9 @@ export const api = {
   /** 设置页：MCP 接入信息（端口 / 令牌 / noterm-mcp 二进制路径） */
   mcpInfo: () => invoke<McpInfo>("mcp_info"),
 
+  /** 打开设置独立窗口（壳层单例语义：已开则置前；⌘, 与工具栏入口共用） */
+  openSettings: () => invoke<void>("open_settings"),
+
   /** 语言切换同步（托盘菜单文案跟随；未知值 Rust 侧归一到 zh） */
   setLocale: (locale: string) => invoke<void>("set_locale", { locale }),
 

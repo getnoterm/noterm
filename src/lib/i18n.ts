@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { emit, listen } from "@tauri-apps/api/event"
 import { ref } from "vue"
 import type { ServiceStatus } from "@/lib/types"
 
@@ -246,6 +247,9 @@ const zh = {
   },
   settings: {
     title: "设置",
+    paneGeneral: "通用",
+    paneTerminal: "终端",
+    paneAi: "AI 接入",
     mcpInfo: "MCP 信息",
     port: "端口",
     token: "接入令牌",
@@ -639,6 +643,9 @@ const en: Record<MessageKey, string> = {
   "dialog.saving": "Saving…",
   "dialog.adding": "Adding…",
   "settings.title": "Settings",
+  "settings.paneGeneral": "General",
+  "settings.paneTerminal": "Terminal",
+  "settings.paneAi": "AI Integration",
   "settings.mcpInfo": "MCP info",
   "settings.port": "Port",
   "settings.token": "Access token",
@@ -865,18 +872,47 @@ function syncLocaleToRust(next: Locale): void {
   }
 }
 
-/** 切换语言：本地持久化 + 同步 Rust（托盘菜单文案）；非 Tauri 环境静默失败 */
-export function setLocale(next: Locale): void {
+/** 跨窗口广播封装：主/设置两个 webview 是隔离的 JS 上下文，语言切换必须
+ *  经事件互相跟随（localStorage 同源共享只管下次启动，事件管即时性）；
+ *  非 Tauri 环境静默失败 */
+function broadcastLocale(next: Locale): void {
+  try {
+    void emit("locale-changed", next).catch(() => {})
+  } catch {
+    /* __TAURI_INTERNALS__ 缺失（emit 同步抛错） */
+  }
+}
+
+/** 就地生效（持久化 + 响应式更新），不带副作用——跨窗口跟随的接收端用它，
+ *  避免事件回环（本窗口 setLocale 广播 → 对面收到只 apply 不再广播） */
+function applyLocale(next: Locale): void {
   locale.value = next
   try {
     localStorage.setItem(STORAGE_KEY, next)
   } catch {
     /* 存储不可用 */
   }
-  syncLocaleToRust(next)
 }
 
-/** 应用启动时把已持久化的 locale 同步给 Rust 一次（托盘文案跨进程一致） */
+/** 切换语言：本地持久化 + 同步 Rust（托盘菜单文案）+ 广播所有窗口；
+ *  非 Tauri 环境静默失败 */
+export function setLocale(next: Locale): void {
+  applyLocale(next)
+  syncLocaleToRust(next)
+  broadcastLocale(next)
+}
+
+/** 应用启动时把已持久化的 locale 同步给 Rust 一次（托盘文案跨进程一致）；
+ *  并订阅跨窗口语言跟随（设置窗口切语言 → 主窗口即时生效，反向亦然） */
 export function initI18n(): void {
   syncLocaleToRust(locale.value)
+  try {
+    void listen<Locale>("locale-changed", (e) => {
+      if ((e.payload === "zh" || e.payload === "en") && e.payload !== locale.value) {
+        applyLocale(e.payload)
+      }
+    }).catch(() => {})
+  } catch {
+    /* __TAURI_INTERNALS__ 缺失（单测/浏览器直开） */
+  }
 }

@@ -548,23 +548,52 @@ test.describe("工具详情增强（registry 元数据与文件事实）", () =>
   })
 })
 
-test.describe("设置：默认终端", () => {
-  test("终端 section：下拉切换默认终端（检测清单来自壳层）", async ({ app }) => {
-    const { page } = app
-    // 设置经原生菜单打开（⌘,），e2e 走同款 menu-action 事件
-    await app.emit("menu-action", "open-settings")
-    const section = page.locator("section", { hasText: "终端 / Terminal" })
-    await expect(section).toBeVisible()
-    // ⓘ 说明在场（设计语言：说明走 tip 不走标题下长文案）
-    await expect(section.locator(".nt-tip")).toHaveCount(1)
+test.describe("设置：独立窗口", () => {
+  // 设置已迁独立 OS 窗口（2026-10-05）：主窗口 ⌘,/工具栏入口只调
+  // open_settings（单例置前）。e2e 无 OS 窗口可弹——设置页是独立入口
+  // settings.html，同 context 新开 page 直达（addInitScript 的 mock 对
+  // context 内所有 page 生效），行为与视觉与真窗口一致
+  test("pane 导航 + 终端下拉切换默认终端 + 窗口截图基准", async ({ app }) => {
+    const settings = await app.page.context().newPage()
+    settings.on("pageerror", (err) => console.error(`[settings pageerror] ${err.message}`))
+    await settings.setViewportSize({ width: 680, height: 480 })
+    await settings.goto("/settings.html")
 
-    const select = section.locator("select")
+    // 三个 pane（通用/终端/AI 接入）；默认落通用
+    const nav = settings.locator('[data-parity="settings-sidebar"]')
+    await expect(nav.getByRole("button", { name: "终端", exact: true })).toBeVisible()
+    await expect(settings.getByText("语言 / Language")).toBeVisible()
+
+    // 终端 pane：下拉默认值回填 + 切换即持久化（invoked 记录在本页 mock）
+    await nav.getByRole("button", { name: "终端", exact: true }).click()
+    const select = settings.locator("select")
+    await expect(select).toBeVisible()
+    // ⓘ 说明在场（设计语言：说明走 tip 不走标题下长文案）
+    await expect(settings.locator(".nt-tip")).toHaveCount(1)
     await expect(select).toHaveValue("Terminal")
     await select.selectOption("iTerm")
     await expect
-      .poll(() => app.invoked().then((xs) => xs.filter((x) => x.cmd === "terminal_set_default")))
+      .poll(() =>
+        settings.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __notermMock: { invoked: Array<{ cmd: string }> }
+              }
+            ).__notermMock.invoked.filter((x) => x.cmd === "terminal_set_default").length,
+        ),
+      )
+      .toBe(1)
+
+    // 窗口级截图基准（新页面走 §7 清单：截图锚定视觉）
+    await expect(settings).toHaveScreenshot("settings-window.png")
+    await settings.close()
+  })
+
+  test("主窗口 ⌘, 入径走 open_settings（独立窗口单例命令）", async ({ app }) => {
+    await app.emit("menu-action", "open-settings")
+    await expect
+      .poll(() => app.invoked().then((xs) => xs.filter((x) => x.cmd === "open_settings")))
       .toHaveLength(1)
-    await page.keyboard.press("Escape")
-    await expect(section).toBeHidden()
   })
 })

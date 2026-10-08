@@ -67,6 +67,9 @@ export function installTauriMock(state: MockState): void {
       case "plugin:dialog|ask":
         return true
       case "window:set_focus":
+      // 设置独立窗口打开/改标题：e2e 无 OS 窗口，记调用即成功
+      case "open_settings":
+      case "window:set_title":
         return null
       case "engine_info":
         return state.engineInfo

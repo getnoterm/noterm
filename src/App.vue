@@ -14,7 +14,6 @@ import ProjectCard from "@/components/ProjectCard.vue"
 import ProjectListRow from "@/components/ProjectListRow.vue"
 import ProjectSidebar, { type SidebarFilter } from "@/components/ProjectSidebar.vue"
 import ServiceDetail from "@/components/ServiceDetail.vue"
-import SettingsDialog from "@/components/SettingsDialog.vue"
 import SubprojectPicker from "@/components/SubprojectPicker.vue"
 import type { ContextDomain } from "@/components/TitleBar.vue"
 import TitleBar from "@/components/TitleBar.vue"
@@ -68,8 +67,10 @@ const dialogError = ref<string | null>(null)
 const activeId = ref<string | null>(null)
 /** 正在执行 View Transition 形变的卡片（detail 页与列表卡共用锚点名） */
 const transitioningId = ref<string | null>(null)
-/** 设置对话框（MCP 接入管理 + 语言切换） */
-const settingsOpen = ref(false)
+/** 打开设置独立窗口（settings.html，单例置前；⌘, 与工具栏入口共用） */
+function openSettings() {
+  api.openSettings().catch(() => {})
+}
 
 /** 浮岛侧栏开合：偏好持久化，默认展开 */
 const sidebarOpen = ref(
@@ -736,7 +737,7 @@ onMounted(async () => {
   unlistenMenu = await listen<string>("menu-action", (e) => {
     switch (e.payload) {
       case "open-settings":
-        settingsOpen.value = true
+        openSettings()
         break
       case "toggle-sidebar":
         toggleSidebar()
@@ -936,13 +937,7 @@ function restoreRegionFocus() {
     focusBeforeBlur.focus()
     return
   }
-  if (
-    activeSnapshot.value ||
-    showAddDialog.value ||
-    settingsOpen.value ||
-    subPick.value !== null ||
-    stopAllPending.value
-  )
+  if (activeSnapshot.value || showAddDialog.value || subPick.value !== null || stopAllPending.value)
     return
   // 两域的区域容器互斥挂载（画廊 / 工具清单），选中其一即当前域的键盘落点
   document.querySelector<HTMLElement>("[data-gallery-region], [data-tools-region]")?.focus()
@@ -1047,8 +1042,7 @@ const detailRef = ref<{ focusLogSearch: () => void } | null>(null)
 function onGlobalKeydown(e: KeyboardEvent) {
   // Esc 从详情返回画廊（弹层/菜单各自的 Esc 处理优先，仅在全空时接管）
   if (e.key === "Escape") {
-    const anyOverlay =
-      showAddDialog.value || settingsOpen.value || subPick.value !== null || stopAllPending.value
+    const anyOverlay = showAddDialog.value || subPick.value !== null || stopAllPending.value
     if (!anyOverlay && activeSnapshot.value) {
       e.preventDefault()
       void closeDetail()
@@ -1078,20 +1072,14 @@ function onGlobalKeydown(e: KeyboardEvent) {
     // 搜索跟人走：详情态最高频是搜日志，画廊态是搜项目
     if (activeSnapshot.value) detailRef.value?.focusLogSearch()
     else titleBarRef.value?.focusSearch()
-  } else if (key === "n" && !showAddDialog.value && !settingsOpen.value) {
+  } else if (key === "n" && !showAddDialog.value) {
     e.preventDefault()
     openAddDialog()
-  } else if (key === "o" && !showAddDialog.value && !settingsOpen.value) {
+  } else if (key === "o" && !showAddDialog.value) {
     // ⌘O 打开已有项目（与 ＋ 菜单同管线：系统目录选择器 → 自动识别 → 预填表单）
     e.preventDefault()
     void openExistingFolder()
-  } else if (
-    (key === "p" || key === "t") &&
-    !e.altKey &&
-    !e.shiftKey &&
-    !showAddDialog.value &&
-    !settingsOpen.value
-  ) {
+  } else if ((key === "p" || key === "t") && !e.altKey && !e.shiftKey && !showAddDialog.value) {
     // ⌘P/⌘T 域切换（分段控制的快捷键镜像；工具栏两段的 :title 同步标注）。
     // WKWebView 里 ⌘P 打印/⌘T 新标签不适用但必须防默认（否则进系统打印
     // 面板）。与既有快捷键无冲突（前端 ⌘F/⌘N/⌘O，原生菜单 ⌘,/⌃⌘S/⌘1/⌘2）；
@@ -1287,7 +1275,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @edit="openEditDialog"
       @start-all="batchAction('start')"
       @stop-all="requestStopAll"
-      @open-settings="settingsOpen = true"
+      @open-settings="openSettings"
       @set-view-form="setViewForm"
       @open-detail-terminal="openDetailTerminal"
       @delete-detail="requestDeleteDetail"
@@ -1554,9 +1542,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @close="closeDialog"
       @submit="handleSubmit"
     />
-
-    <!-- 设置对话框（MCP 接入管理 + 语言切换） -->
-    <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
 
     <!-- 容器目录子项目选择器：选定后以子项目身份进创建表单 -->
     <SubprojectPicker

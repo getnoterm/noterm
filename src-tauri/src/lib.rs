@@ -226,6 +226,20 @@ fn mcp_info(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<McpInfo> {
     })
 }
 
+/// 打开设置独立窗口（settings.html，2026-10-05 自主窗口模态迁移）。单例
+/// 语义：窗口在 tauri.conf 静态定义（visible: false 启动即建、状态常驻），
+/// 关闭走全局 CloseRequested → hide 不销毁——重开只是 show + 置前，
+/// macOS 设置窗口的即开即用惯例。⌘,（菜单事件经前端）与工具栏入口共用
+#[tauri::command]
+fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
+    let window = app
+        .get_webview_window("settings")
+        .ok_or_else(|| "设置窗口未初始化".to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// 前端语言切换同步：持久化到应用数据目录（跨重启生效），并立即重建托盘菜单文案
 #[tauri::command]
 fn set_locale(
@@ -865,6 +879,7 @@ pub fn run() {
             live_detail,
             path_is_dir,
             mcp_info,
+            open_settings,
             set_locale,
             terminal_list,
             terminal_open,

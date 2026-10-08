@@ -14,6 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
+        "label": "main",
         "title": "NoTerm",
         "width": 1100,
         "height": 720,
@@ -26,6 +27,22 @@
         "trafficLightPosition": {
           "x": 16,
           "y": 28
+        }
+      },
+      {
+        "label": "settings",
+        "title": "NoTerm",
+        "url": "settings.html",
+        "width": 680,
+        "height": 480,
+        "minWidth": 560,
+        "minHeight": 400,
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 24
         }
       }
     ],

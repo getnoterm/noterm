@@ -10,6 +10,17 @@ const host = process.env.TAURI_DEV_HOST
 export default defineConfig(async () => ({
   plugins: [vue(), tailwindcss()],
 
+  // 多页入口：主窗口 index.html + 设置独立窗口 settings.html（tauri.conf
+  // 的 settings 窗口 url 指向它；e2e/浏览器直开走 /settings.html）
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        settings: fileURLToPath(new URL("./settings.html", import.meta.url)),
+      },
+    },
+  },
+
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
