@@ -1792,8 +1792,10 @@ defineExpose({
                时间冒充发布时间）。行 = 版本号(mono 600) + 相对时间(muted) +
                标记（当前安装=中性 / 首位且≠当前=最新 accent 文字）+ 每版
                摘要行（P2 GitHub Releases，summary 有值才渲染）；左侧色点 +
-               竖连线（末行无连线）。条目服务端 8 条封顶，区块内 max-h
-               兜底可滚（滚动条隐藏是全局约定） -->
+               竖连线（末行无连线）。条目服务端 8 条封顶。无填充直铺页面
+               （2026-10-05 用户裁定，对齐右栏容器策略的列表类 tier——时间线
+               自带色点与连线，灰底盒只会把它从页面里割出来）；max-h 兜底
+               可滚（8 条 ×28px 内常不触发；滚动条隐藏是全局约定） -->
           <div v-if="(selected.tool.version_history?.length ?? 0) > 0" class="mt-5">
             <h3 class="mb-2 text-[12px] font-semibold text-ink-muted">
               {{ t("cli.versionHistory") }}
@@ -1805,7 +1807,7 @@ defineExpose({
                 class="ml-2 text-[11px] font-normal text-ink-muted"
               >{{ t("cli.tlSummarySource") }}</span>
             </h3>
-            <div class="max-h-[288px] overflow-y-auto rounded-[10px] border-[0.5px] border-hairline bg-panel-bg px-4 py-2.5">
+            <div class="max-h-[288px] overflow-y-auto">
               <div
                 v-for="(point, i) in selected.tool.version_history ?? []"
                 :key="point.version"
