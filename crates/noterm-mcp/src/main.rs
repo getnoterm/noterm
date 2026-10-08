@@ -16,7 +16,7 @@ use std::time::Duration;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{ServerCapabilities, ServerInfo},
+    model::{ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -405,8 +405,8 @@ impl NoTermMcp {
     instructions = "NoTerm：管理用户本机的开发服务与 CLI 工具清单。项目管理：先调 noterm_list 获取项目 id；修改项目只需传要改的字段。CLI 工具：安装新 CLI 前先调 noterm_cli_list 避免重复安装，装完调 noterm_cli_report_install 上报安装记录（让用户看到是谁装的）。若所有工具都报无法连接，请提示用户先打开 NoTerm 桌面应用。"
 )]
 impl ServerHandler for NoTermMcp {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info
     }
