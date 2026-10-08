@@ -3,7 +3,12 @@ resolver = "2"
 members = ["src-tauri", "crates/noterm-engine", "crates/noterm-server", "crates/noterm-mcp"]
 
 [workspace.package]
-version = "0.1.0"
+# 全仓唯一版本权威源（发版纪律，2026-10-08 定）：所有 crate 经
+# version.workspace = true 继承；tauri.conf.json 不写 version（Tauri 回落
+# 到 src-tauri 的 Cargo 版本→即此处）；package.json 由 CI 版本门禁强制
+# 同步。发 tag v* 时 CI 校验 tag == 此版本，不一致直接红（tailr 事故的
+# 防复发：tag 领先版本号 = 自动更新检测到却升不了的幽灵源）
+version = "0.9.0"
 edition = "2024"
 license = "MIT"
 authors = ["NoTerm Contributors"]

@@ -13,6 +13,7 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 ## Features
 
 - **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
+- **CLI tool manager** — scans installed CLI tools across npm / Homebrew / cargo / pipx / go / standalone installs, shows versions and update availability, updates or uninstalls in one click. Tools without a registry can be tracked by their git repo or custom check/update commands. Recognizes ~20 known coding agents (Claude Code, Codex, Gemini CLI, opencode…) with login-state and MCP-mount introspection, attributes installs ("installed by Codex"), and cross-indexes which projects use which tools.
 - **Live health check** — the detail page watches each service in real time: HTTP probe of the access URL (status code, latency, recent history), a CPU intensity strip with window peak, process-tree memory, and per-process CPU/memory breakdown.
 - **Activity timeline** — every action is attributed to its actor (GUI / API / MCP / system): starts, stops, restarts, crashes, auto-learned URLs, adopted processes. Who did what, at a glance.
 - **Start, stop, restart** — from the card, the detail page, the menu bar tray, or batch start/stop-all.
@@ -32,7 +33,7 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 
 NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 9 tools: `list`, `create`, `update`, `start`, `stop`, `restart`, `status`, `logs`, `url`.
 
-Open **NoTerm → ⋯ → Settings…** to get the port, the access token, and a ready-to-paste snippet.
+Open **Settings (⌘, — its own window)** to get the port, the access token, and a ready-to-paste snippet.
 
 **Claude Code (CLI)**
 

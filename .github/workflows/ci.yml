@@ -3,9 +3,47 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
+  # 版本门禁（发版纪律，2026-10-08 立——tailr 事故防复发：Agent 自动打新
+  # tag 但应用版本没跟上 → 自动更新检测到却永远升不了的幽灵更新）。权威
+  # 源唯一：workspace Cargo.toml（tauri.conf/package.json 均不得自持版本）。
+  # tag 构建时 tag 必须与权威版本一致；package.json 副本任何时候必须同步。
+  version-guard:
+    name: Version consistency (single source + tag match)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract app version (workspace Cargo.toml)
+        run: echo "APP_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+
+      - name: package.json copy is in sync
+        run: |
+          PKG_VERSION=$(python3 -c "import json;print(json.load(open('package.json'))['version'])")
+          if [ "$PKG_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::package.json ($PKG_VERSION) 与 Cargo.toml ($APP_VERSION) 版本漂移——权威源是 workspace Cargo.toml"
+            exit 1
+          fi
+
+      - name: tauri.conf.json does not carry its own version
+        run: |
+          if grep -q '"version"' src-tauri/tauri.conf.json; then
+            echo "::error::tauri.conf.json 自持了 version 字段——删除它，让 Tauri 回落到 Cargo 版本（单一权威源）"
+            exit 1
+          fi
+
+      - name: Tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::tag v$TAG_VERSION 与应用版本 $APP_VERSION 不一致——先升 Cargo.toml 的版本再打 tag（否则自动更新会出现检测到却升不了的幽灵版本）"
+            exit 1
+          fi
+
   frontend:
     name: Frontend (lint + typecheck + unit + build)
     runs-on: macos-latest
