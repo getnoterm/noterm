@@ -128,6 +128,21 @@ fn is_project_dep_dir(dir: &str) -> bool {
     PROJECT_DEP_DIR_PATTERNS.iter().any(|p| dir.contains(p))
 }
 
+/// 其它 App 的数据区目录：`$HOME/Library/Application Support/`、
+/// `$HOME/Library/Containers/`、`$HOME/Library/Group Containers/` 之下
+/// 即命中（纯词法前缀判断，无 fs 访问；Path::starts_with 按组件比较，
+/// `/Users/x` 骗不过 `/Users/x-y` 的前缀）。注意**不能一刀切整个
+/// `~/Library`**——pnpm 默认 PNPM_HOME 是 `~/Library/pnpm`，正常 CLI 目录。
+fn is_other_app_data_dir(dir: &Path, home: &Path) -> bool {
+    [
+        "Library/Application Support",
+        "Library/Containers",
+        "Library/Group Containers",
+    ]
+    .iter()
+    .any(|rel| dir.starts_with(home.join(rel)))
+}
+
 /// 目录是否落在运行时/SDK 特征里（目录级豁免 npm/cargo 全局 bin）
 fn is_runtime_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path) -> bool {
     if npm_bin_dir.is_some_and(|p| p == Path::new(dir)) || Path::new(dir) == cargo_bin {
@@ -394,6 +409,17 @@ fn discover(
         let dir_path = PathBuf::from(dir);
         let dir_str = dir;
         if SYSTEM_DIR_PREFIXES.iter().any(|p| dir_str.starts_with(p)) {
+            continue;
+        }
+        // TCC「App 数据」门控（macOS 15+，26 上更激进）：宿主 App 把自家 bin
+        // 塞进 ~/Library/{Application Support,Containers,Group Containers}/
+        //（如 Laravel Herd 的 ~/Library/Application Support/Herd/bin 进了用户
+        // PATH），逐目录 read_dir 枚举会在这些目录上触发「"NoTerm"想访问其他
+        // App 的数据」系统弹窗——每次启动一遍（2026-10-09 dogfood 实录），隐私
+        // 面也说不过去。命中即整目录跳过（read_dir 之前，无任何 fs 访问）：
+        // 宿主 App 集成的 CLI 不进清单——它们是宿主的运行时组成部分，与
+        // RUNTIME_DIR_PATTERNS 的 Herd 条目同理，这里把同类宿主一网打尽
+        if is_other_app_data_dir(&dir_path, Path::new(home)) {
             continue;
         }
         if is_runtime_dir(dir_str, npm_bin_dir, cargo_bin) || is_project_dep_dir(dir_str) {
@@ -2354,6 +2380,99 @@ mod tests {
         assert_eq!(raw.len(), 1, "只有用户自建目录的工具被收录");
         assert_eq!(raw[0].name, "mytool");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 其它 App 数据区前缀判定（纯词法）：Application Support / Containers /
+    /// Group Containers 命中；~/Library/pnpm（PNPM_HOME）与 ~/.local/bin 必须
+    /// 保留；home 前缀按组件比较，`/Users/x-y` 冒充不了 `/Users/x`
+    #[test]
+    fn is_other_app_data_dir_prefixes() {
+        let home = Path::new("/Users/demo");
+        assert!(is_other_app_data_dir(
+            Path::new("/Users/demo/Library/Application Support/Herd/bin/"),
+            home
+        ));
+        assert!(is_other_app_data_dir(
+            Path::new("/Users/demo/Library/Application Support/Coursier/bin"),
+            home
+        ));
+        assert!(is_other_app_data_dir(
+            Path::new("/Users/demo/Library/Containers/com.example.app/Data/bin"),
+            home
+        ));
+        assert!(is_other_app_data_dir(
+            Path::new("/Users/demo/Library/Group Containers/group.com.example/bin"),
+            home
+        ));
+        // 必须保留的正常 CLI 目录：pnpm 全局 bin 就住在 ~/Library/pnpm
+        assert!(!is_other_app_data_dir(
+            Path::new("/Users/demo/Library/pnpm"),
+            home
+        ));
+        assert!(!is_other_app_data_dir(
+            Path::new("/Users/demo/.local/bin"),
+            home
+        ));
+        assert!(!is_other_app_data_dir(Path::new("/usr/bin"), home));
+        // 前缀冒充与别人家目录：不命中
+        assert!(!is_other_app_data_dir(
+            Path::new("/Users/demo-evil/Library/Application Support/x"),
+            home
+        ));
+        assert!(!is_other_app_data_dir(
+            Path::new("/Users/other/Library/Application Support/x"),
+            home
+        ));
+    }
+
+    /// 其它 App 数据区目录整目录跳过（read_dir 之前）：宿主 App 集成的 CLI
+    /// 不进清单——macOS 15+/26 的 TCC「App 数据」门控下枚举这些目录会触发
+    /// 「"NoTerm"想访问其他App的数据」弹窗（Herd 案例，2026-10-09 dogfood）。
+    /// ~/Library/pnpm 与 ~/.local/bin 是正常 CLI 目录，必须照常收录
+    #[test]
+    fn other_app_data_dirs_skipped() {
+        let home = std::env::temp_dir().join(format!("nt-cli-appdata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let herd = home.join("Library/Application Support/Herd/bin");
+        let container = home.join("Library/Containers/com.example.app/Data/bin");
+        let group = home.join("Library/Group Containers/group.com.example/bin");
+        let pnpm = home.join("Library/pnpm");
+        let local = home.join(".local/bin");
+        for d in [&herd, &container, &group, &pnpm, &local] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        write_exec(&herd, "herd");
+        write_exec(&container, "container-tool");
+        write_exec(&group, "group-tool");
+        write_exec(&pnpm, "pnpm-cli");
+        write_exec(&local, "mytool");
+
+        let path_env = format!(
+            "{}:{}:{}:{}:{}",
+            herd.display(),
+            container.display(),
+            group.display(),
+            pnpm.display(),
+            local.display()
+        );
+        let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
+        let empty: HashMap<String, (String, String)> = HashMap::new();
+        let raw = discover(
+            &path_env,
+            None,
+            &empty_npm,
+            Path::new("/nonexistent"),
+            &empty,
+            &home.to_string_lossy(),
+        );
+        let mut names: Vec<&str> = raw.iter().map(|t| t.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["mytool", "pnpm-cli"],
+            "App 数据区整目录跳过，正常 CLI 目录保留"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// 项目本地依赖目录（node_modules/.venv/venv）整目录不收——

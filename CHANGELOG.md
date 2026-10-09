@@ -34,5 +34,8 @@
 - 版本发版纪律：单一权威源（workspace `Cargo.toml`）+ CI「tag 与版本一致性」门禁，杜绝 tag 与应用版本漂移
   导致的幽灵更新。
 - 测试体系：单测（Vitest / cargo test）、Playwright e2e（截图基准 + parity / 约定契约）随 CI 运行。
+- 扫描不再枚举其它 App 的数据区目录（`~/Library/Application Support`、`~/Library/Containers`、
+  `~/Library/Group Containers` 之下）——macOS 15+ 的「App 数据」隐私门控会对这类读取逐次弹窗
+  （Laravel Herd 案例）；宿主 App 集成的 CLI 因此不进清单，`~/Library/pnpm` 等正常 CLI 目录不受影响。
 
 [0.9.0]: https://github.com/getnoterm/noterm/releases/tag/v0.9.0
