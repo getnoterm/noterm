@@ -91,7 +91,6 @@ const zh = {
   },
   app: {
     emptyTitle: "还没有项目",
-    emptyDesc: "添加一个本地服务，NoTerm 会帮你盯着它：是否活着、怎么打开，一眼可见。",
     addProject: "添加项目",
     templates: "常用模板",
     noMatch: "没有匹配「{query}」的项目",
@@ -105,7 +104,6 @@ const zh = {
     stopAllConfirm: "全部停止",
     clearSearch: "清除搜索",
     filterAll: "全部",
-    slogan: "不用终端，也能运行。",
     logAdded: "已添加项目「{name}」",
     logUpdated: "已更新项目「{name}」",
     logRemoved: "项目已删除",
@@ -485,8 +483,6 @@ const en: Record<MessageKey, string> = {
   "menu.switchToList": "List view",
   "menu.switchToGallery": "Gallery view",
   "app.emptyTitle": "No projects yet",
-  "app.emptyDesc":
-    "Add a local service and NoTerm keeps watch for you: alive or not, and how to open it — at a glance.",
   "app.addProject": "Add project",
   "app.templates": "Common templates",
   "app.noMatch": 'No projects matching "{query}"',
@@ -500,7 +496,6 @@ const en: Record<MessageKey, string> = {
   "app.stopAllConfirm": "Stop all",
   "app.clearSearch": "Clear search",
   "app.filterAll": "All",
-  "app.slogan": "No terminal. Just run.",
   "app.logAdded": 'Added project "{name}"',
   "app.logUpdated": 'Updated project "{name}"',
   "app.logRemoved": "Project removed",

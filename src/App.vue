@@ -1333,27 +1333,28 @@ function isBlankArea(el: HTMLElement | null): boolean {
           <!-- 左侧：画廊 / 工具清单 / 详情（项目与工具平级两域，侧栏承载身份） -->
           <template v-if="!activeSnapshot && domain === 'projects'">
             <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-              <!-- 空状态：还没有任何项目 -->
+              <!-- 空状态：还没有任何项目。首启引导页保持极简——图标 + 标题 +
+                   主按钮 + 模板单行（2026-10-09 用户裁定：删说明文案与 slogan，
+                   模板不折行；max-w-sm 收窄标题栏位，模板行独立全宽不换行） -->
               <div
                 v-if="projects.snapshots.length === 0 && projects.loaded"
                 class="flex flex-1 items-center justify-center p-8"
               >
-                <div class="flex max-w-sm flex-col items-center text-center">
-                  <div
-                    class="mb-5 flex h-14 w-14 items-center justify-center rounded-[10px] bg-fill-active text-ink-muted"
-                  >
-                    <Rocket class="h-7 w-7" :stroke-width="1.5" />
+                <div class="flex flex-col items-center text-center">
+                  <div class="flex max-w-sm flex-col items-center">
+                    <div
+                      class="mb-5 flex h-14 w-14 items-center justify-center rounded-[10px] bg-fill-active text-ink-muted"
+                    >
+                      <Rocket class="h-7 w-7" :stroke-width="1.5" />
+                    </div>
+                    <div class="mb-6 text-[15px] font-semibold text-ink">
+                      {{ t("app.emptyTitle") }}
+                    </div>
+                    <button type="button" class="btn-primary h-9 px-5" @click="openAddDialog()">
+                      {{ t("app.addProject") }}
+                    </button>
                   </div>
-                  <div class="mb-1.5 text-[15px] font-semibold text-ink">
-                    {{ t("app.emptyTitle") }}
-                  </div>
-                  <p class="mb-6 text-[12px] leading-relaxed text-ink-secondary">
-                    {{ t("app.emptyDesc") }}
-                  </p>
-                  <button type="button" class="btn-primary h-9 px-5" @click="openAddDialog()">
-                    {{ t("app.addProject") }}
-                  </button>
-                  <div class="mt-5 flex flex-wrap items-center justify-center gap-1.5">
+                  <div class="mt-5 flex items-center justify-center gap-1.5 whitespace-nowrap">
                     <span class="text-[11px] text-ink-muted">{{ t("app.templates") }}</span>
                     <button
                       v-for="tpl in TEMPLATE_COMMANDS"
@@ -1364,10 +1365,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
                     >
                       {{ tpl }}
                     </button>
-                  </div>
-                  <!-- 品牌画布：空态是 slogan 唯一的常驻位 -->
-                  <div class="mt-7 text-[11px] font-medium tracking-wide text-ink-muted">
-                    {{ t("app.slogan") }}
                   </div>
                 </div>
               </div>
