@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FolderOpen, X } from "@lucide/vue"
+import { FolderOpen } from "@lucide/vue"
 import { open } from "@tauri-apps/plugin-dialog"
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import InfoTip from "@/components/InfoTip.vue"
@@ -150,13 +150,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
         aria-modal="true"
         :aria-label="isEditing ? t('dialog.editTitle') : t('dialog.addTitle')"
       >
-        <div class="mb-5 flex shrink-0 items-center justify-between">
-          <div class="text-[15px] font-semibold text-ink">
-            {{ isEditing ? t("dialog.editTitle") : t("dialog.addTitle") }}
-          </div>
-          <button type="button" class="icon-btn" :title="t('common.close')" :aria-label="t('common.close')" @click="emit('close')">
-            <X class="h-4 w-4" />
-          </button>
+        <!-- 无 X 关闭钮（2026-10-09 用户裁定：对齐原生 sheet 惯例，关闭只走
+             「提交 / 取消」双钮；Esc 同取消语义，模态焦点陷阱内建） -->
+        <div class="mb-5 text-[15px] font-semibold text-ink">
+          {{ isEditing ? t("dialog.editTitle") : t("dialog.addTitle") }}
         </div>
 
         <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="onSubmit">
