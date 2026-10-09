@@ -235,6 +235,8 @@ fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
     let window = app
         .get_webview_window("settings")
         .ok_or_else(|| "设置窗口未初始化".to_string())?;
+    // 最小化状态下 show/set_focus 不还原图标——先 unminimize 才能唤回窗口
+    let _ = window.unminimize();
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
     Ok(())
@@ -431,6 +433,8 @@ pub fn run() {
         // 不进入 setup——否则会 Engine::load 抢接管/交错写同一存档
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
+                // 二次启动唤回主窗口：最小化时 show/set_focus 不还原图标，须先 unminimize
+                let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
