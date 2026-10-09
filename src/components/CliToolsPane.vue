@@ -1927,7 +1927,7 @@ defineExpose({
             </h3>
             <div
               ref="actionLogBox"
-              class="max-h-40 overflow-y-auto rounded-[6px] bg-field p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink-secondary select-text"
+              class="max-h-40 overflow-y-auto rounded-[6px] bg-card-bg p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text"
             >{{ visibleActionLog.text || "—" }}</div>
           </section>
           <section v-if="railCommands.length > 0" class="rounded-[10px] bg-panel-bg p-4">
