@@ -556,6 +556,18 @@ impl Engine {
             // 者续跑一轮，保证最后一个请求者的扫描一定落地
             if !self.cli.start_scanning() {
                 self.cli.request_scan_redrive();
+                // 竞速窗口复查：登记与持有者收尾之间没有公共锁，存在
+                // t1(CAS 失败) < t2(持有者 set_scanning(false)) <
+                // t4(持有者 take 到 false 退出) < t3(本任务置位) 的交错——
+                // 标记落在已无人再读的位置，请求照样丢。置位后回查
+                // scanning：已 false 说明持有者恰在空隙收尾，本任务亲自
+                // 接管补跑（continue 重走 CAS）。无活锁：回查通过后重抢
+                // CAS——竞争者抢到则本任务退位（对方收尾必 take 到刚置的
+                // 标记再续跑一轮），无人抢到则本任务接管扫描；两条路都
+                // 收敛，最坏多跑一轮，不会空转。
+                if !self.cli.scanning() {
+                    continue;
+                }
                 return;
             }
             let path = crate::shellenv::shell_path().await;
