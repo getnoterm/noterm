@@ -362,7 +362,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 接入配置：分段 + 代码块（白底值容器 + 右上复制） -->
+            <!-- 接入配置：分段 + 代码块（白底值容器 + 右上复制）。
+                 bin_ready=false（staging 未落位，如 dev 未构建 mcp）时不给
+                 假路径——人话提示替代片段区（2026-10-09 分发定稿） -->
             <div class="rounded-[10px] bg-panel-bg p-4">
               <div class="mb-3 flex items-center gap-2">
                 <span
@@ -372,6 +374,10 @@ onBeforeUnmount(() => {
                 </span>
                 <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.snippets") }}</p>
               </div>
+              <p v-if="info && !info.bin_ready" class="text-[12px] leading-relaxed text-ink-muted">
+                {{ t("settings.mcpBinPending") }}
+              </p>
+              <template v-else>
               <SegGroup
                 v-model="snippetApp"
                 fill
@@ -395,6 +401,7 @@ onBeforeUnmount(() => {
                   <Copy v-else class="h-3.5 w-3.5" />
                 </button>
               </div>
+              </template>
             </div>
           </div>
         </section>

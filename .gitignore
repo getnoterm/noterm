@@ -13,3 +13,4 @@ target
 
 # Playwright E2E 产物（截图基准 e2e/__screenshots__ 是测试资产，需提交）
 e2e/.artifacts/
+src-tauri/binaries/

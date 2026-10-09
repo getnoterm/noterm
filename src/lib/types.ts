@@ -156,11 +156,14 @@ export interface SubprojectCandidate {
   note: string
 }
 
-/** MCP 接入信息（设置页展示/复制；bin_path 为随应用分发的 noterm-mcp 绝对路径） */
+/** MCP 接入信息（设置页展示/复制）。bin_path 优先为 staged copy 的稳定
+ *  路径（app 数据目录 bin/noterm-mcp，跨更新不变）；bin_ready=false 表示
+ *  staging 尚未落位（如 dev 未构建 mcp），片段区应显示提示而非假路径 */
 export interface McpInfo {
   port: number
   token: string
   bin_path: string
+  bin_ready: boolean
 }
 
 /** 新建项目时的表单输入（id 由引擎生成） */

@@ -20,7 +20,8 @@
     "test:web": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:base": "playwright test --update-snapshots",
-    "build:mcp": "cargo build --release -p noterm-mcp"
+    "build:mcp": "cargo build --release -p noterm-mcp",
+    "stage:mcp": "sh scripts/stage-mcp.sh"
   },
   "dependencies": {
     "@lucide/vue": "^1.34.0",

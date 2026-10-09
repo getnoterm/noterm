@@ -33,7 +33,7 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 
 NoTerm 自带 MCP 服务器（`noterm-mcp`），经本地 HTTP API 与应用对话。你的 Agent 获得 11 个工具：`list`、`create`、`update`、`start`、`stop`、`restart`、`status`、`logs`、`url`、`cli_list`、`cli_report_install`。
 
-打开 **设置（⌘，，独立窗口）** 即可拿到端口、访问令牌和可直接粘贴的配置片段。
+打开 **设置（⌘，，独立窗口）** 即可拿到端口、访问令牌和可直接粘贴的配置片段。片段里的 `noterm-mcp` 路径以设置页为准——它指向应用数据目录下的固定位置（`~/Library/Application Support/run.noterm.desktop/bin/noterm-mcp`），应用升级、挪动都不影响，Agent 配一次长期有效。
 
 **Claude Code（命令行）**
 

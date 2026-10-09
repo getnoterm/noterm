@@ -259,6 +259,7 @@ const zh = {
     copyToken: "复制令牌",
     loadFailed: "读取失败：{error}",
     snippets: "接入配置",
+    mcpBinPending: "MCP 组件尚未就位——重启 NoTerm 后这里会出现各 AI 工具的接入配置",
     copySnippet: "复制配置",
     language: "语言 / Language",
     terminal: "终端 / Terminal",
@@ -655,6 +656,8 @@ const en: Record<MessageKey, string> = {
   "settings.copyToken": "Copy token",
   "settings.loadFailed": "Failed to load: {error}",
   "settings.snippets": "Integration",
+  "settings.mcpBinPending":
+    "The MCP component is not staged yet — restart NoTerm and integration snippets will appear here",
   "settings.copySnippet": "Copy config",
   "settings.language": "语言 / Language",
   "settings.terminal": "终端 / Terminal",

@@ -33,7 +33,7 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 
 NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 11 tools: `list`, `create`, `update`, `start`, `stop`, `restart`, `status`, `logs`, `url`, `cli_list`, `cli_report_install`.
 
-Open **Settings (⌘, — its own window)** to get the port, the access token, and a ready-to-paste snippet.
+Open **Settings (⌘, — its own window)** to get the port, the access token, and a ready-to-paste snippet. The `noterm-mcp` path in your snippet is copied from Settings — it points to a stable location inside the app-data directory (`~/Library/Application Support/run.noterm.desktop/bin/noterm-mcp`) that survives app updates, so agent configs keep working.
 
 **Claude Code (CLI)**
 
@@ -85,7 +85,7 @@ NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Develop
 - run `xattr -cr /Applications/NoTerm.app` in Terminal, or
 - open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 
-This warning only appears for downloaded copies — apps you build yourself are unaffected.
+This warning only appears for downloaded copies — apps you build yourself are unaffected. The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
 
 ## Development
 

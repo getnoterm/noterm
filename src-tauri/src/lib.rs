@@ -202,28 +202,102 @@ fn path_is_dir(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
 }
 
-/// 设置页展示的 MCP 接入信息：端口、令牌、随应用分发的 noterm-mcp 二进制路径
+/// 设置页展示的 MCP 接入信息：端口、令牌、noterm-mcp 二进制路径。bin_path
+/// 优先返回 staged copy 的稳定路径（应用数据目录 bin/ 下，跨 app 更新/
+/// 挪动/translocation 不变——Agent 配一次终身有效）；staging 缺位时回落
+/// bundle 推导路径并报 bin_ready=false，设置页据此给人话提示而非假路径
 #[derive(serde::Serialize)]
 struct McpInfo {
     port: u16,
     token: String,
     bin_path: String,
+    bin_ready: bool,
 }
 
 #[tauri::command]
-fn mcp_info(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<McpInfo> {
+fn mcp_info(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<McpInfo> {
     let s = state.lock().unwrap_or_else(|e| e.into_inner());
-    let bin_path = std::env::current_exe()
+    let fallback = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("noterm-mcp")))
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "noterm-mcp".into());
+    let (bin_path, bin_ready) = match mcp_staged_path(&app) {
+        Some(p) if p.is_file() => (p.to_string_lossy().to_string(), true),
+        _ => (fallback, false),
+    };
     let token = noterm_server::load_or_create_token(&s.token_path).map_err(|e| e.to_string())?;
     Ok(McpInfo {
         port: s.api_port,
         token,
         bin_path,
+        bin_ready,
     })
+}
+
+/// staged copy 的目标路径（应用数据目录 bin/noterm-mcp——分发契约路径，
+/// 公开后不可再改，见 vault 迭代文档 noterm-mcp分发-规划）
+fn mcp_staged_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("bin").join("noterm-mcp"))
+}
+
+/// 原子落位一份文件（tmp + rename + 0o755）：同文件系统内 rename 原子替换，
+/// 运行中的旧副本按 Unix 惯例继续持有旧 inode；失败清理 tmp。独立成纯
+/// 函数以便单测
+fn stage_file_atomic(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = dst.with_extension("tmp");
+    std::fs::copy(src, &tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    match std::fs::rename(&tmp, dst) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// MCP 分发 staged copy（2026-10-09 定稿）：启动时把 noterm-mcp 拷到应用
+/// 数据目录 bin/ 下——该路径跨 app 更新/挪动/translocation 稳定，Agent 配
+/// 一次终身有效；app 自写文件无隔离属性（ad-hoc 分发零额外放行步骤）。
+/// 源候选按优先级：exe 同目录（打包形态 externalBin 落在 Contents/MacOS/；
+/// dev 形态恰为 target/debug 同口味构建）、../release/（dev 用 pnpm
+/// build:mcp 的产物）。字节一致跳过；不一致原子替换。任何失败静默降级：
+/// mcp_info 报 bin_ready=false 由设置页人话提示，不阻断启动；缺源不删
+/// 既有 staged（旧版本继续可用直到下次成功刷新）
+fn stage_mcp_binary(app: &tauri::AppHandle) {
+    let Some(dst) = mcp_staged_path(app) else {
+        return;
+    };
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+    else {
+        return;
+    };
+    let candidates = [
+        exe_dir.join("noterm-mcp"),
+        exe_dir.join("../release/noterm-mcp"),
+    ];
+    let Some(src) = candidates.iter().find(|p| p.is_file()) else {
+        return;
+    };
+    if let (Ok(a), Ok(b)) = (std::fs::read(src), std::fs::read(&dst))
+        && a == b
+    {
+        return;
+    }
+    let _ = stage_file_atomic(src, &dst);
 }
 
 /// 打开设置独立窗口（settings.html，2026-10-05 自主窗口模态迁移）。单例
@@ -466,6 +540,9 @@ pub fn run() {
             // 打包版系统通知静默失效的根因。换 id 后必须搬走存档并删除旧目录，
             // 让 LS 无从认领（详见 AGENTS.md 已知坑）。必须先于其余初始化执行。
             migrate_legacy_identifier_dirs(app);
+            // MCP 分发 staged copy：越早落位越好（Agent 可能早于用户打开
+            // 设置页就在配 MCP）；失败静默降级，不阻断启动
+            stage_mcp_binary(app.handle());
 
             // 通知投递身份：mac-notification-sys 内部默认查询必然失败，回退
             // com.apple.Terminal（dev 下通知挂终端图标）。显式声明本应用身份后，
@@ -920,4 +997,41 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// staged copy 原子落位（2026-10-09 分发定稿）：内容落对、0o755、
+    /// tmp 不残留；幂等重跑同结果；create_dir_all 兜住目录缺位
+    #[test]
+    fn stage_file_atomic_writes_content_and_perms() {
+        let dir = std::env::temp_dir().join(format!("nt-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src.bin");
+        let dst = dir.join("nested").join("bin").join("noterm-mcp");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&src, b"#!/bin/sh\necho v2\n").unwrap();
+
+        stage_file_atomic(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"#!/bin/sh\necho v2\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dst).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "可执行位必须随拷贝落上");
+        }
+        assert!(
+            !dir.join("nested/bin/noterm-mcp.tmp").exists(),
+            "tmp 不残留"
+        );
+
+        // 覆盖已有 staged（应用升级路径）：内容替换、依旧原子无 tmp 残留
+        std::fs::write(&src, b"#!/bin/sh\necho v3\n").unwrap();
+        stage_file_atomic(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"#!/bin/sh\necho v3\n");
+        assert!(!dir.join("nested/bin/noterm-mcp.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -10,7 +10,12 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }))
 vi.mock("@/lib/commands", () => ({
   api: {
-    mcpInfo: vi.fn(async () => ({ port: 19858, token: "x".repeat(32), bin_path: "/mcp" })),
+    mcpInfo: vi.fn(async () => ({
+      port: 19858,
+      token: "x".repeat(32),
+      bin_path: "/mcp",
+      bin_ready: true,
+    })),
     terminalList: vi.fn(async () => ({
       current: "Terminal",
       apps: [

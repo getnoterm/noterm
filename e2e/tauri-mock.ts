@@ -86,7 +86,7 @@ export function installTauriMock(state: MockState): void {
       case "live_detail":
         return { metrics: [], processes: [], probes: [], events: [] }
       case "mcp_info":
-        return { port: 0, token: "test-token", bin_path: "/noterm-mcp" }
+        return { port: 0, token: "test-token", bin_path: "/noterm-mcp", bin_ready: true }
       case "path_is_dir":
         return true
       case "detect_project_command":
