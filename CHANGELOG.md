@@ -22,7 +22,7 @@
   内置 Agent 名录自动识别（Claude Code、Codex、Gemini CLI、opencode 等约 20 个，含登录态与 MCP 挂载探测）；
   安装归因（谁装的，含 Agent 上报与事后取证）与项目↔工具互相索引。
 - **AI Agent 接口（第一人格）**：本地 HTTP API + WebSocket（仅 127.0.0.1、令牌走自定义 header、拒绝跨站请求）
-  与 MCP server（`noterm-mcp` 瘦客户端，9 个工具：list / create / update / start / stop / restart / status / logs / url）。
+  与 MCP server（`noterm-mcp` 瘦客户端，11 个工具：list / create / update / start / stop / restart / status / logs / url / cli_list / cli_report_install）。
 - **设置独立窗口**（⌘,）：语言（中 / 英，跨窗口即时跟随）、默认终端、MCP 接入信息与各 Agent 配置片段。
 - 清单键盘操作（方向键 / ⌘A / Enter，Finder 多选惯例）、右键菜单、卡片 / 列表双视图、深浅双主题、
   自适应辅助功能（降低透明度 / 减弱动态效果）。

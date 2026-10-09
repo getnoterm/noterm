@@ -14,11 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::{
-    ServerHandler, ServiceExt,
-    handler::server::wrapper::Parameters,
-    model::{ServerCapabilities, ServerConfig},
-    schemars, tool, tool_handler, tool_router,
-    transport::stdio,
+    ServerHandler, ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_handler,
+    tool_router, transport::stdio,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -399,18 +396,18 @@ impl NoTermMcp {
     }
 }
 
+// 握手 serverInfo 由宏生成：name = "noterm"，version 自动取
+// env!("CARGO_PKG_VERSION")（rmcp tool_handler 对缺省 version 的行为）——
+// 不写 version 字面量的原因：宏参数经 darling 解析为 String，只接受字符串
+// 字面量，env!() 表达式或 const 路径都编译不过；硬编码字面量则会随发版
+// 漂移（0.9.0 时代曾残留 "0.1.0"）。下方 impl 不手写 get_info——手写版本
+// 会让 has_method 短路掉宏注入，name/version/instructions 三个参数全部
+// 静默失效（instructions 至今没发出去过即此因）。
 #[tool_handler(
     name = "noterm",
-    version = "0.1.0",
     instructions = "NoTerm：管理用户本机的开发服务与 CLI 工具清单。项目管理：先调 noterm_list 获取项目 id；修改项目只需传要改的字段。CLI 工具：安装新 CLI 前先调 noterm_cli_list 避免重复安装，装完调 noterm_cli_report_install 上报安装记录（让用户看到是谁装的）。若所有工具都报无法连接，请提示用户先打开 NoTerm 桌面应用。"
 )]
-impl ServerHandler for NoTermMcp {
-    fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::default();
-        info.capabilities = ServerCapabilities::builder().enable_tools().build();
-        info
-    }
-}
+impl ServerHandler for NoTermMcp {}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

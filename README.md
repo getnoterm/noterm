@@ -31,7 +31,7 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 
 ## MCP integration (for AI agents)
 
-NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 9 tools: `list`, `create`, `update`, `start`, `stop`, `restart`, `status`, `logs`, `url`.
+NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 11 tools: `list`, `create`, `update`, `start`, `stop`, `restart`, `status`, `logs`, `url`, `cli_list`, `cli_report_install`.
 
 Open **Settings (⌘, — its own window)** to get the port, the access token, and a ready-to-paste snippet.
 
