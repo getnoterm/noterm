@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDownToLine, Cpu, Folder, LayoutGrid, SquareArrowOutUpRight } from "@lucide/vue"
+import { ArrowDownToLine, Bot, Folder, LayoutGrid } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
@@ -326,7 +326,7 @@ function onNavKeydown(e: KeyboardEvent) {
           @click="pickTools('all', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
-            <SquareArrowOutUpRight class="nav-icon" aria-hidden="true" />
+            <LayoutGrid class="nav-icon" aria-hidden="true" />
             <span class="truncate">{{ t("cli.navAll") }}</span>
           </span>
           <span class="nav-count">{{ toolsCount ?? 0 }}</span>
@@ -356,7 +356,7 @@ function onNavKeydown(e: KeyboardEvent) {
           @click="pickTools('agents', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
-            <Cpu class="nav-icon" aria-hidden="true" />
+            <Bot class="nav-icon" aria-hidden="true" />
             <span class="truncate">{{ t("cli.navAgents") }}</span>
           </span>
           <span class="nav-count">{{ toolsAgentsCount ?? 0 }}</span>
