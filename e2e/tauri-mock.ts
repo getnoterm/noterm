@@ -8,6 +8,8 @@
  * - `emit(event, payload)`：模拟 Rust 侧事件广播（service-event / cli-event…）
  * - `invoked`：全部 invoke 调用记录（断言"单工具检查携带 key"等 IPC 合同）
  * - `clipboard`：剪贴板写入记录（断言就近反馈的复制内容）
+ * - `menu`：当前弹出中的原生菜单（条目 id 列表）；`clickMenuItem(id)` 模拟
+ *   点击条目（经动作通道投递，链路同真实 muda → MenuChannels → Channel）
  * - `state`：可变数据源（cli_set_user 会真的改它，事件回流后 UI 反映）
  *
  * 未实现的命令直接 reject——漏 mock 会在测试里红出来，而不是静默 null。
@@ -35,6 +37,31 @@ export function installTauriMock(state: MockState): void {
   let nextEventId = 1
   let cliSeq = 1
 
+  // ---- 原生菜单（plugin:menu|*）----
+  // 按真实 wire 合同建模（@tauri-apps/api 2.12）：Channel 序列化为
+  // "__CHANNEL__:<transformCallback id>"，Rust 侧 send = 向该回调投递
+  // { index, message }。动作通道注册表对应 tauri 的 MenuChannels。
+  interface MockMenuItem {
+    id: string
+    /** 动作通道的 transformCallback id；null = 通道已被移除（点击落空） */
+    channel: number | null
+    channelSeq: number
+  }
+  const itemResources = new Map<number, MockMenuItem>()
+  const menuResources = new Map<number, { id: string; items: MockMenuItem[] }>()
+  let nextRid = 1
+  /** 当前弹出中的菜单（popupNativeMenu 一次只挂一个；close 后置 null） */
+  let poppedMenu: { id: string; items: MockMenuItem[] } | null = null
+  const parseChannel = (v: unknown): number | null => {
+    // mock 的 invoke 不走真实 IPC 的 JSON 序列化：args 里的 Channel 是实例，
+    // 按 @tauri-apps/api 的 toJSON（__TAURI_TO_IPC_KEY__）契约先归一成
+    // "__CHANNEL__:<transformCallback id>" 再解析
+    const obj = v as { toJSON?: () => unknown } | null | undefined
+    const raw = obj && typeof obj.toJSON === "function" ? obj.toJSON() : v
+    const m = /^__CHANNEL__:(\d+)$/.exec(String(raw))
+    return m ? Number(m[1]) : null
+  }
+
   const mock = {
     state,
     invoked: [] as Array<{ cmd: string; args: unknown }>,
@@ -43,6 +70,26 @@ export function installTauriMock(state: MockState): void {
       for (const l of listeners.filter((x) => x.event === event)) {
         callbacks.get(l.handlerId)?.({ event, id: l.eventId, payload })
       }
+    },
+    /** 当前弹出中的原生菜单（条目 id 列表），无弹出菜单时为 null */
+    menu: null as { id: string; items: Array<{ id: string }> } | null,
+    /** 模拟用户点击原生菜单条目：经动作通道投递条目 id（真实链路 =
+     *  muda MenuEvent → tauri MenuChannels → Channel → 前端回调）。
+     *  通道已被移除（tauri 2.12.1 #16229 回归语义，见 plugin:menu|new）时抛错 */
+    clickMenuItem(itemId: string) {
+      const entry = poppedMenu?.items.find((i) => i.id === itemId)
+      if (!entry) {
+        throw new Error(`noterm-mock: 弹出菜单中没有条目 ${itemId}`)
+      }
+      if (entry.channel === null) {
+        throw new Error(
+          `noterm-mock: 条目 ${itemId} 的动作通道已被移除（tauri#16229 回归语义：内联配置条目的通道随临时 drop 反注册）`,
+        )
+      }
+      const cb = callbacks.get(entry.channel)
+      if (!cb) throw new Error(`noterm-mock: 条目 ${itemId} 的动作通道回调不存在`)
+      cb({ index: entry.channelSeq, message: itemId })
+      entry.channelSeq += 1
     },
   }
 
@@ -57,6 +104,78 @@ export function installTauriMock(state: MockState): void {
       }
       case "plugin:event|unlisten":
         return undefined
+      case "plugin:resources|close": {
+        // Resource.close()：前端持有的条目/菜单实例销毁（popupNativeMenu 在
+        // 新弹窗前整体关闭上一个）。tauri 2.12.1 起条目 drop 会反注册动作
+        // 通道——已关条目从弹出菜单视图里摘除，后续点击不再投递
+        const rid = Number(args.rid)
+        const closedItem = itemResources.get(rid)
+        itemResources.delete(rid)
+        menuResources.delete(rid)
+        if (closedItem && poppedMenu?.items.includes(closedItem)) {
+          poppedMenu = {
+            ...poppedMenu,
+            items: poppedMenu.items.filter((i) => i !== closedItem),
+          }
+          mock.menu = { id: poppedMenu.id, items: poppedMenu.items.map((i) => ({ id: i.id })) }
+        }
+        return null
+      }
+      case "plugin:menu|new": {
+        // 真实合同：invoke('plugin:menu|new', { kind, options, handler }) → [rid, id]。
+        // options.items 里实例条目是 [rid, kind] 数组；内联配置带 handler 通道；
+        // 分隔线是 { item: "Separator" }。
+        const kind = String(args.kind)
+        const opts = (args.options ?? {}) as {
+          id?: string
+          items?: unknown[]
+        }
+        const rid = nextRid++
+        const resId = opts.id ?? `${kind.toLowerCase()}-${rid}`
+        if (kind === "Menu" || kind === "Submenu") {
+          const items: MockMenuItem[] = []
+          for (const raw of opts.items ?? []) {
+            if (Array.isArray(raw)) {
+              // 实例条目（MenuItem.new 建好后交给 Menu.new）：通道随资源常驻
+              const ref = itemResources.get(Number(raw[0]))
+              if (!ref) throw new Error(`noterm-mock: menu|new 引用了不存在的条目 rid ${raw[0]}`)
+              items.push(ref)
+            } else if (raw && typeof raw === "object" && "item" in (raw as object)) {
+              // Predefined（分隔线等）：无动作通道
+            } else if (raw && typeof raw === "object") {
+              // tauri 2.12.1 回归语义（tauri#16229）：内联配置条目在命令收尾被
+              // 临时 drop，新增的 remove_menu_channel 顺手移除刚注册的动作通道
+              // ——条目能显示、点击落空。mock 按此建模（channel 置 null）；
+              // 升级到含修复 #16231 的版本后应改为保留通道
+              const inline = raw as { id?: string }
+              items.push({ id: inline.id ?? `item-${nextRid++}`, channel: null, channelSeq: 0 })
+            }
+          }
+          menuResources.set(rid, { id: resId, items })
+          return [rid, resId]
+        }
+        if (kind === "MenuItem" || kind === "Check" || kind === "Icon") {
+          // 独立创建的条目：动作挂在命令级 handler（Channel），资源进表后常驻
+          const item: MockMenuItem = {
+            id: resId,
+            channel: parseChannel(args.handler),
+            channelSeq: 0,
+          }
+          itemResources.set(rid, item)
+          return [rid, resId]
+        }
+        if (kind === "Predefined") return [rid, resId]
+        throw new Error(`noterm-mock: menu|new 未知条目类型 ${kind}`)
+      }
+      case "plugin:menu|popup": {
+        // 真实合同：popupPromise 在菜单弹出即 resolve；点击条目经通道异步投递
+        const menu = menuResources.get(Number(args.rid))
+        if (!menu)
+          throw new Error(`noterm-mock: menu|popup 引用了不存在的菜单 rid ${String(args.rid)}`)
+        poppedMenu = menu
+        mock.menu = { id: menu.id, items: menu.items.map((i) => ({ id: i.id })) }
+        return null
+      }
       case "plugin:clipboard-manager|write_text":
         mock.clipboard.push(String(args.text))
         return null

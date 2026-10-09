@@ -68,6 +68,31 @@ test.describe("项目域", () => {
     await expect(page.getByText("文档站").first()).toBeVisible()
     await expect(page).toHaveScreenshot("gallery-list.png")
   })
+
+  test("卡片右键弹原生菜单，点击条目回调打通（tauri#16229 回归钉）", async ({ app }) => {
+    const { page } = app
+    // 右键卡片：@contextmenu → popupNativeMenu。真实 @tauri-apps/api menu 代码
+    // 跑在 mock 之上：mock 按 2.12 wire 合同建资源（条目实例通道常驻、内联配置
+    // 通道被移除——后者是 2.12.1 的回归语义，把本用例钉在正确实现上）
+    await page.getByText("演示 API 服务").first().click({ button: "right" })
+    await expect
+      .poll(async () => (await app.menu())?.items.map((i) => i.id))
+      .toEqual(["stop", "restart", "open", "logs", "terminal", "edit", "copy", "delete"])
+    // 点击「编辑」：动作通道投递条目 id → handleCtxSelect → 编辑对话框
+    await app.clickMenuItem("edit")
+    await expect(page.getByText("编辑项目")).toBeVisible()
+  })
+
+  test("TitleBar「更多」菜单点击「设置」回调打通", async ({ app }) => {
+    const { page } = app
+    await page.getByTitle("更多", { exact: true }).click()
+    await expect
+      .poll(async () => (await app.menu())?.items.map((i) => i.id))
+      .toEqual(["view", "settings", "startAll"])
+    await app.clickMenuItem("settings")
+    const calls = await app.invoked()
+    expect(calls.some((c) => c.cmd === "open_settings")).toBe(true)
+  })
 })
 
 test.describe("域切换快捷键（⌘P / ⌘T）", () => {

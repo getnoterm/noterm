@@ -212,6 +212,10 @@ export interface MockedApp {
   invoked: () => Promise<Array<{ cmd: string; args: unknown }>>
   /** 剪贴板写入记录（即时快照） */
   clipboard: () => Promise<string[]>
+  /** 当前弹出中的原生菜单（条目 id 列表），无弹出菜单时为 null */
+  menu: () => Promise<{ id: string; items: Array<{ id: string }> } | null>
+  /** 模拟点击当前弹出菜单的条目（经动作通道投递，同真实 muda 链路） */
+  clickMenuItem: (itemId: string) => Promise<void>
 }
 
 async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) => Promise<void>) {
@@ -264,6 +268,20 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
       page.evaluate(
         () =>
           (window as unknown as { __notermMock: { clipboard: string[] } }).__notermMock.clipboard,
+      ),
+    menu: () =>
+      page.evaluate(
+        () => (window as unknown as { __notermMock: { menu: unknown } }).__notermMock.menu,
+      ) as Promise<{ id: string; items: Array<{ id: string }> } | null>,
+    clickMenuItem: (itemId) =>
+      page.evaluate(
+        (id) =>
+          (
+            window as unknown as {
+              __notermMock: { clickMenuItem: (id: string) => void }
+            }
+          ).__notermMock.clickMenuItem(id),
+        itemId,
       ),
   })
   await context.close()
