@@ -35,7 +35,10 @@ import {
 } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
-// biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）
+// 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成
+// type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）。
+// 此条原是 biome-ignore 抑制，当前 Biome 版本不再对该行报警（抑制注释反成 unused
+// 警告故拆除），但约束依然成立：禁止改回 type 导入
 import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import CopyValue from "@/components/CopyValue.vue"
@@ -1941,6 +1944,7 @@ defineExpose({
                 :title="t('detail.clickCopy')"
                 @click="selectAndCopyRow($event, row.cmd)"
                 @keydown.enter.prevent="selectAndCopyRow($event, row.cmd)"
+                @keydown.space.prevent="selectAndCopyRow($event, row.cmd)"
               >
                 {{ row.cmd }}
               </div>

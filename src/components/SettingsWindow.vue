@@ -38,8 +38,10 @@ type Pane = "general" | "terminal" | "ai"
 
 // pane 图标按语义对位（2026-10-05 用户参考图：General=滑杆 / Terminal=终端框 /
 // MCP & Integration=插头）——通用调参=SlidersVertical、终端=SquareTerminal、
-// AI 接入（接入语义）=Plug
-const PANES: { id: Pane; icon: typeof Globe; label: () => string }[] = [
+// AI 接入（接入语义）=Plug。icon 类型锚在 SlidersVertical 而非 Globe：Globe
+// 只在模板里用（脚本不可见），锚它会被 Biome 判成"仅类型使用"催促改
+// type 导入——照改就踩"模板组件静默渲染为空"的坑（AGENTS.md 已知坑）
+const PANES: { id: Pane; icon: typeof SlidersVertical; label: () => string }[] = [
   { id: "general", icon: SlidersVertical, label: () => t("settings.paneGeneral") },
   { id: "terminal", icon: SquareTerminal, label: () => t("settings.paneTerminal") },
   { id: "ai", icon: Plug, label: () => t("settings.paneAi") },
@@ -140,7 +142,9 @@ const snippet = computed(() => {
   switch (snippetApp.value) {
     case "claude": {
       const portFlag = port === 19858 ? "" : ` --env NOTERM_API_PORT=${port}`
-      return `claude mcp add noterm${portFlag} -- ${bin_path}`
+      // bin_path 含空格（如 ~/Library/Application Support/...）——shell 形态必须引号包裹，
+      // 否则 claude mcp add 把路径劈成多个参数；toml/json 形态的引号各自成立，不动
+      return `claude mcp add noterm${portFlag} -- "${bin_path}"`
     }
     case "codex":
       return `[mcp_servers.noterm]\ncommand = "${bin_path}"${portEnvToml}`
@@ -310,7 +314,8 @@ onBeforeUnmount(() => {
                     </span>
                     <button
                       type="button"
-                      class="shrink-0 text-ink-muted transition-colors hover:text-ink"
+                      class="shrink-0 text-ink-muted transition-colors hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                      :disabled="!info"
                       :title="t('settings.copyPort')"
                       :aria-label="t('settings.copyPort')"
                       @click="copyText(`127.0.0.1:${info?.port}`, 'port')"

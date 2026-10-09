@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-// biome-ignore lint/style/useImportType: 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成 type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑）
+// 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成
+// type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑）。此条原是 biome-ignore
+// 抑制，当前 Biome 版本不再对该行报警（抑制注释反成 unused 警告故拆除），但约束
+// 依然成立：禁止改回 type 导入
 import InfoTip from "@/components/InfoTip.vue"
 import type { CliTool } from "@/lib/cliTypes"
 import { t } from "@/lib/i18n"
