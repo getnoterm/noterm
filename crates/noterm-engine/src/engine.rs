@@ -1157,15 +1157,8 @@ impl Engine {
     pub async fn stop_all(&self) {
         let targets: Vec<Arc<Managed>> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
-            map.values()
-                .filter(|m| {
-                    matches!(
-                        m.current_state().status,
-                        ServiceStatus::Running | ServiceStatus::Starting
-                    )
-                })
-                .cloned()
-                .collect()
+            // 终态也可能有等待中的自动重启，逐项停止会同时取消这些任务。
+            map.values().cloned().collect()
         };
         if targets.is_empty() {
             return;
@@ -1189,15 +1182,7 @@ impl Engine {
     pub async fn halt_all(&self) {
         let targets: Vec<Arc<Managed>> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
-            map.values()
-                .filter(|m| {
-                    m.running_pg
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                })
-                .cloned()
-                .collect()
+            map.values().cloned().collect()
         };
         let grace = Duration::from_millis(1500);
         let mut set = tokio::task::JoinSet::new();
@@ -1673,6 +1658,7 @@ impl Engine {
             map.values().cloned().collect()
         };
         for m in &managed_list {
+            let _guard = m.op.lock().await;
             if !m.adopted.load(Ordering::SeqCst) {
                 continue;
             }
@@ -1730,21 +1716,31 @@ impl Engine {
             if !eligible || gave_up {
                 continue;
             }
-            // 拉起走 engine.start：全新会话（waiter 监督 + adopted 复位），
-            // start 自带状态检查，用户在退避期间的手动操作不会被覆盖。
-            // System 归因：动态时间线显示为引擎自动行为
+            // 在同一个操作锁内核验代次并启动，人工启停或删除会取消旧任务。
             let engine = Arc::clone(self);
-            let id = m
-                .config
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .id
-                .clone();
+            let m = Arc::clone(m);
+            let epoch = m.control_epoch.load(Ordering::SeqCst);
             let delay = m.restart_delay_ms.load(Ordering::SeqCst);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
-                if engine.state_of(&id).is_ok() {
-                    let _ = engine.start(&id, Actor::System).await;
+                let _guard = m.op.lock().await;
+                if m.detached.load(Ordering::SeqCst)
+                    || m.control_epoch.load(Ordering::SeqCst) != epoch
+                {
+                    return;
+                }
+                let result = start_service(&engine.events_tx, &engine.logs_tx, &m).await;
+                match result {
+                    Ok(_) => {
+                        engine.record_event(&id, Actor::System, "start", None);
+                        engine.persist();
+                    }
+                    Err(e) => engine.record_event(
+                        &id,
+                        Actor::System,
+                        "start",
+                        Some(short_detail(&e.to_string())),
+                    ),
                 }
             });
         }

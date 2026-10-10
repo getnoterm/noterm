@@ -582,6 +582,7 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
     let mut logs = state.engine.subscribe_logs();
     let mut configs = state.engine.subscribe_config_events();
     let mut cli_events = state.engine.subscribe_cli_events();
+    let mut projects = state.engine.subscribe_projects_changed();
 
     // 首帧：当前全量快照，客户端无需先拉列表
     let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
@@ -600,6 +601,16 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
 
     loop {
         tokio::select! {
+            changed = projects.recv() => {
+                if matches!(changed, Err(broadcast::error::RecvError::Closed)) {
+                    break;
+                }
+                // 配置增删改沿用完整快照消息；积压时也通过当前快照恢复。
+                let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
+                if socket.send(Message::text(snapshot.to_string())).await.is_err() {
+                    break;
+                }
+            }
             // 半开连接自愈：安静服务可能长时间无事件可推，周期 ping 让对端
             // 死亡时 send 失败、连接及时回收（浏览器/reqwest 都会自动回 pong）
             _ = ping.tick() => {
@@ -649,8 +660,11 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            // 客户端断开（recv 返回 None）即退出
-            _ = socket.recv() => break,
+            incoming = socket.recv() => match incoming {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                // axum 自动回应 Ping；Pong 和数据帧不会结束推送连接。
+                Some(Ok(_)) => {},
+            },
         }
     }
 }

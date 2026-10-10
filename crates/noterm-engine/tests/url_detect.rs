@@ -211,3 +211,40 @@ async fn silent_listener_gets_url_via_port_probe() {
     assert!(snapshot.config.url_auto);
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
 }
+
+/// HTTPS 日志入口应保留；新会话没有入口日志时仍允许重新探测端口。
+#[tokio::test]
+async fn port_probe_preserves_log_url_and_resets_on_restart() {
+    let engine = Engine::default();
+    let mut config = silent_listener_cfg();
+    config.command = "/usr/bin/perl -e '$|=1; use IO::Socket::INET; my $s=IO::Socket::INET->new(LocalPort=>0, Listen=>1, Reuse=>1) or die $!; print \"Local: https://localhost:\", $s->sockport, \"\\n\"; sleep 30;'".into();
+    let id = engine.add_project(config).await.unwrap();
+    engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while engine.list()[0].config.url.is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let url = engine.list()[0].config.url.clone().unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let probed_url = engine.list()[0].config.url.clone();
+    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
+    assert!(url.starts_with("https://localhost:"));
+    assert_eq!(probed_url.as_deref(), Some(url.as_str()));
+
+    let mut config = engine.list()[0].config.clone();
+    config.command = silent_listener_cfg().command;
+    engine.update_project(config).await.unwrap();
+    let mut rx = engine.subscribe_config_events();
+    engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
+    assert!(
+        event
+            .unwrap()
+            .unwrap()
+            .url
+            .unwrap()
+            .starts_with("http://localhost:")
+    );
+}

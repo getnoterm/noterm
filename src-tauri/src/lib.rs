@@ -645,10 +645,22 @@ pub fn run() {
             let config_rx = engine.subscribe_config_events();
             let log_rx = engine.subscribe_logs();
             let cli_rx = engine.subscribe_cli_events();
+            let projects_rx = engine.subscribe_projects_changed();
             let event_handle = app.handle().clone();
             let config_handle = app.handle().clone();
             let log_handle = app.handle().clone();
             let cli_handle = app.handle().clone();
+            let projects_handle = app.handle().clone();
+
+            // GUI 与 Agent 共用配置：所有入口的增删改都通知主窗口重新读取列表。
+            tauri::async_runtime::spawn(async move {
+                let mut rx = projects_rx;
+                while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                    rx.recv().await
+                {
+                    let _ = projects_handle.emit("projects-changed", ());
+                }
+            });
 
             tauri::async_runtime::spawn(async move {
                 let mut rx = event_rx;
@@ -658,7 +670,8 @@ pub fn run() {
                             let _ = event_handle.emit("service-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("事件广播积压，丢弃 {n} 条；前端将通过 list_projects 自愈")
+                            eprintln!("事件广播积压，丢弃 {n} 条；前端将通过 list_projects 自愈");
+                            let _ = event_handle.emit("projects-changed", ());
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -673,7 +686,8 @@ pub fn run() {
                             let _ = config_handle.emit("service-config", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("配置事件广播积压，丢弃 {n} 条")
+                            eprintln!("配置事件广播积压，丢弃 {n} 条");
+                            let _ = config_handle.emit("projects-changed", ());
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }

@@ -772,3 +772,93 @@ async fn halt_all_kills_running_groups_quickly() {
         }
     }
 }
+
+/// 领头进程响应 TERM，子进程忽略 TERM：停止必须等待整组退出。
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_waits_for_term_ignoring_descendant() {
+    let engine = Engine::default();
+    engine.set_stop_grace(Duration::from_millis(150));
+    let id = engine.add_project(cfg(
+        "/usr/bin/perl -e '$|=1; if (fork()==0) { $SIG{TERM}=\"IGNORE\"; print \"child-ready\\n\"; sleep 20; exit; } sleep 20;'",
+    )).await.unwrap();
+    let pgid = engine
+        .start(&id, noterm_engine::Actor::Gui)
+        .await
+        .unwrap()
+        .pid
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine
+        .tail_logs(&id, 20)
+        .unwrap()
+        .iter()
+        .any(|l| l.text == "child-ready")
+    {
+        assert!(Instant::now() < deadline, "子进程尚未就绪");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let result = engine.stop(&id, noterm_engine::Actor::Gui).await;
+    let alive = group_alive(pgid);
+    // 断言失败时也清理本用例的进程组。
+    if alive {
+        unsafe {
+            libc::killpg(pgid as i32, libc::SIGKILL);
+        }
+    }
+    assert_eq!(result.unwrap().status, ServiceStatus::Stopped);
+    assert!(!alive, "停止成功后仍有子进程存活");
+}
+
+async fn crashing_with_pending_restart(engine: &Engine) -> String {
+    engine.set_restart_delay(1000);
+    let mut config = cfg("exit 7");
+    config.restart = RestartPolicy::OnFailure;
+    let id = engine.add_project(config).await.unwrap();
+    engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
+    wait_status(engine, &id, Duration::from_secs(5), |s| {
+        *s == ServiceStatus::Error
+    })
+    .await;
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_auto_restart_during_backoff() {
+    let engine = Engine::default();
+    let id = crashing_with_pending_restart(&engine).await;
+    let seq = engine.state_of(&id).unwrap().seq;
+    let _ = engine.stop(&id, noterm_engine::Actor::Gui).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(
+        engine.state_of(&id).unwrap().seq,
+        seq,
+        "停止后旧任务仍然重启"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_session_supersedes_previous_restart_task() {
+    let engine = Engine::default();
+    let id = crashing_with_pending_restart(&engine).await;
+    let mut config = engine.list()[0].config.clone();
+    config.command = "/bin/sleep 20".into();
+    engine.update_project(config).await.unwrap();
+    engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
+    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
+    let seq = engine.state_of(&id).unwrap().seq;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let state = engine.state_of(&id).unwrap();
+    engine.remove_project(&id).await.unwrap();
+    assert_eq!(state.status, ServiceStatus::Stopped);
+    assert_eq!(state.seq, seq, "旧任务在人工启动并停止后重新启动");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_all_cancels_pending_auto_restart() {
+    let engine = Engine::default();
+    let id = crashing_with_pending_restart(&engine).await;
+    engine.stop_all().await;
+    let seq = engine.state_of(&id).unwrap().seq;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(engine.state_of(&id).unwrap().seq, seq);
+}

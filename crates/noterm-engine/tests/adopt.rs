@@ -349,3 +349,49 @@ fn corrupt_store_is_backed_up_as_bak() {
     let _ = std::fs::remove_file(&store);
     let _ = std::fs::remove_file(store.with_extension("json.bak"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adopted_pending_restart_respects_stop_and_recreated_id() {
+    use noterm_engine::Actor;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    for recreate in [false, true] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("adopt-cancel-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("projects.json");
+        let original = Engine::load(store.clone());
+        let mut config = cfg("adopt-cancel");
+        config.path = "/".into();
+        original.add_project(config.clone()).await.unwrap();
+        original.start(&config.id, Actor::Gui).await.unwrap();
+        let adopted = Arc::new(Engine::load(store));
+        assert_eq!(
+            adopted.state_of(&config.id).unwrap().status,
+            ServiceStatus::Running
+        );
+        config.restart = RestartPolicy::OnFailure;
+        adopted.update_project(config.clone()).await.unwrap();
+        adopted.set_restart_delay(1000);
+        // 原宿主停止真实进程，接管者通过自己的观察任务发现进程退出。
+        original.stop(&config.id, Actor::Gui).await.unwrap();
+        let watcher = tokio::spawn(Arc::clone(&adopted).run_adopt_watch());
+        wait_status(&adopted, &config.id, 5, |s| *s == ServiceStatus::Error).await;
+        if recreate {
+            adopted.remove_project(&config.id).await.unwrap();
+            adopted.add_project(config.clone()).await.unwrap();
+        } else {
+            let _ = adopted.stop(&config.id, Actor::Gui).await;
+        }
+        let before = adopted.state_of(&config.id).unwrap();
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        let after = adopted.state_of(&config.id).unwrap();
+        watcher.abort();
+        adopted.remove_project(&config.id).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(after.status, before.status);
+        assert_eq!(after.seq, before.seq, "旧接管任务在人工操作后继续启动");
+    }
+}

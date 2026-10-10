@@ -12,6 +12,9 @@ export const useProjectsStore = defineStore("projects", () => {
   const snapshots = ref<ServiceSnapshot[]>([])
   const loaded = ref(false)
   let inited = false
+  let refreshPromise: Promise<void> | null = null
+  let refreshRequested = false
+  let eventRevision = 0
 
   /** 运行中数量（含 starting/booting 展示窗口——"正在启动"对人也算"在跑"） */
   const runningCount = computed(
@@ -27,6 +30,7 @@ export const useProjectsStore = defineStore("projects", () => {
   }
 
   function applyEvent(ev: ServiceEvent) {
+    eventRevision++
     const idx = snapshots.value.findIndex((s) => s.config.id === ev.project_id)
     if (idx < 0) {
       // 新增项目的事件先于首次刷新到达：全量拉一次对齐
@@ -41,6 +45,7 @@ export const useProjectsStore = defineStore("projects", () => {
 
   /** 访问入口自动识别（service-config）：原地更新对应项目的 url */
   function applyConfigEvent(ev: ConfigEvent) {
+    eventRevision++
     const idx = snapshots.value.findIndex((s) => s.config.id === ev.project_id)
     if (idx < 0) return
     const current = snapshots.value[idx]
@@ -55,12 +60,32 @@ export const useProjectsStore = defineStore("projects", () => {
     inited = true
     await listen<ServiceEvent>("service-event", (e) => applyEvent(e.payload))
     await listen<ConfigEvent>("service-config", (e) => applyConfigEvent(e.payload))
+    await listen("projects-changed", () => {
+      refresh().catch(() => {})
+    })
     await refresh()
   }
 
-  async function refresh() {
-    snapshots.value = await api.listProjects()
-    loaded.value = true
+  function refresh(): Promise<void> {
+    refreshRequested = true
+    if (refreshPromise) return refreshPromise
+    refreshPromise = (async () => {
+      while (refreshRequested) {
+        refreshRequested = false
+        const revision = eventRevision
+        const next = await api.listProjects()
+        // 读取期间的事件或刷新请求说明快照可能过期，重新读取后再替换。
+        if (refreshRequested || revision !== eventRevision) {
+          refreshRequested = true
+          continue
+        }
+        snapshots.value = next
+        loaded.value = true
+      }
+    })().finally(() => {
+      refreshPromise = null
+    })
+    return refreshPromise
   }
 
   async function add(input: NewProjectInput): Promise<string> {

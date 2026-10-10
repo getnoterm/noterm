@@ -529,3 +529,96 @@ async fn ws_event_during_snapshot_window_is_not_lost() {
 
     let _ = engine.stop(&id, noterm_engine::Actor::Gui).await;
 }
+
+async fn next_snapshot(ws: &mut TcpStream) -> Value {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let value: Value = serde_json::from_str(&read_text_frame(ws).await).unwrap();
+            if value["type"] == "snapshot" {
+                return value["payload"].clone();
+            }
+        }
+    })
+    .await
+    .expect("未收到配置快照")
+}
+
+#[tokio::test]
+async fn ws_tracks_http_project_crud_without_starting_services() {
+    let (port, engine) = spawn_server().await;
+    let router = build_router(engine, TOKEN.into());
+    let mut ws = ws_handshake(port, Some(TOKEN)).await;
+    assert!(read_response_head(&mut ws).await.contains("101"));
+    assert_eq!(next_snapshot(&mut ws).await, json!([]));
+    let config = json!({"id":"external-project", "name":"original", "path":"/", "command":"true"});
+    let (status, _) = call_on(
+        &router,
+        "POST",
+        "/api/projects",
+        Some(TOKEN),
+        None,
+        Some(config.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_snapshot(&mut ws).await[0]["config"]["name"],
+        "original"
+    );
+    let mut updated = config;
+    updated["name"] = json!("renamed");
+    let (status, _) = call_on(
+        &router,
+        "PUT",
+        "/api/projects/external-project",
+        Some(TOKEN),
+        None,
+        Some(updated),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_snapshot(&mut ws).await[0]["config"]["name"], "renamed");
+    let (status, _) = call_on(
+        &router,
+        "DELETE",
+        "/api/projects/external-project",
+        Some(TOKEN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_snapshot(&mut ws).await, json!([]));
+}
+
+#[tokio::test]
+async fn ws_heartbeat_pong_and_client_ping_keep_stream_alive() {
+    let (port, engine) = spawn_server().await;
+    let mut ws = ws_handshake(port, Some(TOKEN)).await;
+    assert!(read_response_head(&mut ws).await.contains("101"));
+    next_snapshot(&mut ws).await;
+    // 等待服务端实际的 30s 心跳，随后回复合法、带掩码的空 Pong。
+    let mut ping = [0u8; 2];
+    tokio::time::timeout(Duration::from_secs(35), ws.read_exact(&mut ping))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ping, [0x89, 0]);
+    ws.write_all(&[0x8a, 0x80, 1, 2, 3, 4]).await.unwrap();
+    // 客户端 Ping 也应收到 Pong，连接随后仍可接收配置变化。
+    ws.write_all(&[0x89, 0x80, 1, 2, 3, 4]).await.unwrap();
+    let mut pong = [0u8; 2];
+    tokio::time::timeout(Duration::from_secs(3), ws.read_exact(&mut pong))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, [0x8a, 0]);
+    let config: ProjectConfig =
+        serde_json::from_value(json!({"name":"after-heartbeat", "path":"/", "command":"true"}))
+            .unwrap();
+    engine.add_project(config).await.unwrap();
+    assert_eq!(
+        next_snapshot(&mut ws).await[0]["config"]["name"],
+        "after-heartbeat"
+    );
+}

@@ -49,6 +49,10 @@ pub struct Managed {
     pub running_pg: Arc<StdMutex<Option<u32>>>,
     /// stop() 已请求标志；waiter 据此把正常退出归类为 Stopped 而非 Error
     pub stop_req: Arc<AtomicBool>,
+    /// 人工启停的代次；等待中的自动重启只属于创建它的代次。
+    pub control_epoch: AtomicU64,
+    /// 本次运行已经从日志取得入口，端口探测应保留该地址。
+    log_url_seen: AtomicBool,
     /// 当前状态最新值
     pub state_tx: Arc<watch::Sender<ServiceState>>,
     /// 状态权威读取端。
@@ -90,6 +94,8 @@ impl Managed {
             op: tokio::sync::Mutex::new(()),
             running_pg: Arc::new(StdMutex::new(None)),
             stop_req: Arc::new(AtomicBool::new(false)),
+            control_epoch: AtomicU64::new(0),
+            log_url_seen: AtomicBool::new(false),
             state_tx: Arc::new(state_tx),
             state_rx: StdMutex::new(state_rx),
             seq: Arc::new(AtomicU64::new(0)),
@@ -195,12 +201,16 @@ pub(crate) fn record_line(
 /// 用户手动填写的 URL 永不覆盖（"填过即记住"）。学习结果经 ConfigEvent 广播；
 /// 落盘为惰性——下次启停等配置操作时随 persist() 写入，崩溃丢失也会在下次
 /// 启动时重新学到。
-fn maybe_learn_url(managed: &Arc<Managed>, text: &str) {
+fn maybe_learn_url(managed: &Arc<Managed>, pgid: u32, text: &str) {
     let Some(url) = url_detect::extract_local_url(text) else {
         return;
     };
     let project_id = {
         let mut cfg = managed.config.lock().unwrap_or_else(|e| e.into_inner());
+        if *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) != Some(pgid) {
+            return;
+        }
+        managed.log_url_seen.store(true, Ordering::SeqCst);
         if cfg.url.as_deref() == Some(url.as_str()) {
             return;
         }
@@ -220,7 +230,7 @@ fn maybe_learn_url(managed: &Arc<Managed>, text: &str) {
 /// 端口探测兜底（P1）：日志里学不到地址的"静默服务"（数据库等），
 /// 进入 Running 后扫一次进程组的 TCP 监听端口，以"自动"身份回填访问入口。
 /// 与日志学习共用同一套语义：手动填写永不覆盖。
-async fn learn_listen_url(managed: &Arc<Managed>) {
+async fn learn_listen_url(managed: &Arc<Managed>, pgid: u32) {
     let project_id = {
         let cfg = managed.config.lock().unwrap_or_else(|e| e.into_inner());
         let can_learn = cfg.url.is_none() || cfg.url_auto;
@@ -232,16 +242,20 @@ async fn learn_listen_url(managed: &Arc<Managed>) {
     if managed.current_state().status != ServiceStatus::Running {
         return;
     }
-    let Some(pgid) = *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) else {
+    if *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) != Some(pgid) {
         return;
-    };
+    }
     let Some(port) = detect_listen_port(pgid).await else {
         return;
     };
     let url = format!("http://localhost:{port}");
     let changed = {
         let mut cfg = managed.config.lock().unwrap_or_else(|e| e.into_inner());
-        if cfg.url.as_deref() == Some(url.as_str()) || (cfg.url.is_some() && !cfg.url_auto) {
+        if *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) != Some(pgid)
+            || managed.log_url_seen.load(Ordering::SeqCst)
+            || cfg.url.as_deref() == Some(url.as_str())
+            || (cfg.url.is_some() && !cfg.url_auto)
+        {
             false
         } else {
             cfg.url = Some(url.clone());
@@ -340,6 +354,7 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 /// 字节读，lossy 解码保日志流不断流。
 async fn pipe_stream(
     managed: Arc<Managed>,
+    pgid: u32,
     stream_label: LogStream,
     stream: impl tokio::io::AsyncRead + Unpin,
     logs_tx: broadcast::Sender<LogEvent>,
@@ -370,7 +385,7 @@ async fn pipe_stream(
         }
         let text = strip_ansi(&text);
         record_line(&managed, &logs_tx, stream_label, text.clone());
-        maybe_learn_url(&managed, &text);
+        maybe_learn_url(&managed, pgid, &text);
     }
 }
 
@@ -430,6 +445,11 @@ pub async fn start_service(
         ServiceStatus::Stopped | ServiceStatus::Error => {}
     }
 
+    if managed.detached.load(Ordering::SeqCst) {
+        return Err(EngineError::NotFound(cfg.id));
+    }
+    let epoch = managed.control_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+
     // 新 spawn 回归 waiter 监督：认领标志只在幸存进程存活期间成立
     managed.adopted.store(false, Ordering::SeqCst);
     m_stop_req_reset(managed);
@@ -463,7 +483,16 @@ pub async fn start_service(
             let exit = child.wait().await;
             // macOS 上被信号杀死的进程拿不到 exit code（WIFSIGNALED ⇒ code()=None）
             let code = exit.ok().and_then(|s| s.code());
-            let exited_pgid = pg_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let exited_pgid = *pg_slot.lock().unwrap_or_else(|e| e.into_inner());
+            // 领头进程退出后仍需收完整个进程组，终态和 pgid 在组消亡后一起更新。
+            // stop_service 同时负责其宽限期；自然退出也执行 TERM → KILL。
+            if let Some(pgid) = exited_pgid {
+                terminate_group(pgid, Duration::from_millis(DEFAULT_STOP_GRACE_MS)).await;
+                while group_alive(pgid) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            pg_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
 
             // 用户主动停止 ⇒ Stopped（不展示 exit code，避免"exit -1"误导），
             // 并归还连崩预算：下一次手动启动从零开始
@@ -475,13 +504,6 @@ pub async fn start_service(
                     mgmt.build_state(ServiceStatus::Stopped, None, None, None),
                 );
                 return;
-            }
-
-            // 领头进程自然/意外退出：对全组补发 SIGTERM 清残留——npm 等壳进程
-            // 死后孙进程仍存活会占着端口，重试必吃 EADDRINUSE。该 pgid 因
-            // process_group(0) 独占属于本服务，整组清理不会误伤他人
-            if let Some(pgid) = exited_pgid {
-                signal_pg(pgid, libc::SIGTERM);
             }
 
             let status = if code.unwrap_or(-1) == 0 {
@@ -543,7 +565,9 @@ pub async fn start_service(
                 return; // 项目已被删除，不再复活
             }
             let _g = mgmt.op.lock().await;
-            if mgmt.detached.load(Ordering::SeqCst) {
+            if mgmt.detached.load(Ordering::SeqCst)
+                || mgmt.control_epoch.load(Ordering::SeqCst) != epoch
+            {
                 return;
             }
             if !matches!(
@@ -606,12 +630,18 @@ async fn launch_session(
     let pid = child
         .id()
         .ok_or_else(|| EngineError::Spawn("未取得进程 pid".into()))?;
-    *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+    {
+        // 与日志学习共用配置锁，旧会话的迟到日志不能修改新会话的识别标记。
+        let _config_guard = managed.config.lock().unwrap_or_else(|e| e.into_inner());
+        *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+        managed.log_url_seen.store(false, Ordering::SeqCst);
+    }
 
     // 接管两条输出管道（stdout/stderr 都喂访问入口识别：Uvicorn 等把地址打在 stderr）
     if let Some(out) = child.stdout.take() {
         tokio::spawn(pipe_stream(
             Arc::clone(managed),
+            pid,
             LogStream::Out,
             out,
             logs_tx.clone(),
@@ -620,6 +650,7 @@ async fn launch_session(
     if let Some(err) = child.stderr.take() {
         tokio::spawn(pipe_stream(
             Arc::clone(managed),
+            pid,
             LogStream::Err,
             err,
             logs_tx.clone(),
@@ -640,7 +671,7 @@ async fn launch_session(
     let probe_managed = Arc::clone(managed);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(LISTEN_PROBE_DELAY_MS)).await;
-        learn_listen_url(&probe_managed).await;
+        learn_listen_url(&probe_managed, pid).await;
     });
 
     Ok((child, running_state))
@@ -660,6 +691,7 @@ pub async fn stop_service(
     managed: &Arc<Managed>,
     grace: Duration,
 ) -> EngineResult<ServiceState> {
+    managed.control_epoch.fetch_add(1, Ordering::SeqCst);
     let cur = managed.current_state();
     match cur.status {
         ServiceStatus::Stopped => return Err(EngineError::NotRunning),
@@ -669,71 +701,32 @@ pub async fn stop_service(
     }
 
     managed.stop_req.store(true, Ordering::SeqCst);
-    // 竞态窗口：判定 Running 到取 pgid 之间进程恰好自行退出，waiter 已清空
-    // pgid 并发布终态——此时停止目标已达成，原样返回（不能 expect：跨锁
-    // 不变量在并发下不成立，panic 会静默杀死托盘任务并卡死前端按钮）
-    let pgid = match *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) {
-        Some(pgid) => pgid,
-        None => return Ok(managed.current_state()),
-    };
+    // pgid 可能已被 waiter 清除；继续等待其终态发布，确保返回停止状态。
+    let pgid = *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pgid) = pgid
+        && !terminate_group(pgid, grace).await
+    {
+        // 保留 pgid 与运行态，允许调用方再次停止。
+        if managed.adopted.load(Ordering::SeqCst) {
+            m_stop_req_reset(managed);
+        }
+        return Err(EngineError::Spawn("停止超时未确认：进程仍在运行".into()));
+    }
 
-    signal_pg(pgid, libc::SIGTERM);
-
-    let deadline = Instant::now() + grace;
-    loop {
-        let slot_empty = managed
+    // 接管进程没有 waiter，由停止操作发布终态。
+    if managed.adopted.load(Ordering::SeqCst) {
+        managed
             .running_pg
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_none();
-        if slot_empty || !signal_pg(pgid, 0) {
-            break; // waiter 已收割或进程组已消亡
-        }
-        if Instant::now() >= deadline {
-            signal_pg(pgid, libc::SIGKILL);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // 认领的幸存进程没有 waiter，终态由本函数代发：SIGKILL 从投递到组员真正
-    // 退出有调度延迟，必须轮询确认消亡——单次探测会在"强杀后立即查存活"时
-    // 误判为仍存活，落入下方"等 waiter"分支（接管会话没有 waiter），5s 后
-    // 误报停止超时且状态卡在 Running（评审 P1-2）。
-    // stop_req 在此复位：stop 已收口，看门狗的"stop 在途"让位不应永久生效
-    if managed.adopted.load(Ordering::SeqCst) {
-        let confirm_deadline = Instant::now() + Duration::from_secs(2);
-        let dead = loop {
-            let slot_empty = managed
-                .running_pg
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_none();
-            if slot_empty || !signal_pg(pgid, 0) {
-                break true;
-            }
-            if Instant::now() >= confirm_deadline {
-                break false;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        };
+            .take();
         m_stop_req_reset(managed);
-        if dead {
-            managed
-                .running_pg
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            publish(
-                events_tx,
-                managed,
-                managed.build_state(ServiceStatus::Stopped, None, None, None),
-            );
-            return Ok(managed.current_state());
-        }
-        return Err(EngineError::Spawn(
-            "停止超时未确认：进程仍在运行".to_string(),
-        ));
+        publish(
+            events_tx,
+            managed,
+            managed.build_state(ServiceStatus::Stopped, None, None, None),
+        );
+        return Ok(managed.current_state());
     }
 
     // 终态由 waiter 发布；给它一点时间落地（含 KILL 兜底后的收尾）
@@ -760,10 +753,32 @@ pub async fn stop_service(
     }
 }
 
+/// 完整确认进程组停止；领头进程退出后继续等待剩余成员。
+async fn terminate_group(pgid: u32, grace: Duration) -> bool {
+    signal_pg(pgid, libc::SIGTERM);
+    let deadline = Instant::now() + grace;
+    while group_alive(pgid) {
+        if Instant::now() >= deadline {
+            signal_pg(pgid, libc::SIGKILL);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let confirm_deadline = Instant::now() + Duration::from_secs(2);
+    while group_alive(pgid) {
+        if Instant::now() >= confirm_deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    true
+}
+
 /// 信号级快速停止（应用退出路径）：SIGTERM → 短宽限 → SIGKILL，只对进程组
 /// 发信号，不等状态发布、不碰 op 锁。调用方随即退出进程，终态已无观察者——
 /// stop_service 的完整语义（终态确认最多 5s）曾把 Cmd+Q 拖到 ~9s 无响应。
 pub(crate) async fn halt_service(m: &Managed, grace: Duration) {
+    m.control_epoch.fetch_add(1, Ordering::SeqCst);
     let Some(pgid) = *m.running_pg.lock().unwrap_or_else(|e| e.into_inner()) else {
         return;
     };
