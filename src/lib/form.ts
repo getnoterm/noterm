@@ -29,7 +29,8 @@ export function parseTags(raw: string): string[] {
 /** 校验结果：error 为 i18n 文案键（调用方经 t() 渲染，保持本模块无 UI 依赖） */
 export type FormValidation = { error: MessageKey } | { input: NewProjectInput }
 
-/** 校验新建项目表单，返回错误键或解析后的输入 */
+/** 校验新建项目表单，返回错误键或解析后的输入。tags 已由 TagInput 在提交时
+ * 切分规整（parseTags 语义），这里只透传 */
 export function validateForm(form: {
   name: string
   note: string
@@ -38,7 +39,7 @@ export function validateForm(form: {
   envRaw: string
   url: string
   restart: RestartPolicy
-  tagsRaw: string
+  tags: string[]
 }): FormValidation {
   if (!form.name.trim()) return { error: "errors.nameRequired" }
   if (!form.path.trim()) return { error: "errors.pathRequired" }
@@ -46,7 +47,6 @@ export function validateForm(form: {
   if (form.url.trim() && !/^https?:\/\//.test(form.url.trim())) {
     return { error: "errors.urlFormat" }
   }
-  const tags = parseTags(form.tagsRaw)
   return {
     input: {
       name: form.name.trim(),
@@ -55,7 +55,7 @@ export function validateForm(form: {
       command: form.command.trim(),
       env: parseEnvLines(form.envRaw),
       restart: form.restart,
-      ...(tags.length ? { tags } : {}),
+      ...(form.tags.length ? { tags: form.tags } : {}),
       ...(form.url.trim() ? { url: form.url.trim() } : {}),
     },
   }

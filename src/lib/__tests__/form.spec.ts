@@ -36,7 +36,7 @@ describe("validateForm", () => {
     envRaw: "A=1",
     url: "",
     restart: "never" as const,
-    tagsRaw: "web, site",
+    tags: ["web", "site"],
   }
 
   it("缺名称返回 i18n 错误键", () => {
@@ -67,7 +67,7 @@ describe("validateForm", () => {
       tags: ["web", "site"],
     })
 
-    const minimal = validateForm({ ...base, tagsRaw: "", url: "http://localhost:3000" })
+    const minimal = validateForm({ ...base, tags: [], url: "http://localhost:3000" })
     if (!("input" in minimal)) throw new Error("应为成功结果")
     expect(minimal.input).toHaveProperty("url", "http://localhost:3000")
     expect(minimal.input).not.toHaveProperty("tags")

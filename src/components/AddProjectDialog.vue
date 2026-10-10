@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog"
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import InfoTip from "@/components/InfoTip.vue"
 import SegGroup from "@/components/SegGroup.vue"
+import TagInput from "@/components/TagInput.vue"
 import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import { useModalFocus } from "@/lib/modalA11y"
@@ -17,7 +18,7 @@ export interface AddProjectForm {
   envRaw: string
   url: string
   restart: RestartPolicy
-  tagsRaw: string
+  tags: string[]
 }
 
 /** 崩溃自动重启的三档策略（产品文档 模块 C） */
@@ -63,7 +64,7 @@ const form = reactive<AddProjectForm>(
         envRaw: envToRaw(props.initial.env),
         url: props.initial.url ?? "",
         restart: props.initial.restart ?? "never",
-        tagsRaw: (props.initial.tags ?? []).join(", "),
+        tags: props.initial.tags ?? [],
       }
     : {
         name: "",
@@ -73,7 +74,7 @@ const form = reactive<AddProjectForm>(
         envRaw: "",
         url: "",
         restart: "never",
-        tagsRaw: "",
+        tags: [],
       },
 )
 
@@ -107,7 +108,7 @@ function onSubmit() {
     envRaw: form.envRaw,
     url: form.url,
     restart: form.restart,
-    tagsRaw: form.tagsRaw,
+    tags: form.tags,
   })
 }
 
@@ -271,14 +272,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
               }}</label>
               <InfoTip :text="t('dialog.tagsHint')" />
             </div>
-            <input
+            <TagInput
               id="np-tags"
-              v-model="form.tagsRaw"
-              type="text"
-              class="field-input"
+              v-model="form.tags"
               :placeholder="t('dialog.tagsPh')"
-              autocomplete="off"
-              spellcheck="false"
+              :remove-template="t('dialog.tagsRemove')"
             />
           </div>
 
