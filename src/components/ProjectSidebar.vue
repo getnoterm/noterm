@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDownToLine, Bot, Folder, LayoutGrid } from "@lucide/vue"
+import { ArrowDownToLine, Bot, LayoutGrid, Tag } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
@@ -277,7 +277,7 @@ function onNavKeydown(e: KeyboardEvent) {
           @click="pick('tag', tag.name, $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
-            <Folder class="nav-icon" aria-hidden="true" />
+            <Tag class="nav-icon" aria-hidden="true" />
             <span class="truncate">{{ tag.name }}</span>
           </span>
           <span class="nav-count">{{ tag.count }}</span>
