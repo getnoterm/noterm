@@ -70,6 +70,10 @@ pub struct ProjectConfig {
     /// 用户手动填写后为 false，永不被自动识别覆盖（"填过即记住"）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub url_auto: bool,
+    /// 无界面服务（数据库 / 后台任务）：不学习、不探测访问入口，UI 不出
+    /// 「打开」——启动与访问解耦的第三档（原型 open_with = No UI）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_ui: bool,
     /// 崩溃自动重启策略；默认不重启
     #[serde(default)]
     pub restart: RestartPolicy,
@@ -323,6 +327,7 @@ mod tests {
                 env: Default::default(),
                 url: None,
                 url_auto: false,
+                no_ui: false,
                 restart: RestartPolicy::Never,
                 tags: vec!["demo".into()],
                 stacks: vec![crate::stacks::StackInfo::new("Docker")],

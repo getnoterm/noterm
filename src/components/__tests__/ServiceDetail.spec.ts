@@ -1,13 +1,15 @@
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import CopyValue from "@/components/CopyValue.vue"
 import ServiceDetail from "@/components/ServiceDetail.vue"
+import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import type { ServiceSnapshot, ServiceStatus } from "@/lib/types"
 import { useCliToolsStore } from "@/stores/clitools"
 
 // Tauri IPC / 事件层 mock：ServiceDetail 树内的 CopyValue（剪贴板）、
-// DetailLiveRail（liveDetail 轮询）与 openExternal 都不触真实壳
+// live_detail 轮询与 openExternal 都不触真实壳
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
 }))
@@ -19,6 +21,7 @@ vi.mock("@/lib/commands", () => ({
   api: {
     liveDetail: vi.fn(async () => null),
     terminalOpen: vi.fn(async () => {}),
+    updateProject: vi.fn(async () => {}),
   },
 }))
 
@@ -44,9 +47,29 @@ function snapshot(config: ConfigFixture = {}, state: StateFixture = {}): Service
   }
 }
 
+const mounted: ReturnType<typeof mount>[] = []
+
 function mountDetail(snap: ServiceSnapshot, tab: "info" | "logs" = "info") {
-  return mount(ServiceDetail, { props: { snapshot: snap, tab }, attachTo: document.body })
+  const wrapper = mount(ServiceDetail, { props: { snapshot: snap, tab }, attachTo: document.body })
+  mounted.push(wrapper)
+  return wrapper
 }
+
+afterEach(() => {
+  // 组件挂载即起 3s live_detail 轮询，逐例卸载防计时器跨用例泄漏
+  while (mounted.length) mounted.pop()?.unmount()
+})
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  vi.mocked(api.liveDetail).mockResolvedValue({
+    metrics: [],
+    processes: [],
+    probes: [],
+    events: [],
+  })
+})
 
 /** 动作行按钮文案（页签段按钮带 role=tab，按 data-parity 容器收窄到动作行后排除） */
 function actionButtons(wrapper: ReturnType<typeof mount>) {
@@ -57,49 +80,28 @@ function actionButtons(wrapper: ReturnType<typeof mount>) {
     .map((b) => ({ text: b.text().trim(), disabled: (b.element as HTMLButtonElement).disabled }))
 }
 
-beforeEach(() => {
-  setActivePinia(createPinia())
-  vi.clearAllMocks()
-})
-
-describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
-  it("停止态：只有「启动」+ 常驻「在 Finder 中显示」（无重启/打开），点击 emit start/reveal", async () => {
+describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
+  it("停止态：动作行只有主按钮「启动」（Finder/页签已迁 TitleBar）；点击 emit start", async () => {
     const wrapper = mountDetail(snapshot())
     const buttons = actionButtons(wrapper)
-    expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("detail.tipReveal")])
+    expect(buttons.map((b) => b.text)).toEqual([t("common.start")])
     await wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
       .find((b) => b.text().trim() === t("common.start"))
       ?.trigger("click")
     expect(wrapper.emitted("start")).toHaveLength(1)
-    wrapper.unmount()
   })
 
-  it("「在 Finder 中显示」（2026-09-29 频率归位对调进动作行）：常驻在场、点击 emit reveal", async () => {
-    const wrapper = mountDetail(snapshot({}, { status: "running", pid: 1 }))
-    const finder = wrapper
-      .find('[data-parity="detail-actions"]')
-      .findAll("button")
-      .find((b) => b.text().trim() === t("detail.tipReveal"))
-    expect(finder).toBeTruthy()
-    const finderEl = finder?.element as HTMLButtonElement
-    expect(finderEl.disabled).toBe(false)
-    await finder?.trigger("click")
-    expect(wrapper.emitted("reveal")).toHaveLength(1)
-    wrapper.unmount()
-  })
-
-  it("运行态 + 访问入口：停止/重启/打开/Finder 都在场，点击分别 emit stop/restart", async () => {
+  it("运行态 + 可访问：主按钮「打开」，次按钮 停止在前/重启在后；点击分别 emit stop/restart", async () => {
     const wrapper = mountDetail(
       snapshot({ url: "http://127.0.0.1:8000" }, { status: "running", pid: 48213 }),
     )
     const buttons = actionButtons(wrapper)
     expect(buttons.map((b) => b.text)).toEqual([
+      t("ctx.openUrl"),
       t("common.stop"),
       t("common.restart"),
-      t("ctx.openUrl"),
-      t("detail.tipReveal"),
     ])
     expect(buttons.every((b) => !b.disabled)).toBe(true)
     const zone = wrapper.find('[data-parity="detail-actions"]').findAll("button")
@@ -107,82 +109,118 @@ describe("ServiceDetail 页头动作行（v6 动作归位）", () => {
     await zone.find((b) => b.text().trim() === t("common.restart"))?.trigger("click")
     expect(wrapper.emitted("stop")).toHaveLength(1)
     expect(wrapper.emitted("restart")).toHaveLength(1)
-    wrapper.unmount()
   })
 
-  it("启动中：按钮禁用转 spinner（Finder 常驻不禁用）；停止态配了访问入口 → 「打开」禁用", async () => {
+  it("启动中：主按钮禁用转 spinner；「打开」禁用（未运行）", async () => {
     const starting = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "starting" }))
     const buttons = actionButtons(starting)
-    expect(buttons.map((b) => b.text)).toEqual([
-      t("common.stop"),
-      t("ctx.openUrl"),
-      t("detail.tipReveal"),
-    ])
+    expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("ctx.openUrl")])
     const disabledByText = Object.fromEntries(buttons.map((b) => [b.text, b.disabled]))
-    expect(disabledByText[t("common.stop")]).toBe(true)
+    expect(disabledByText[t("common.start")]).toBe(true)
     expect(disabledByText[t("ctx.openUrl")]).toBe(true)
-    expect(disabledByText[t("detail.tipReveal")]).toBe(false)
     expect(starting.find('[data-parity="detail-actions"] .animate-spin')).toBeTruthy()
-    starting.unmount()
 
+    // 停止态配了访问入口 → 「打开」在场但禁用（同「未运行点不开」口径）
     const stopped = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }))
     const open = actionButtons(stopped).find((b) => b.text === t("ctx.openUrl"))
     expect(open?.disabled).toBe(true)
-    stopped.unmount()
+  })
+
+  it("No UI（无界面服务）：无「打开」主按钮、无 URL 行；运行态次按钮 停止/重启", async () => {
+    const wrapper = mountDetail(
+      snapshot({ url: "http://127.0.0.1:8000", no_ui: true }, { status: "running", pid: 1 }),
+    )
+    expect(wrapper.text()).not.toContain("http://127.0.0.1:8000")
+    expect(actionButtons(wrapper).map((b) => b.text)).toEqual([
+      t("common.stop"),
+      t("common.restart"),
+    ])
+    // 访问体检卡显示「未配置访问」
+    expect(wrapper.text()).toContain(t("detail.noUi"))
+  })
+
+  it("运行中最近探活失败 → 胶囊转「运行中 · 无响应」，主按钮切「重启」", async () => {
+    vi.mocked(api.liveDetail).mockResolvedValue({
+      metrics: [],
+      processes: [],
+      probes: [{ ts_ms: 1, ok: false, latency_ms: 0, error: "connection refused" }],
+      events: [],
+    })
+    const wrapper = mountDetail(
+      snapshot({ url: "http://127.0.0.1:8000" }, { status: "running", pid: 1 }),
+    )
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("detail.pillUnreachable"))
+    const buttons = actionButtons(wrapper)
+    expect(buttons[0].text).toBe(t("common.restart"))
+    // 次按钮带「打开」；无响应态没有第二颗重启
+    expect(buttons.filter((b) => b.text === t("common.restart"))).toHaveLength(1)
   })
 })
 
-describe("ServiceDetail 信息块 fgrid（v6 迁移）", () => {
-  it("短事实两列成对、长值跨列收尾；状态行不重复（页头徽章已说）", async () => {
+describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
+  it("Runtime 卡逐行在场；配置在独立 Configuration 卡；右栏两卡在场", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "running", pid: 48213, started_at_ms: Date.now() - 3_600_000 }),
     )
-    const grid = wrapper.find('[data-parity="detail-fgrid"]')
-    expect(grid.exists()).toBe(true)
-    expect(grid.classes()).toContain("fgrid")
-    const cells = grid.findAll(".fcell")
-    const labels = cells.map((c) => c.find("small").text())
-    // 首行成对：端口 | PID
-    expect(labels[0]).toBe(t("detail.port"))
-    expect(labels[1]).toBe(t("detail.pid"))
-    // 长值三连（wide）：访问入口 → 启动命令 → 项目路径
-    expect(labels).toContain(t("detail.url"))
-    expect(labels).toContain(t("detail.command"))
-    expect(labels.at(-1)).toBe(t("detail.path"))
-    expect(cells[cells.length - 1].classes()).toContain("wide")
-    // 机器值 mono（端口/PID/时间），人话值不 mono（重启策略）
-    const restartCell = cells.find((c) => c.find("small").text() === t("dialog.restartLabel"))
-    expect(restartCell?.find(".fval").classes()).not.toContain("mono")
-    // 状态不在信息块（页头徽章已说）
-    expect(labels).not.toContain(t("detail.status"))
-    wrapper.unmount()
+    const text = wrapper.text()
+    expect(text).toContain(t("detail.runtime"))
+    expect(text).toContain(t("detail.port"))
+    expect(text).toContain(t("detail.pid"))
+    expect(text).toContain("48213")
+    expect(text).toContain(t("detail.uptime"))
+    expect(text).toContain(t("detail.configuration"))
+    expect(text).toContain(t("detail.command"))
+    expect(text).toContain(t("detail.path"))
+    expect(text).toContain(t("dialog.restartLabel"))
+    expect(text).toContain(t("detail.accessCheck"))
+    expect(text).toContain(t("detail.resources"))
+    expect(text).toContain(t("detail.activity"))
   })
 
-  it("错误态：错误块 wide 收头（人话归因 + exit code 点击复制）", async () => {
+  it("错误态：Runtime 卡错误块（人话归因 + exit code），复制内容=所见全部", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "error", exit_code: 1, message: "端口 9100 被占用" }),
     )
-    const cells = wrapper.find('[data-parity="detail-fgrid"]').findAll(".fcell")
-    expect(cells[0].classes()).toContain("wide")
-    expect(cells[0].find("small").text()).toBe(t("detail.errorLabel"))
-    expect(cells[0].text()).toContain("端口 9100 被占用")
-    expect(cells[0].text()).toContain("exit 1")
-    wrapper.unmount()
+    const text = wrapper.text()
+    expect(text).toContain("端口 9100 被占用")
+    expect(text).toContain("exit 1")
+    const copy = wrapper.findComponent(CopyValue)
+    expect(copy.props("text")).toContain("端口 9100 被占用")
+    expect(copy.props("text")).toContain("exit 1")
   })
 
-  it("复合区块不硬塞：环境变量保持独立 section（多行 KV + 打码）", async () => {
+  it("环境变量收进配置卡：默认只出计数打码，点眼睛揭示明细", async () => {
     const wrapper = mountDetail(snapshot({ env: { API_KEY: "secret", NODE_ENV: "dev" } }))
-    const text = wrapper.text()
-    expect(text).toContain(t("detail.tabEnv"))
-    expect(text).toContain("API_KEY")
-    expect(text).toContain("••••••") // 默认打码
-    // 环境变量不在 fgrid 格子里（独立 section 承载）
-    expect(wrapper.find('[data-parity="detail-fgrid"]').text()).not.toContain("API_KEY")
-    wrapper.unmount()
+    expect(wrapper.text()).toContain(t("detail.envCount", { n: 2 }))
+    expect(wrapper.text()).not.toContain("API_KEY")
+    await wrapper.find(`[aria-label="${t("detail.envShow")}"]`).trigger("click")
+    expect(wrapper.text()).toContain("API_KEY")
+    expect(wrapper.text()).toContain("secret")
+  })
+
+  it("命令行内编辑：点击进编辑态，失焦保存走 updateProject（全量配置回传）", async () => {
+    const wrapper = mountDetail(snapshot())
+    const commandEl = wrapper.find(`span[title="${t("detail.clickToEdit")}"]`)
+    expect(commandEl.exists()).toBe(true)
+    await commandEl.trigger("click")
+    const input = wrapper.find("input")
+    expect(input.element.value).toBe("python -m http.server 8000")
+    input.element.value = "npm run dev"
+    await input.trigger("input")
+    await input.trigger("blur")
+    await flushPromises()
+    expect(api.updateProject).toHaveBeenCalledTimes(1)
+    const arg = vi.mocked(api.updateProject).mock.calls[0][0] as {
+      command: string
+      id: string
+    }
+    expect(arg.command).toBe("npm run dev")
+    expect(arg.id).toBe("demo-api")
   })
 })
 
-describe("本地工具（Tools×Projects 依赖索引，fgrid 后独立区块）", () => {
+describe("本地工具（Tools×Projects 依赖索引，Activity 卡后独立区块）", () => {
   it("有命中渲染（名 mono + 来源文字），点击 emit open-tool 携带身份键", async () => {
     const clitools = useCliToolsStore()
     clitools.projectTools = [
@@ -209,12 +247,10 @@ describe("本地工具（Tools×Projects 依赖索引，fgrid 后独立区块）
     expect(row.text()).toContain(t("cli.srcHomebrew"))
     await row.trigger("click")
     expect(wrapper.emitted("open-tool")?.at(-1)).toEqual(["brew:gh:gh"])
-    wrapper.unmount()
   })
 
   it("无命中不渲染区块（空清单是没查到，不是查过没有）", async () => {
     const wrapper = mountDetail(snapshot())
     expect(wrapper.text()).not.toContain(t("detail.localTools"))
-    wrapper.unmount()
   })
 })

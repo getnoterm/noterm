@@ -904,6 +904,7 @@ pub fn run() {
                     env: Default::default(),
                     url: Some("http://127.0.0.1:8123".into()),
                     url_auto: false,
+                    no_ui: false,
                     restart: noterm_engine::RestartPolicy::Never,
                     tags: Vec::new(),
                     stacks: Vec::new(),

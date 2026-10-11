@@ -331,6 +331,7 @@ mod tests {
                 env: Default::default(),
                 url,
                 url_auto: false,
+                no_ui: false,
                 restart: noterm_engine::RestartPolicy::Never,
                 tags: Vec::new(),
                 stacks: Vec::new(),

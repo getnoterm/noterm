@@ -228,7 +228,7 @@ async function openUrl() {
       </button>
       <template v-else-if="running">
         <button
-          v-if="snapshot.config.url"
+          v-if="snapshot.config.url && !snapshot.config.no_ui"
           type="button"
           class="icon-btn disabled:opacity-40"
           :disabled="snapshot.state.status !== 'running'"

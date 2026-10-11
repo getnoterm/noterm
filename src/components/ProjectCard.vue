@@ -198,7 +198,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
           <Loader2 class="h-4 w-4 animate-spin" /> {{ t("status.bootingVerb") }}
         </span>
         <button
-          v-else-if="snapshot.config.url"
+          v-else-if="snapshot.config.url && !snapshot.config.no_ui"
           type="button"
           tabindex="-1"
           class="flex h-[30px] shrink-0 items-center gap-1.5 rounded-[8px] border-[0.5px] border-hairline bg-fill px-3 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink"

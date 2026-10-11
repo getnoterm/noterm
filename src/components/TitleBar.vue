@@ -13,6 +13,7 @@ import {
 } from "@lucide/vue"
 import { LogicalPosition } from "@tauri-apps/api/window"
 import { onBeforeUnmount, onMounted, ref } from "vue"
+import SegGroup from "@/components/SegGroup.vue"
 import { t } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import type { ServiceStatus } from "@/lib/types"
@@ -23,6 +24,9 @@ const props = defineProps<{
   /** 详情页模式：头部出返回键，标题块换条目名（v6 动作归位后 TitleBar 详情态
    *  只留记录级管理：置顶（工具域）+ ⋯ 菜单；对象级高频动作在页头动作行） */
   detailTitle?: string | null
+  /** 项目详情页签（Info/Logs 驻 TitleBar，2026-10-11 裁定：页头只留对象级
+   *  动作；受控——状态归 App，与 ServiceDetail 的 tab prop 同源） */
+  detailTab?: "info" | "logs" | null
   /** 详情项目当前状态（区分项目详情态与工具详情态的分支依据） */
   detailStatus?: ServiceStatus | null
   /** 是否有项目（无项目时更多菜单禁用） */
@@ -77,7 +81,11 @@ const emit = defineEmits<{
   setViewForm: [form: "card" | "list"]
   /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
   openDetailTerminal: []
+  /** 项目详情 ⋯：在 Finder 中显示（2026-10-11 自页头动作行归位菜单） */
+  revealDetail: []
   deleteDetail: []
+  /** 项目详情页签切换（Info/Logs） */
+  setDetailTab: [tab: "info" | "logs"]
   checkCliUpdates: []
   cliDetailAction: [
     id:
@@ -275,6 +283,7 @@ async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
       { type: "item", id: "terminal", label: t("common.openInTerminal") },
+      { type: "item", id: "reveal", label: t("detail.tipReveal") },
       { type: "separator" },
       { type: "item", id: "edit", label: t("detail.tipEdit") },
       { type: "separator" },
@@ -282,6 +291,7 @@ async function showDetailMoreMenu(e: MouseEvent) {
     ],
     (id) => {
       if (id === "terminal") emit("openDetailTerminal")
+      else if (id === "reveal") emit("revealDetail")
       else if (id === "edit") emit("edit")
       else emit("deleteDetail")
     },
@@ -439,9 +449,22 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <!-- 项目详情态（v6 收敛）：对象级高频（启停/重启/打开）在页头动作行，
-           TitleBar 只留 ⋯（Finder/终端/编辑配置/删除…） -->
-      <div v-if="detailTitle && detailStatus" class="flex shrink-0 items-center gap-0.5">
+      <!-- 项目详情态：Info/Logs 页签驻 TitleBar（2026-10-11 裁定，对齐原型
+           工具栏位次——页头只留对象级动作）+ ⋯（Finder/终端/编辑/删除…）。
+           页签复用 SegGroup（tablist 模式）：滑块动效/键盘模型与全部分段
+           控件同语言（自绘按钮此前无滑块，切页签是硬切——2026-10-11 验收）。
+           cliDetail 态无页签，只 ⋯，走下方分支 -->
+      <div v-if="detailTitle && detailStatus" class="flex shrink-0 items-center gap-2">
+        <SegGroup
+          :model-value="detailTab ?? 'info'"
+          tablist
+          :aria-label="t('detail.pages')"
+          :options="[
+            { value: 'info', label: t('detail.tabInfo') },
+            { value: 'logs', label: t('detail.tabLogs') },
+          ]"
+          @update:model-value="emit('setDetailTab', $event)"
+        />
         <button type="button" class="icon-btn" :title="t('title.more')" @click="showDetailMoreMenu($event)">
           <MoreHorizontal class="h-4 w-4" />
         </button>

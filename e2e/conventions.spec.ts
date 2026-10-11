@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test"
-import { test } from "./fixtures"
+import { cliToolFixtures, projectFixtures, projectToolsFixtures, test } from "./fixtures"
+import { installTauriMock } from "./tauri-mock"
 
 /**
  * 约定契约：tooltip 类型与动效参数的一致性（2026-09-21 用户两连问后立的规矩
@@ -123,5 +124,51 @@ test.describe("动效一致性", () => {
     const allowed = new Set([SMOOTH, TW_DEFAULT])
     const offenders = Object.entries(curves).filter(([k]) => !allowed.has(k))
     expect(offenders, `出现白名单外的过渡曲线：${JSON.stringify(curves)}`).toEqual([])
+  })
+})
+
+test.describe("深色模式语义色契约（2026-10-11 深色审计立的规矩）", () => {
+  /** 聚焦/编辑中的输入控件禁止纯白底：深色下 ink 是近白文字，白底=输入内容
+      隐形。"聚焦浮起"必须走 --nt-field-focus token（浅色=白、深色=浮起深灰），
+      不许组件里写 bg-white——e2e 只跑 Chromium 锁不住 WKWebView，但契约
+      锁的是源头的语义纪律 */
+  test("深色下：表单聚焦、行内编辑输入、标签输入框均非纯白底", async ({ browser }) => {
+    const state = {
+      engineInfo: "noterm-engine 0.1.0 (mock)",
+      projects: projectFixtures(),
+      cliTools: cliToolFixtures(),
+      projectTools: projectToolsFixtures(),
+    }
+    const context = await browser.newContext({ colorScheme: "dark" })
+    await context.addInitScript(installTauriMock, state)
+    const page = await context.newPage()
+    await page.goto("/")
+    await page.getByText("演示 API 服务").first().waitFor({ state: "visible" })
+
+    // 表单字段：弹窗聚焦态
+    await page.keyboard.press("Meta+n")
+    await page.getByText("访问方式").waitFor({ state: "visible" })
+    const nameInput = page.locator("#np-name")
+    await nameInput.click()
+    const formBg = await nameInput.evaluate((el) => getComputedStyle(el).backgroundColor)
+    expect(formBg, "深色下聚焦表单输入是纯白（bg-white 漂移回归）").not.toBe("rgb(255, 255, 255)")
+
+    // 行内编辑输入（详情页命令行点击变身）
+    await page.keyboard.press("Escape")
+    await page.getByText("演示 API 服务").first().click()
+    await page.getByText("启动命令").waitFor({ state: "visible" })
+    await page.locator(`span[title="点击编辑，Enter 保存 / Esc 取消"]`).first().click()
+    const editInput = page.locator("input.font-mono")
+    await expect(editInput).toBeVisible()
+    const editBg = await editInput.evaluate((el) => getComputedStyle(el).backgroundColor)
+    expect(editBg, "深色下行内编辑输入是纯白（bg-white 漂移回归）").not.toBe("rgb(255, 255, 255)")
+
+    // token 落位：深色聚焦底应是浮起深灰，且文字色对比可读（非同色）
+    const tokenCheck = await page.evaluate(() => {
+      const cs = getComputedStyle(document.documentElement)
+      return { focus: cs.getPropertyValue("--nt-field-focus").trim() }
+    })
+    expect(tokenCheck.focus).toBe("#3a3a3c")
+    await context.close()
   })
 })

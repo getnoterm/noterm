@@ -21,6 +21,7 @@ fn url_server_cfg(port: u16) -> ProjectConfig {
         env: Default::default(),
         url: None,
         url_auto: false,
+        no_ui: false,
         restart: RestartPolicy::Never,
         tags: Vec::new(),
         stacks: Vec::new(),
@@ -158,6 +159,7 @@ fn silent_listener_cfg() -> ProjectConfig {
         env: Default::default(),
         url: None,
         url_auto: false,
+            no_ui: false,
         restart: RestartPolicy::Never,
         tags: Vec::new(),
         stacks: Vec::new(),
@@ -247,4 +249,44 @@ async fn port_probe_preserves_log_url_and_resets_on_restart() {
             .unwrap()
             .starts_with("http://localhost:")
     );
+}
+
+/// No UI（无界面服务）：日志里明明有入口也不学习、端口探测也不回填——
+/// 「打开」语义整个缺席（detail-optimization 原型 open_with 第三档）
+#[tokio::test(flavor = "multi_thread")]
+async fn no_ui_disables_url_learning_and_port_probe() {
+    let store = std::env::temp_dir().join(format!("noterm-test-{}.json", new_id()));
+    let engine = Arc::new(Engine::load(store.clone()));
+
+    // 日志学习腿：同样会打入口日志的服务，no_ui 下必须保持 url=None
+    let mut cfg = url_server_cfg(8931);
+    cfg.no_ui = true;
+    let id = engine.add_project(cfg).await.unwrap();
+    engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        engine.list()[0].config.url.is_none(),
+        "no_ui 服务不得从日志学习访问入口"
+    );
+    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
+
+    // 端口探测腿：静默监听服务 + no_ui → 不回填
+    let mut silent = silent_listener_cfg();
+    silent.no_ui = true;
+    let id2 = engine.add_project(silent).await.unwrap();
+    engine.start(&id2, noterm_engine::Actor::Gui).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        engine
+            .list()
+            .iter()
+            .find(|s| s.config.id == id2)
+            .unwrap()
+            .config
+            .url
+            .is_none(),
+        "no_ui 服务不得经端口探测回填访问入口"
+    );
+    engine.stop(&id2, noterm_engine::Actor::Gui).await.unwrap();
+    let _ = std::fs::remove_file(store);
 }

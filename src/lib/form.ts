@@ -30,7 +30,9 @@ export function parseTags(raw: string): string[] {
 export type FormValidation = { error: MessageKey } | { input: NewProjectInput }
 
 /** 校验新建项目表单，返回错误键或解析后的输入。tags 已由 TagInput 在提交时
- * 切分规整（parseTags 语义），这里只透传 */
+ * 切分规整（parseTags 语义），这里只透传；openWith 档位映射 url/url_auto/
+ * no_ui——auto 档 form.url 是预填保留的已学入口（url_auto=true 继续跟踪新
+ * 端口），url 档手填（永不覆盖），none 档整档无访问语义 */
 export function validateForm(form: {
   name: string
   note: string
@@ -40,13 +42,16 @@ export function validateForm(form: {
   url: string
   restart: RestartPolicy
   tags: string[]
+  openWith?: "auto" | "url" | "none"
 }): FormValidation {
   if (!form.name.trim()) return { error: "errors.nameRequired" }
   if (!form.path.trim()) return { error: "errors.pathRequired" }
   if (!form.command.trim()) return { error: "errors.commandRequired" }
-  if (form.url.trim() && !/^https?:\/\//.test(form.url.trim())) {
+  const wantsUrl = form.openWith !== "none"
+  if (wantsUrl && form.url.trim() && !/^https?:\/\//.test(form.url.trim())) {
     return { error: "errors.urlFormat" }
   }
+  const url = wantsUrl ? form.url.trim() : ""
   return {
     input: {
       name: form.name.trim(),
@@ -56,7 +61,11 @@ export function validateForm(form: {
       env: parseEnvLines(form.envRaw),
       restart: form.restart,
       ...(form.tags.length ? { tags: form.tags } : {}),
-      ...(form.url.trim() ? { url: form.url.trim() } : {}),
+      ...(form.openWith === "none"
+        ? { no_ui: true }
+        : url
+          ? { url, ...(form.openWith === "auto" ? { url_auto: true } : {}) }
+          : {}),
     },
   }
 }

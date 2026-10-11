@@ -30,6 +30,11 @@
 
   /* 表单/代码字段底（settings 页 kv 字段与代码块，settings.html --bg-field） */
   --nt-field: #ececed;
+  /* 弹窗输入的更浅档（add-edit-project 原型裁定：未激活灰底要再浅一档） */
+  --nt-field-soft: #f4f4f5;
+  /* 聚焦字段底（"聚焦浮起"语义 token，禁止再写 bg-white：深色下纯白底
+     会把近白 ink 文字洗成隐形——2026-10-11 深色审计实锤） */
+  --nt-field-focus: #ffffff;
 
   /* hairline：0.5px 超轻线（2026-09-30 真机 A/B 后用户裁定保留 v5 值：
      官方分隔线 rgba(60,60,67,.29) 在本应用 0.5px 语境下过于硬朗，
@@ -103,6 +108,9 @@
     --nt-fill-active: rgba(255, 255, 255, 0.06);
 
     --nt-field: #2f2f31;
+    --nt-field-soft: #262628;
+    /* 深色聚焦=浮起一档的深灰（浅色才是白），文字保持 ink 可读 */
+    --nt-field-focus: #3a3a3c;
 
     --nt-hairline: rgba(255, 255, 255, 0.08);
     --nt-hairline-strong: rgba(255, 255, 255, 0.16);
@@ -220,6 +228,8 @@
 
   /* 表单/代码字段底 */
   --color-field: var(--nt-field);
+  --color-field-focus: var(--nt-field-focus);
+  --color-field-soft: var(--nt-field-soft);
 
   /* 字体：强制系统字体栈（v5：中文回退 PingFang SC） */
   --font-sans:
@@ -304,9 +314,10 @@
     @apply inline-flex h-7 items-center justify-center gap-[5px] cursor-pointer rounded-[6px] border-[0.5px] border-hairline bg-fill px-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
   }
 
-  /* 主按钮（对话框确认）：accent 蓝实底（macOS 默认按钮惯例） */
+  /* 主按钮（对话框确认）：accent 蓝实底（macOS 默认按钮惯例）。gap 与
+     .btn-secondary 同值——动作行按钮图标/文字间距全行一致 */
   .btn-primary {
-    @apply flex h-8 cursor-pointer items-center justify-center rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
+    @apply flex h-8 cursor-pointer items-center justify-center gap-[5px] rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
   }
 
   /* 详情信息块 fgrid（2026-09-29 v6 迁移定稿，参照 docs/design/v6/tools-agents.html）：
@@ -332,6 +343,16 @@
   }
   .fval.mono {
     @apply font-mono text-[12px];
+  }
+
+  /* 详情卡两件套（detail-optimization 改造，两域卡内统一）——卡壳与
+     标签列/值列行网格。fgrid（标签骑值上）是工具域信息块专用，drow
+     （标签左/值右）是项目域详情卡的行解剖，两者并存不互替 */
+  .dcard {
+    @apply rounded-[10px] border-[0.5px] border-hairline bg-panel-bg p-4;
+  }
+  .drow {
+    @apply grid grid-cols-[104px_1fr] items-baseline gap-4 border-t-[0.5px] border-hairline py-2.5;
   }
 
   /* ---------- 键盘焦点环（v5：accent 实色 2px，不用半透；box-shadow 随圆角，
@@ -394,11 +415,18 @@
      底色不透明白——0.5px 边框 + 半透明白 + 外圈三层叠加会在圆角处抗锯齿
      出错位的双线（2026-09-17 踩过），单环最干净 */
   .field-input {
-    @apply w-full rounded-[6px] border-[0.5px] border-hairline bg-field px-3 py-1.5 text-[13px] text-ink transition-colors placeholder:text-ink-muted focus:bg-white focus:outline-none;
+    @apply w-full rounded-[6px] border-[0.5px] border-hairline bg-field px-3 py-1.5 text-[13px] text-ink transition-colors placeholder:text-ink-muted focus:bg-field-focus focus:outline-none;
   }
   .field-input:focus {
     border-color: transparent;
     box-shadow: 0 0 0 2px var(--nt-accent);
+  }
+  /* 弹窗用浅底档：未激活更浅（同 hairline/聚焦浮起语义，只换底色） */
+  .field-input-soft {
+    background-color: var(--nt-field-soft);
+  }
+  .field-input-soft:focus {
+    background-color: var(--nt-field-focus);
   }
 
   /* 详情基本信息可复制值：点击/回车直接复制 */
@@ -467,7 +495,7 @@
   /* 点击复制文本的尾部提示（CopyValue）：hover 淡入复制图标；成功换绿色对勾
      气泡停留片刻后淡出。pointer-events-none 保证不截断文本选区 */
   .copy-affordance {
-    @apply pointer-events-none ml-1 inline-flex h-3.5 w-3.5 items-center justify-center align-[-2px] opacity-0 transition-opacity duration-200;
+    @apply pointer-events-none ml-1 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center align-[-2px] opacity-0 transition-opacity duration-200;
   }
   .copy-item:hover > .copy-affordance,
   .copy-item:focus-visible > .copy-affordance {

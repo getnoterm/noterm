@@ -21,6 +21,7 @@ async fn spawn_api() -> (u16, Arc<noterm_engine::Engine>, String) {
         env: Default::default(),
         url: Some("http://localhost:3000".into()),
         url_auto: false,
+        no_ui: false,
         restart: noterm_engine::RestartPolicy::Never,
         tags: Vec::new(),
         stacks: Vec::new(),

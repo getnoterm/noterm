@@ -20,29 +20,33 @@ test.describe("项目域", () => {
     const { page } = app
     await page.getByText("文档站").first().click()
     await expect(page.getByText("启动命令")).toBeVisible()
-    // v6 动作归位：停止态出「启动」，无「重启」/「打开」（未配访问入口）；
-    // 「在 Finder 中显示」常驻（2026-09-29 频率归位对调：项目域路径高频）
+    // 动作行只留对象级动作（2026-10-11 裁定）：停止态主按钮「启动」，
+    // 无「重启」/「打开」（未配访问入口）；Finder/编辑收 TitleBar ⋯ 菜单，
+    // Info/Logs 页签同迁 TitleBar（detailTab prop 同源）
     const actions = page.locator('[data-parity="detail-actions"]')
     await expect(actions.getByRole("button", { name: "启动", exact: true })).toBeVisible()
     await expect(actions.getByRole("button", { name: "重启", exact: true })).toHaveCount(0)
     await expect(actions.getByRole("button", { name: "打开", exact: true })).toHaveCount(0)
-    await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toBeVisible()
+    await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toHaveCount(0)
+    const tabs = page.getByRole("tablist", { name: "页面" })
+    await expect(tabs.getByRole("tab", { name: "信息" })).toBeVisible()
+    await expect(tabs.getByRole("tab", { name: "日志" })).toBeVisible()
     await expect(page).toHaveScreenshot("project-detail.png")
     await page.getByRole("button", { name: "返回画廊" }).click()
     await expect(page.getByText("演示 API 服务")).toBeVisible()
   })
 
-  test("项目动作行「在 Finder 中显示」可点（reveal 走 opener 插件）", async ({ app }) => {
+  test("详情动作行不再有 Finder（收 TitleBar ⋯ 菜单——原生菜单 mock 环境不可驱动，行为归组件测试）", async ({
+    app,
+  }) => {
     const { page } = app
     await page.getByText("文档站").first().click()
-    await page
-      .locator('[data-parity="detail-actions"]')
-      .getByRole("button", { name: "在 Finder 中显示" })
-      .click()
-    // reveal 走 opener 插件（lib/opener → revealItemInDir）；成功静默——
-    // Finder 自己弹出就是反馈，不出 toast（原生应用惯例）
-    const calls = await app.invoked()
-    expect(calls.some((c) => c.cmd === "plugin:opener|reveal_item_in_dir")).toBe(true)
+    await expect(
+      page
+        .locator('[data-parity="detail-actions"]')
+        .getByRole("button", { name: "在 Finder 中显示" }),
+    ).toHaveCount(0)
+    await expect(page.getByTitle("更多")).toBeVisible()
   })
 
   test("运行态项目：停止/重启/打开齐全，打开可点", async ({ app }) => {

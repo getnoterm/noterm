@@ -1257,6 +1257,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
       v-model:search="search"
       :detail-title="activeSnapshot?.config.name ?? cliDetail?.name ?? null"
       :detail-status="activeSnapshot?.state.status ?? null"
+      :detail-tab="activeSnapshot ? detailTab : null"
       :has-projects="projects.snapshots.length > 0"
       :all-running="allRunning"
       :view-form="viewForm"
@@ -1279,6 +1280,8 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @open-settings="openSettings"
       @set-view-form="setViewForm"
       @open-detail-terminal="openDetailTerminal"
+      @reveal-detail="revealDetail"
+      @set-detail-tab="detailTab = $event"
       @delete-detail="requestDeleteDetail"
     />
 
@@ -1490,7 +1493,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             @stop="runDetailAction('stop')"
             @restart="runDetailAction('restart')"
             @update:tab="detailTab = $event"
-            @reveal="revealDetail"
+            @edit="activeSnapshot && openEditDialogFor(activeSnapshot)"
             @open-tool="onDetailOpenTool"
           />
         </main>

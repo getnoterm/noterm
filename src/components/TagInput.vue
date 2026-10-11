@@ -13,6 +13,8 @@ const props = defineProps<{
   placeholder?: string
   /** 移除按钮的 aria-label 模板，{tag} 替换为标签名 */
   removeTemplate?: string
+  /** 浅底档（弹窗输入同款 .field-input-soft 语义） */
+  soft?: boolean
 }>()
 
 const emit = defineEmits<{ "update:modelValue": [tags: string[]] }>()
@@ -87,12 +89,13 @@ function onBlur() {
        面板上纯灰底会隐形，见 style.css 2026-09-17 注）；聚焦环 2px accent 外圈
        同款。外层 overflow 容器已为聚焦环外扩 2px（AddProjectDialog p-0.5 -m-0.5） -->
   <div
-    class="flex min-h-[30px] w-full flex-wrap items-center gap-1.5 rounded-[6px] border-[0.5px] bg-field px-2 py-1 transition-colors"
-    :class="
+    class="flex min-h-[30px] w-full flex-wrap items-center gap-1.5 rounded-[6px] border-[0.5px] px-2 py-1 transition-colors"
+    :class="[
+      soft ? 'bg-field-soft' : 'bg-field',
       focused
-        ? 'border-transparent bg-white shadow-[0_0_0_2px_var(--nt-accent)]'
-        : 'border-hairline'
-    "
+        ? 'border-transparent bg-field-focus shadow-[0_0_0_2px_var(--nt-accent)]'
+        : 'border-hairline',
+    ]"
     @click="inputEl?.focus()"
   >
     <!-- chip：白底 token 浮在凹陷灰底上——bg-fill 芯片会撞上 bg-field 容器

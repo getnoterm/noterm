@@ -67,11 +67,57 @@ describe("validateForm", () => {
       tags: ["web", "site"],
     })
 
-    const minimal = validateForm({ ...base, tags: [], url: "http://localhost:3000" })
+    const minimal = validateForm({
+      ...base,
+      tags: [],
+      url: "http://localhost:3000",
+      openWith: "url",
+    })
     if (!("input" in minimal)) throw new Error("应为成功结果")
     expect(minimal.input).toHaveProperty("url", "http://localhost:3000")
     expect(minimal.input).not.toHaveProperty("tags")
     const noNote = validateForm({ ...base, note: "" })
     if ("input" in noNote) expect(noNote.input).not.toHaveProperty("note")
+  })
+})
+
+describe("validateForm 访问方式档位（open_with 三档映射）", () => {
+  const base = {
+    name: "官网",
+    note: "",
+    path: "/tmp/site",
+    command: "npm run dev",
+    envRaw: "",
+    url: "http://localhost:5173",
+    restart: "never" as const,
+    tags: [] as string[],
+  }
+
+  it("url 档：url 原样、不带 url_auto（手填永不被学习覆盖）", () => {
+    const r = validateForm({ ...base, openWith: "url" })
+    if (!("input" in r)) throw new Error("应为成功结果")
+    expect(r.input.url).toBe("http://localhost:5173")
+    expect(r.input.url_auto).toBeUndefined()
+    expect(r.input.no_ui).toBeUndefined()
+  })
+
+  it("auto 档：保留预填的已学 url 并带 url_auto=true（继续跟踪新端口）", () => {
+    const r = validateForm({ ...base, openWith: "auto" })
+    if (!("input" in r)) throw new Error("应为成功结果")
+    expect(r.input.url).toBe("http://localhost:5173")
+    expect(r.input.url_auto).toBe(true)
+  })
+
+  it("none 档：no_ui=true、url 整档清除（且不做 URL 格式校验）", () => {
+    const r = validateForm({ ...base, openWith: "none", url: "not-a-url" })
+    if (!("input" in r)) throw new Error("应为成功结果")
+    expect(r.input.no_ui).toBe(true)
+    expect(r.input.url).toBeUndefined()
+  })
+
+  it("url 档仍做格式校验", () => {
+    expect(validateForm({ ...base, openWith: "url", url: "localhost:3000" })).toEqual({
+      error: "errors.urlFormat",
+    })
   })
 })

@@ -73,26 +73,16 @@ test("详情：标题/滚动区/卡片岛底色两域同规格", async ({ app })
   expect(cBar).toEqual(pBar)
 })
 
-test("详情 v6 迁移结构：动作行与 fgrid 信息块两域同规格", async ({ app }) => {
+test("详情动作行两域同规格（项目域 detail-optimization 卡片化后：fgrid 为工具域专属，不再跨域比对）", async ({
+  app,
+}) => {
   const { page } = app
-  const fgridProps = [
-    "grid-template-columns",
-    "column-gap",
-    "row-gap",
-    "padding-top",
-    "padding-bottom",
-    "border-top-width",
-    "border-bottom-width",
-  ]
   const actionProps = ["display", "justify-content", "gap", "align-items"]
   await openProjectDetail(app)
-  const pGrid = await styles(page.locator('[data-parity="detail-fgrid"]'), fgridProps)
   const pActions = await styles(page.locator('[data-parity="detail-actions"]'), actionProps)
   await backToGallery(app)
   await openCliDetail(app)
-  const cGrid = await styles(page.locator('[data-parity="detail-fgrid"]'), fgridProps)
   const cActions = await styles(page.locator('[data-parity="detail-actions"]'), actionProps)
-  expect(cGrid).toEqual(pGrid)
   expect(cActions).toEqual(pActions)
 })
 

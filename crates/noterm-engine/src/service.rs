@@ -208,6 +208,10 @@ fn maybe_learn_url(managed: &Arc<Managed>, pgid: u32, text: &str) {
         if *managed.running_pg.lock().unwrap_or_else(|e| e.into_inner()) != Some(pgid) {
             return;
         }
+        // 无界面服务（No UI）：不学习访问入口——「打开」语义整个缺席
+        if cfg.no_ui {
+            return;
+        }
         managed.log_url_seen.store(true, Ordering::SeqCst);
         if cfg.url.as_deref() == Some(url.as_str()) {
             return;
@@ -231,7 +235,7 @@ fn maybe_learn_url(managed: &Arc<Managed>, pgid: u32, text: &str) {
 async fn learn_listen_url(managed: &Arc<Managed>, pgid: u32) {
     let project_id = {
         let cfg = managed.config.lock().unwrap_or_else(|e| e.into_inner());
-        let can_learn = cfg.url.is_none() || cfg.url_auto;
+        let can_learn = !cfg.no_ui && (cfg.url.is_none() || cfg.url_auto);
         if !can_learn {
             return;
         }

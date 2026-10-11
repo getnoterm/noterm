@@ -30,6 +30,8 @@ export interface ProjectConfig {
   url?: string
   /** true 表示 url 由引擎从日志自动识别；手动填写后为 false */
   url_auto?: boolean
+  /** 无界面服务（No UI）：不学习/探测访问入口，不出「打开」（open_with 第三档） */
+  no_ui?: boolean
   /** 崩溃自动重启策略（缺省视为 never） */
   restart?: RestartPolicy
   /** 分组标签（P1 项目分组；可被搜索过滤） */
@@ -183,6 +185,6 @@ export interface McpInfo {
 
 /** 新建项目时的表单输入（id 由引擎生成） */
 export type NewProjectInput = Partial<
-  Pick<ProjectConfig, "id" | "note" | "url" | "restart" | "tags">
+  Pick<ProjectConfig, "id" | "note" | "url" | "url_auto" | "no_ui" | "restart" | "tags">
 > &
   Pick<ProjectConfig, "name" | "path" | "command" | "env">

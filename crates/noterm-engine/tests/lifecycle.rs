@@ -22,6 +22,7 @@ fn cfg(command: &str) -> ProjectConfig {
         env: Default::default(),
         url: None,
         url_auto: false,
+        no_ui: false,
         restart: RestartPolicy::Never,
         tags: Vec::new(),
         stacks: Vec::new(),
