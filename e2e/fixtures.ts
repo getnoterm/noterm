@@ -170,6 +170,25 @@ export function cliToolFixtures(): CliEntry[] {
       pinned: false,
     },
     {
+      // npx 缓存形态：有新版 → 有更新按钮（npx -y pkg@latest 刷新缓存），
+      // 但右键/详情无卸载（缓存清理是 npm cache clean 的领地）
+      tool: {
+        key: "npx:chrome-devtools-mcp:chrome-devtools-mcp",
+        name: "chrome-devtools-mcp",
+        path: "/Users/demo/.npm/_npx/0aed0e19bdc09f4b/node_modules/.bin/chrome-devtools-mcp",
+        source: "npx",
+        package: "chrome-devtools-mcp",
+        version: "0.4.0",
+        latest: "0.6.1",
+        installed_at_ms: now - 30 * 24 * HOUR,
+        attribution: { kind: "unknown" },
+      },
+      status: "update_available",
+      checkable: true,
+      note: undefined,
+      pinned: false,
+    },
+    {
       tool: {
         key: "bin:dws:/Users/demo/.local/bin",
         name: "dws",

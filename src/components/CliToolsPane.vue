@@ -54,7 +54,7 @@ import type {
   VersionPoint,
 } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
-import { type MessageKey, t } from "@/lib/i18n"
+import { type MessageKey, t, tError } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import { useGallerySelection } from "@/lib/useGallerySelection"
@@ -104,8 +104,13 @@ const emit = defineEmits<{
 }>()
 
 /** 动作支持的来源（有包语义、有统一升级通道）；其余来源 UI 不出动作 */
-const ACTION_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo"])
-const actionSupported = (tool: CliTool) => ACTION_SOURCES.has(tool.source) && !!tool.package
+/** 动作来源矩阵的前端镜像（真源在 engine cli/action.rs）：更新与卸载的
+ *  支持面不同——npx 缓存条目开更新（npx -y pkg@latest 刷新缓存）但不出
+ *  卸载（删缓存目录是 npm cache clean 的领地） */
+const UPDATE_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo", "npx"])
+const UNINSTALL_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo"])
+const updateSupported = (tool: CliTool) => UPDATE_SOURCES.has(tool.source) && !!tool.package
+const actionSupported = (tool: CliTool) => UNINSTALL_SOURCES.has(tool.source) && !!tool.package
 
 /** 独立工具可删资格（引擎 action::removable_standalone 的前端镜像）：
  *  Standalone/Unknown 且无包语义（有包管理器可退的走卸载）。镜像只管菜单
@@ -641,7 +646,7 @@ async function copyPath(tool: CliTool) {
   try {
     await writeText(tool.path)
   } catch (e) {
-    toasts.push(String(e), "error")
+    toasts.push(tError(e), "error")
   }
 }
 
@@ -650,7 +655,7 @@ async function setUser(patch: Parameters<typeof store.setUser>[1]) {
   try {
     await store.setUser(selectedKey.value, patch)
   } catch (e) {
-    toasts.push(String(e), "error")
+    toasts.push(tError(e), "error")
   }
 }
 
@@ -660,7 +665,7 @@ async function setUserFor(key: string, patch: CliUserPatch) {
   try {
     await store.setUser(key, patch)
   } catch (e) {
-    toasts.push(String(e), "error")
+    toasts.push(tError(e), "error")
   }
 }
 
@@ -673,7 +678,7 @@ const detailCanUpdate = computed(() => {
   const s = selected.value
   return (
     !!s &&
-    (s.update_cmd !== undefined || (s.status === "update_available" && actionSupported(s.tool)))
+    (s.update_cmd !== undefined || (s.status === "update_available" && updateSupported(s.tool)))
   )
 })
 const detailUpdating = computed(() => {
@@ -742,7 +747,7 @@ function updateEntry(entry: CliEntry) {
     entry.update_cmd !== undefined
       ? store.runUserCommand(entry.tool.key, "update")
       : store.runAction(entry.tool.key, "update")
-  run.catch((e: unknown) => toasts.push(String(e), "error"))
+  run.catch((e: unknown) => toasts.push(tError(e), "error"))
 }
 
 function updateSelected() {
@@ -758,7 +763,7 @@ async function openTerminalFor(entry: CliEntry) {
   try {
     await api.terminalOpen(dir)
   } catch (e) {
-    toasts.push(String(e), "error")
+    toasts.push(tError(e), "error")
   }
 }
 
@@ -778,7 +783,7 @@ async function onToolContext(entry: CliEntry) {
   if (!isSelected(key)) selectSingle(key)
   const canUpdate =
     entry.update_cmd !== undefined ||
-    (entry.status === "update_available" && actionSupported(entry.tool))
+    (entry.status === "update_available" && updateSupported(entry.tool))
   const hasPath = Boolean(entry.tool.path)
   const items: NativeMenuEntry[] = []
   if (entry.checkable || entry.check_cmd) {
@@ -857,7 +862,7 @@ async function onToolCtxAction(id: string, entry: CliEntry) {
       try {
         await writeText(entry.tool.install_cmd ?? "")
       } catch (e) {
-        toasts.push(String(e), "error")
+        toasts.push(tError(e), "error")
       }
       break
     case "pin":
@@ -895,7 +900,7 @@ function doUninstall() {
   if (!target) return
   store
     .runAction(target.tool.key, "uninstall")
-    .catch((e: unknown) => toasts.push(String(e), "error"))
+    .catch((e: unknown) => toasts.push(tError(e), "error"))
 }
 
 /** 独立工具删除两步确认（P1 循环 C，§3.1 破坏性动作单入口）：⋯ 菜单
@@ -913,14 +918,17 @@ function doRemove() {
   const target = removeTarget.value
   removeTarget.value = null
   if (!target) return
-  store.runAction(target.tool.key, "remove").catch((e: unknown) => toasts.push(String(e), "error"))
+  store.runAction(target.tool.key, "remove").catch((e: unknown) => toasts.push(tError(e), "error"))
 }
 
 // ---------- 右栏「常用指令」行 ----------
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
 // 独立工具显示人工层配置的自定义命令；仓库类工具给"重装即升级"的复制行
 //（curl|sh 不由 GUI 代跑——远程脚本管道执行是安全红线，复制给用户去终端）
-function actionCommands(tool: CliTool, pkg: string) {
+function actionCommands(
+  tool: CliTool,
+  pkg: string,
+): { install?: string; upgrade: string; uninstall?: string } | null {
   switch (tool.source) {
     case "homebrew":
       // cask 与 formula 同为 Homebrew，命令必须分流（--cask 缺失会按
@@ -961,6 +969,10 @@ function actionCommands(tool: CliTool, pkg: string) {
         upgrade: `cargo install ${pkg}`,
         uninstall: `cargo uninstall ${pkg}`,
       }
+    case "npx":
+      // 展示形态不带引擎执行时的 --version 尾参（那是非交互快退的实现
+      // 细节）——用户在终端敲这条同样能刷新缓存
+      return { upgrade: `npx -y ${pkg}@latest` }
     default:
       return null
   }
@@ -990,14 +1002,14 @@ const railCommands = computed(() => {
   if (!sel) return []
   const rows: { label: string; cmd: string }[] = []
   const pkg = sel.tool.package
-  if (pkg && actionSupported(sel.tool)) {
+  // 门按更新源走（npx 有升级行无卸载行）；缺的行不渲染——npx 没有"安装"
+  // 语义（缓存态，无常驻安装），卸载是 npm cache clean 的领地
+  if (pkg && updateSupported(sel.tool)) {
     const c = actionCommands(sel.tool, pkg)
     if (c) {
-      rows.push(
-        { label: t("cli.cmdInstall"), cmd: c.install },
-        { label: t("cli.cmdUpgrade"), cmd: c.upgrade },
-        { label: t("cli.cmdUninstall"), cmd: c.uninstall },
-      )
+      if (c.install) rows.push({ label: t("cli.cmdInstall"), cmd: c.install })
+      rows.push({ label: t("cli.cmdUpgrade"), cmd: c.upgrade })
+      if (c.uninstall) rows.push({ label: t("cli.cmdUninstall"), cmd: c.uninstall })
     }
   }
   // 仓库类工具：安装命令原文（curl … | sh）即升级通道——只复制不执行
@@ -1663,7 +1675,7 @@ defineExpose({
                 />
               </div>
             </div>
-            <div v-if="!actionSupported(selected.tool)" class="fcell">
+            <div v-if="!updateSupported(selected.tool)" class="fcell">
               <small>{{ t("cli.infoUpdateCmd") }}</small>
               <div class="fval mono">
                 <button

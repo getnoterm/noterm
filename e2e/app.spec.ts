@@ -307,6 +307,27 @@ test.describe("CLI 工具域", () => {
         .locator('[data-parity="detail-actions"]')
         .getByRole("button", { name: "更新", exact: true }),
     ).toBeHidden()
+    // npx 缓存形态（chrome-devtools-mcp）：有新版 → 更新按钮在场且可点
+    //（npx 来源此前无更新命令，检测出新版也没按钮——2026-10-11 补齐）
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await page
+      .locator("article")
+      .filter({ has: page.getByText("chrome-devtools-mcp", { exact: true }) })
+      .click()
+    const npxBtn = page
+      .locator('[data-parity="detail-actions"]')
+      .getByRole("button", { name: "更新", exact: true })
+    await expect(npxBtn).toBeVisible()
+    await npxBtn.click()
+    const npxAction = (await app.invoked())
+      .filter((c) => c.cmd === "cli_run_action")
+      .find(
+        (c) => (c.args as { key?: string }).key === "npx:chrome-devtools-mcp:chrome-devtools-mcp",
+      )
+    expect(npxAction?.args).toEqual({
+      key: "npx:chrome-devtools-mcp:chrome-devtools-mcp",
+      action: "update",
+    })
   })
 
   test("复制路径：就近反馈而非 toast（操作驻 TitleBar，反馈在路径行）", async ({ app }) => {

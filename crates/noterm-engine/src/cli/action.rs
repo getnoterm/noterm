@@ -7,6 +7,9 @@
 //! 只覆盖有明确包语义的来源（brew/npm/cargo）；pipx/go/standalone 没有
 //! 统一升级通道（pipx 升级要走各自 venv、go install 要重跑命令）——返回
 //! None，UI 不显示动作按钮，诚实说"不支持"而不是猜一条命令。
+//! npx 缓存条目例外地只开更新不开卸载：`npx -y pkg@latest` 会解析新版本
+//! 落成新的 _npx hash 目录（扫描取最新目录即生效），但删除缓存目录是
+//! fs 手术（`npm cache clean` 才是正主），不出卸载命令。
 //! （jconsole 事故的教训仍然有效：绝不对陌生二进制跑任意命令。）
 
 use std::collections::HashMap;
@@ -120,6 +123,15 @@ pub fn action_command(
             program: "cargo".into(),
             args: vec!["uninstall".into(), pkg.into()],
         }),
+        // npx 缓存更新：@latest 解析出新版本并落进新的 _npx hash 目录
+        //（旧目录留给 npm cache clean；扫描按最新目录取版本，即"已更新"）。
+        // 尾附 --version 让常规 CLI 打印版本即退；不认该 flag 的 stdio
+        // server 类也会因 stdin 关闭（run_child_streaming 恒 null）立即
+        // EOF 退出——缓存装载在运行之前完成，退出码不影响更新结果
+        (CliSource::Npx, CliAction::Update) => Some(ActionCommand {
+            program: "npx".into(),
+            args: vec!["-y".into(), format!("{pkg}@latest"), "--version".into()],
+        }),
         _ => None,
     }
 }
@@ -216,10 +228,10 @@ mod tests {
 
     #[test]
     fn unsupported_sources_return_none() {
+        // Npx 只开更新（缓存刷新），卸载不出命令——见函数头注释
         for source in [
             CliSource::Pipx,
             CliSource::Go,
-            CliSource::Npx,
             CliSource::Standalone,
             CliSource::Unknown,
         ] {
@@ -230,8 +242,29 @@ mod tests {
                 );
             }
         }
+        assert!(action_command(CliSource::Npx, "w", CliAction::Uninstall, false).is_none());
         // 空包名同样拒绝
         assert!(action_command(CliSource::Homebrew, "  ", CliAction::Update, false).is_none());
+    }
+
+    /// npx 缓存条目的更新命令：@latest 刷新缓存 + --version 快退（stdio
+    /// server 类靠 stdin null 兜底）；卸载恒无命令
+    #[test]
+    fn npx_update_refreshes_cache_only() {
+        let c = action_command(
+            CliSource::Npx,
+            "chrome-devtools-mcp",
+            CliAction::Update,
+            false,
+        )
+        .unwrap();
+        assert_eq!(c.program, "npx");
+        assert_eq!(
+            c.args,
+            vec!["-y", "chrome-devtools-mcp@latest", "--version"]
+        );
+        assert!(action_command(CliSource::Npx, "x", CliAction::Uninstall, false).is_none());
+        assert!(action_command(CliSource::Npx, "x", CliAction::Remove, false).is_none());
     }
 
     /// Remove 是废纸篓通道（trash_command），不经包管理器：任何来源/包名
