@@ -41,7 +41,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 // 警告故拆除），但约束依然成立：禁止改回 type 导入
 import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
-import CopyValue from "@/components/CopyValue.vue"
 import { agentNameMatches } from "@/lib/agentMatch"
 import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
 import type {
@@ -979,8 +978,8 @@ function actionCommands(
 }
 
 /** 常用指令行点击：框选整行命令并写入剪贴板（2026-10-05 detail-fix 裁定：
- *  选区即反馈，不出现复制图标、不弹 toast——复制成功静默与 CopyValue 同款
- *  纪律；剪贴板写入失败极罕见，选区已是可见动作，不为此引入反馈面） */
+ *  选区即反馈，不出现复制图标、不弹 toast——复制成功静默纪律；剪贴板写入
+ *  失败极罕见，选区已是可见动作，不为此引入反馈面） */
 async function selectAndCopyRow(e: MouseEvent | KeyboardEvent, cmd: string) {
   const el = e.currentTarget as HTMLElement
   const sel = window.getSelection()
@@ -993,7 +992,7 @@ async function selectAndCopyRow(e: MouseEvent | KeyboardEvent, cmd: string) {
   try {
     await writeText(cmd)
   } catch {
-    /* 失败静默（同 CopyValue 无项目日志场景） */
+    /* 失败静默（选区已是可见动作，不另设反馈面） */
   }
 }
 
@@ -1388,7 +1387,7 @@ defineExpose({
          卡片岛底色 bg-card-bg 对齐 ServiceDetail（详情占满内容区） -->
     <div
       v-if="selected"
-      class="vt-cli-card flex h-full min-h-0 w-full flex-col bg-card-bg"
+      class="vt-cli-card flex h-full min-h-0 w-full select-text flex-col bg-card-bg"
       role="dialog"
       :aria-label="selected.tool.name"
     >
@@ -1494,9 +1493,7 @@ defineExpose({
             <div class="fcell">
               <small>{{ t("cli.infoPackage") }}</small>
               <div v-if="selected.tool.package" class="fval mono flex min-w-0 items-baseline gap-2">
-                <CopyValue :text="selected.tool.package" class="w-fit text-ink">
-                  {{ selected.tool.package }}
-                </CopyValue>
+                <span class="min-w-0 break-all text-ink">{{ selected.tool.package }}</span>
                 <!-- registry 链接随值走（原右栏包卡撤并，2026-09-27 高度平衡） -->
                 <a
                   v-if="registryLink"
@@ -1732,17 +1729,10 @@ defineExpose({
               </div>
             </div>
             <!-- 可执行文件（长路径）：跨两列收尾——两列短格 → 一条长尾的节奏。
-                 CopyValue 与项目域路径行同组件同 hover 语言；复制失败静默 -->
+                 纯文本可框选（2026-10-12 一键复制退役，复制走鼠标框选） -->
             <div class="fcell wide">
               <small>{{ t("cli.infoPath") }}</small>
-              <div class="fval mono">
-                <CopyValue
-                  :text="selected.tool.path"
-                  class="w-fit text-ink"
-                >
-                  {{ selected.tool.path || "—" }}
-                </CopyValue>
-              </div>
+              <div class="fval mono text-ink">{{ selected.tool.path || "—" }}</div>
             </div>
           </div>
 
@@ -1946,7 +1936,7 @@ defineExpose({
             <h3 class="mb-3 text-[13px] font-semibold text-ink">{{ t("cli.cmdCard") }}</h3>
             <!-- label 上 value 下（2026-10-05 detail-fix 裁定，对齐 .panel/.cmd：
                  标签 11px muted、命令行白底圆角——行本身即点击目标：点击框选整行
-                 并复制，选区即反馈，不再出现复制图标（CopyValue 退役于此卡） -->
+                 并复制，选区即反馈，不再出现复制图标 -->
             <div v-for="row in railCommands" :key="row.label" class="mb-3 last:mb-0">
               <div class="mb-1 text-[11px] text-ink-muted">{{ row.label }}</div>
               <div

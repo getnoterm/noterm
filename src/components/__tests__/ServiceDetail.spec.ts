@@ -1,14 +1,13 @@
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import CopyValue from "@/components/CopyValue.vue"
 import ServiceDetail from "@/components/ServiceDetail.vue"
 import { api } from "@/lib/commands"
 import { t } from "@/lib/i18n"
 import type { ServiceSnapshot, ServiceStatus } from "@/lib/types"
 import { useCliToolsStore } from "@/stores/clitools"
 
-// Tauri IPC / 事件层 mock：ServiceDetail 树内的 CopyValue（剪贴板）、
+// Tauri IPC / 事件层 mock：ServiceDetail 树内的剪贴板（日志整段复制）、
 // live_detail 轮询与 openExternal 都不触真实壳
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
@@ -178,16 +177,16 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
-  it("错误态：Runtime 卡错误块（人话归因 + exit code），复制内容=所见全部", async () => {
+  it("错误态：Runtime 卡错误块（人话归因 + exit code），纯文本可框选（一键复制已退役）", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "error", exit_code: 1, message: "端口 9100 被占用" }),
     )
     const text = wrapper.text()
     expect(text).toContain("端口 9100 被占用")
     expect(text).toContain("exit 1")
-    const copy = wrapper.findComponent(CopyValue)
-    expect(copy.props("text")).toContain("端口 9100 被占用")
-    expect(copy.props("text")).toContain("exit 1")
+    // 一键复制退役（2026-10-12）：无 CopyValue/复制图标，值随信息页签根容器框选
+    expect(wrapper.findComponent({ name: "CopyValue" }).exists()).toBe(false)
+    expect(wrapper.find('[data-parity="detail-scroll"]').classes()).toContain("select-text")
   })
 
   it("环境变量收进配置卡：默认只出计数打码，点眼睛揭示明细", async () => {

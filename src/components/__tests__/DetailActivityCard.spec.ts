@@ -41,6 +41,20 @@ describe("DetailActivityCard（动态卡）", () => {
     expect(html).toContain("bg-fill-hover") // 中性来源
   })
 
+  it("时间一律 24 小时制：en 语言的 12 小时制 PM 后缀会溢出 38px 时间列（2026-10-12 回归钉）", () => {
+    locale.value = "en"
+    // 15:30 任选：12 小时制会渲染成 "3:30 PM"
+    const afternoon = new Date()
+    afternoon.setHours(15, 30, 0, 0)
+    const w = mount(DetailActivityCard, {
+      props: { events: [ev(afternoon.getTime(), "gui", "start")] },
+    })
+    const text = w.text()
+    expect(text).toContain("15:30")
+    expect(text).not.toContain("PM")
+    expect(text).not.toContain("AM")
+  })
+
   it("默认收起 8 条，尾部「显示更早的 N 条」展开全量", async () => {
     const many = Array.from({ length: 12 }, (_, i) => ev(now - i * 60_000, "gui", "restart"))
     const w = mount(DetailActivityCard, { props: { events: many } })

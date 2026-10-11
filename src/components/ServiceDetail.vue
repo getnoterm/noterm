@@ -14,7 +14,6 @@ import {
 } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import CopyValue from "@/components/CopyValue.vue"
 import DetailAccessCard from "@/components/DetailAccessCard.vue"
 import DetailActivityCard from "@/components/DetailActivityCard.vue"
 import DetailResourcesCard from "@/components/DetailResourcesCard.vue"
@@ -220,7 +219,6 @@ const errorTech = computed(() => {
   if (s.exit_code != null && s.exit_code !== 0) return `exit ${s.exit_code}`
   return s.message && s.fail_reason ? s.message : null
 })
-const errorCopyText = computed(() => [errorHuman.value, errorTech.value].filter(Boolean).join("\n"))
 
 // ---------- Configuration 卡行内编辑（点击即编辑：hover 凹陷预告、聚焦浮白；
 // Enter/失焦保存，Esc 还原。落库走 update_project，projects-changed 事件回流） ----------
@@ -294,23 +292,6 @@ const pathParts = computed(() => {
   if (last <= 0) return { head: "", tail: full }
   return { head: full.slice(0, last + 1), tail: full.slice(last + 1) }
 })
-
-// ---------- 行内编辑值的复制按钮（点击值=编辑，复制走显式小按钮） ----------
-const copiedField = ref<null | "command" | "note">(null)
-let copiedFieldTimer: ReturnType<typeof setTimeout> | undefined
-
-async function copyField(field: "command" | "note") {
-  const text = (field === "command" ? config.value.command : config.value.note) ?? ""
-  if (!text) return
-  try {
-    await writeText(text)
-  } catch {
-    return
-  }
-  copiedField.value = field
-  clearTimeout(copiedFieldTimer)
-  copiedFieldTimer = setTimeout(() => (copiedField.value = null), 1500)
-}
 </script>
 
 <template>
@@ -353,8 +334,8 @@ async function copyField(field: "command" | "note") {
               {{ t("detail.lastAttempt", { time: formatDateTime(snapshot.state.started_at_ms) }) }}
             </span>
           </div>
-          <!-- 访问入口升为主链接（原型）：标题正下方，可点开、可复制；
-               No UI（无界面服务）整档不出 -->
+          <!-- 访问入口升为主链接（原型）：标题正下方，可点开；复制走鼠标框选
+               （2026-10-12 裁定：值行一键复制退役）。No UI（无界面服务）整档不出 -->
           <div
             v-if="openable"
             class="mt-1 flex items-center gap-1.5 font-mono text-[12px]"
@@ -368,11 +349,6 @@ async function copyField(field: "command" | "note") {
             >
               {{ snapshot.config.url }}
             </button>
-            <CopyValue
-              :text="snapshot.config.url ?? ''"
-              :project-id="snapshot.config.id"
-              class="shrink-0 text-ink-muted"
-            />
           </div>
         </div>
         <div
@@ -454,53 +430,39 @@ async function copyField(field: "command" | "note") {
     <div
       v-if="activeTab === 'info'"
       data-parity="detail-scroll"
-      class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8"
+      class="min-h-0 flex-1 select-text overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8"
     >
       <div class="flex flex-wrap items-start gap-5">
         <!-- 左栏：运行事实 → 配置 → 动态 → 本地工具 -->
         <div class="flex min-w-[320px] flex-1 flex-col gap-4">
           <section class="dcard">
             <h3 class="mb-1 text-[12.5px] font-semibold text-ink">{{ t("detail.runtime") }}</h3>
-            <!-- 错误块：本地化归因 + 技术细节各一行，点击复制 -->
-            <div v-if="errorHuman" class="border-t-[0.5px] border-hairline py-2.5 first:border-t-0">
-              <CopyValue
-                :text="errorCopyText"
-                :project-id="snapshot.config.id"
-                class="block w-fit min-w-0"
+            <!-- 错误块：本地化归因 + 技术细节各一行（可框选，2026-10-12 复制退役） -->
+            <div
+              v-if="errorHuman"
+              class="border-t-[0.5px] border-hairline py-2.5 first:border-t-0"
+            >
+              <span class="block w-fit text-[12.5px] font-medium text-status-error-deep">
+                {{ errorHuman }}
+              </span>
+              <span
+                v-if="errorTech"
+                class="block w-fit font-mono text-[11.5px] text-status-error-deep"
               >
-                <span class="block text-[12.5px] font-medium text-status-error-deep">
-                  {{ errorHuman }}
-                </span>
-                <span v-if="errorTech" class="block font-mono text-[11.5px] text-status-error-deep">
-                  {{ errorTech }}
-                </span>
-              </CopyValue>
+                {{ errorTech }}
+              </span>
             </div>
-            <div class="drow">
+            <div class="drow" :class="errorHuman ? '' : 'border-t-0'">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.port") }}</span>
-              <div class="min-w-0 font-mono text-[12px]">
-                <CopyValue
-                  v-if="port"
-                  :text="port"
-                  :project-id="snapshot.config.id"
-                  class="w-fit text-ink"
-                >
-                  {{ port }}
-                </CopyValue>
+              <div class="min-w-0 font-mono text-[12px] text-ink">
+                <span v-if="port">{{ port }}</span>
                 <span v-else class="text-ink-muted">—</span>
               </div>
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.pid") }}</span>
-              <div class="min-w-0 font-mono text-[12px]">
-                <CopyValue
-                  v-if="snapshot.state.pid"
-                  :text="String(snapshot.state.pid)"
-                  :project-id="snapshot.config.id"
-                  class="w-fit text-ink"
-                >
-                  {{ snapshot.state.pid }}
-                </CopyValue>
+              <div class="min-w-0 font-mono text-[12px] text-ink">
+                <span v-if="snapshot.state.pid">{{ snapshot.state.pid }}</span>
                 <span v-else class="text-ink-muted">—</span>
               </div>
             </div>
@@ -528,14 +490,11 @@ async function copyField(field: "command" | "note") {
                 {{ t("detail.editConfig") }}
               </button>
             </div>
-            <!-- 值行交互语言（可编辑/直接复制两类统一，2026-10-11 定稿）：
-                 hover 药丸同款（rounded-6 + bg-fill-hover + 负边距内收，静止
-                 文本与普通值行左缘对齐）；尾部复制符号同款（h-3.5、hover 淡入、
-                 垂直居中）。差异只在语义：可编辑值=药丸是编辑入口（点击原位
-                 变身输入框，药丸几何=输入框几何），复制是药丸右侧的显式按钮
-                 （全显、自身 hover 变深）；直接复制值=整个药丸一个目标，
-                 尾部符号 60% 弱化作点击后果提示（CopyValue） -->
-            <div class="drow">
+            <!-- 值行交互语言（2026-10-12 再裁定）：一键复制退役（可编辑药丸与
+                 直接复制的 hover 高度/语义无法统一，复制改全局鼠标框选），
+                 hover 药丸只剩一种=编辑预告（rounded-6 + bg-fill-hover + 负边距
+                 内收，药丸几何=输入框几何）；其余值行是可框选纯文本，无 hover 底 -->
+            <div class="drow border-t-0">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.command") }}</span>
               <div class="min-w-0">
                 <input
@@ -548,44 +507,25 @@ async function copyField(field: "command" | "note") {
                   @keydown.esc="cancelEdit"
                   @blur="saveEdit"
                 />
-                <div v-else class="group flex min-w-0 cursor-pointer items-center gap-1">
-                  <span
-                    class="-mx-1.5 min-w-0 flex-1 truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 font-mono text-[12px] text-ink transition-colors hover:bg-fill-hover"
-                    :title="t('detail.clickToEdit')"
-                    @click="startEdit('command')"
-                  >
-                    {{ snapshot.config.command }}
-                  </span>
-                  <button
-                    type="button"
-                    class="focus-ring shrink-0 cursor-pointer rounded-[5px] text-ink-muted opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:text-ink focus-visible:opacity-100"
-                    :title="t('detail.clickCopy')"
-                    :aria-label="t('detail.clickCopy')"
-                    @click="copyField('command')"
-                  >
-                    <Check v-if="copiedField === 'command'" class="h-3.5 w-3.5 text-status-running" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <span
+                  v-else
+                  class="-mx-1.5 block w-[calc(100%+12px)] truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 font-mono text-[12px] text-ink transition-colors hover:bg-fill-hover"
+                  :title="t('detail.clickToEdit')"
+                  @click="startEdit('command')"
+                >
+                  {{ snapshot.config.command }}
+                </span>
               </div>
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
               <!-- 中段截断单行（2026-10-11 裁定，与列表/卡片的 ~ 缩写同一心智）：
-                   前段目录省略号、末段项目名完整；title 兜底全路径 -->
-              <div class="min-w-0 font-mono text-[12px]">
-                <!-- CopyValue 自身作约束容器（flex + max-w-full）：内嵌 w-fit
-                     inline 容器拿不到宽度约束，截断永远不生效（真机实录） -->
-                <CopyValue
-                  :text="snapshot.config.path"
-                  :project-id="snapshot.config.id"
-                  class="flex max-w-full min-w-0 items-center text-ink"
-                >
-                  <span class="flex min-w-0 items-baseline" :title="snapshot.config.path">
-                    <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
-                    <span class="shrink-0 whitespace-nowrap">{{ pathParts.tail }}</span>
-                  </span>
-                </CopyValue>
+                   前段目录省略号、末段项目名完整；title 兜底全路径。纯文本可框选 -->
+              <div class="min-w-0 select-text font-mono text-[12px] text-ink">
+                <span class="flex min-w-0 items-baseline" :title="snapshot.config.path">
+                  <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
+                  <span class="shrink-0 whitespace-nowrap">{{ pathParts.tail }}</span>
+                </span>
               </div>
             </div>
             <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本） -->
@@ -620,27 +560,15 @@ async function copyField(field: "command" | "note") {
                   @keydown.esc="cancelEdit"
                   @blur="saveEdit"
                 />
-                <div v-else class="group flex min-w-0 cursor-pointer items-center gap-1">
-                  <span
-                    class="-mx-1.5 min-w-0 flex-1 truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 text-[12px] transition-colors hover:bg-fill-hover"
-                    :class="snapshot.config.note ? 'text-ink' : 'text-ink-muted'"
-                    :title="t('detail.clickToEdit')"
-                    @click="startEdit('note')"
-                  >
-                    {{ snapshot.config.note || t("detail.noNote") }}
-                  </span>
-                  <button
-                    v-if="snapshot.config.note"
-                    type="button"
-                    class="focus-ring shrink-0 cursor-pointer rounded-[5px] text-ink-muted opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:text-ink focus-visible:opacity-100"
-                    :title="t('detail.clickCopy')"
-                    :aria-label="t('detail.clickCopy')"
-                    @click="copyField('note')"
-                  >
-                    <Check v-if="copiedField === 'note'" class="h-3.5 w-3.5 text-status-running" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <span
+                  v-else
+                  class="-mx-1.5 block w-[calc(100%+12px)] truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 text-[12px] transition-colors hover:bg-fill-hover"
+                  :class="snapshot.config.note ? 'text-ink' : 'text-ink-muted'"
+                  :title="t('detail.clickToEdit')"
+                  @click="startEdit('note')"
+                >
+                  {{ snapshot.config.note || t("detail.noNote") }}
+                </span>
               </div>
             </div>
             <div class="drow">

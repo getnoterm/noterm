@@ -334,21 +334,23 @@ test.describe("CLI 工具域", () => {
     })
   })
 
-  test("复制路径：就近反馈而非 toast（操作驻 TitleBar，反馈在路径行）", async ({ app }) => {
+  test("路径行开放框选，一键复制退役（2026-10-12 裁定：复制=框选 + ⌘C）", async ({ app }) => {
     const { page } = app
     // 精确匹配工具名：子串会撞上 gh 卡的"Claude Code 装的"归因
     await page
       .locator("article")
       .filter({ has: page.getByText("claude", { exact: true }) })
       .click()
-    // 复制走详情路径行点击（CopyValue，与项目域同组件同 hover 语言）
-    await page
-      .locator(".vt-cli-card .copy-item")
-      .filter({ hasText: "/opt/homebrew/bin/claude" })
-      .click()
-    await expect.poll(() => app.clipboard()).toContainEqual("/opt/homebrew/bin/claude")
-    // 绿勾就地出现在详情路径行，不是 toast
-    await expect(page.locator(".vt-cli-card svg.text-status-running")).toBeVisible()
+    // 详情根开放框选：可执行文件路径可被鼠标选中
+    const selectable = await page.locator(".vt-cli-card").evaluate((el) => {
+      const path = Array.from(el.querySelectorAll(".fval")).find((n) =>
+        n.textContent?.includes("/opt/homebrew/bin/claude"),
+      )
+      return path ? getComputedStyle(path).userSelect : null
+    })
+    expect(selectable).toBe("text")
+    // 一键复制痕迹清零：无 copy-item、无尾部复制图标
+    await expect(page.locator(".copy-item")).toHaveCount(0)
     // 信息表：包名值区（registry 链接随值走）+ 包含命令行（bins 并回左表）；
     // 右栏只剩动作与制品（指令/子命令/输出）——2026-09-27 高度平衡重构
     await expect(page.getByText("@scope/claude-code", { exact: true })).toBeVisible()

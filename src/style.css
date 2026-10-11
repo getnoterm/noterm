@@ -275,12 +275,6 @@
     @apply select-text;
   }
 
-  /* 日志区选区配色：弱化的蓝。WKWebView 默认选区会在行间隙绘制残条，
-     显式指定选区底色后绘制路径归一（配合日志行改用内联流布局） */
-  .log-selectable ::selection {
-    background: rgb(59 130 246 / 0.25);
-  }
-
   /* 原型约定：隐藏滚动条，滚动区域自带视觉暗示 */
   ::-webkit-scrollbar {
     width: 0;
@@ -488,26 +482,12 @@
     right: -4px;
   }
 
-  .copy-item {
-    @apply -mx-1.5 w-fit cursor-pointer rounded-[6px] px-1.5 transition-colors hover:bg-fill-hover focus-visible:bg-fill-hover focus-visible:outline-none;
+  /* 鼠标框选（2026-10-12 裁定：值行一键复制退役，复制=框选 + ⌘C）。
+     全局统一弱化蓝选区——WKWebView 默认选区会在行间隙绘制残条，显式指定
+     选区底色后绘制路径归一（原日志区专属配方，随框选开放全局化） */
+  ::selection {
+    background: rgb(59 130 246 / 0.25);
   }
-
-  /* 点击复制文本的尾部提示（CopyValue）：hover 淡入复制图标；成功换绿色对勾
-     气泡停留片刻后淡出。pointer-events-none 保证不截断文本选区 */
-  .copy-affordance {
-    @apply pointer-events-none ml-1 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center align-[-2px] opacity-0 transition-opacity duration-200;
-  }
-  .copy-item:hover > .copy-affordance,
-  .copy-item:focus-visible > .copy-affordance {
-    @apply opacity-60;
-  }
-  .copy-affordance.is-check {
-    @apply opacity-100;
-  }
-  .copy-affordance.is-fading {
-    @apply opacity-0;
-  }
-
   /* 列表视图六列网格（v5 project-list-view.html + 操作列）：状态点/名称列/路径列/
      端口/时长/操作。列宽封顶：名称窄、路径宽（2:3.2）；时长列 92px 须容下最长
      "99h 59m 59s"，否则 nowrap 文本向右溢出贴窗缘；操作列 64px 容两个 28px 图标钮

@@ -198,9 +198,9 @@ async function showMoreMenu(e: MouseEvent) {
  *  中打开 / 在 Finder 中显示（工具域低频排查动作，2026-09-29 自动作行收
  *  回菜单——与项目域对调）/ 注册表页面 / 忽略更新检查（↔取消忽略）/
  *  Agent 标记（三态各一项）/ 卸载… / 删除工具…（独立工具，废纸篓语义；
- *  两个破坏性动作均两步确认，第一步意图在此、页面弹确认框；复制路径走
- *  CopyValue 就地不设菜单项）。Agent 标记按当前条目态条件出一项
- *  （2026-09-28 评审 P1-2）：与清单右键同一写入口 */
+ *  两个破坏性动作均两步确认，第一步意图在此、页面弹确认框；路径复制走
+ *  鼠标框选不设菜单项——2026-10-12 一键复制全局退役）。Agent 标记按当前
+ *  条目态条件出一项（2026-09-28 评审 P1-2）：与清单右键同一写入口 */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
@@ -275,10 +275,9 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛 + 同日 Finder 频率归位对调）：
- *  启停/重启/打开/Finder 已迁页头动作行（Finder 在项目域是高频——路径
- *  是详情的首要心智），菜单收低频/破坏性——终端打开 / 编辑配置 / 删除…
- *  （复制路径走 CopyValue 就地交互不设菜单项，与工具域对称——§3.1） */
+/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛；Finder 2026-10-12 自页头动作行
+ *  归位菜单）：菜单收低频/破坏性——终端打开 / 在 Finder 中显示 / 编辑配置 /
+ *  删除…（路径复制走鼠标框选不设菜单项，与工具域对称——§3.1） */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [

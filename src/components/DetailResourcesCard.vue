@@ -89,8 +89,9 @@ const procRows = computed(() => props.live?.processes ?? [])
       {{ t("detail.resources") }}
       <InfoTip :text="t('detail.resourcesTip')" />
     </h3>
-    <!-- 指标行（原型结构）：标签在上、大值在下，图占行右——CPU 与 Memory 同构 -->
-    <div class="flex items-center justify-between gap-3 border-t-[0.5px] border-hairline py-2.5">
+    <!-- 指标行（原型结构）：标签在上、大值在下，图占行右——CPU 与 Memory 同构；
+         首行无 hairline（原型 .ch+.row 规则：卡头下不压分隔线） -->
+    <div class="flex items-center justify-between gap-3 py-2.5">
       <div class="flex flex-col">
         <span class="text-[12px] text-ink-secondary">{{ t("detail.cpu") }}</span>
         <span class="flex items-baseline gap-1">

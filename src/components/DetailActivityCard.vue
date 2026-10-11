@@ -53,9 +53,12 @@ const groups = computed(() => {
 })
 
 function timeOf(ts: number): string {
+  // 24 小时制：窄时间列（38px）装不下 en-US 默认 12 小时制的 " PM" 后缀，
+  // 会挤进来源徽章（2026-10-12 用户截图实证）；h23 两语言都紧凑无歧义
   return new Date(ts).toLocaleTimeString(locale.value === "en" ? "en-US" : "zh-CN", {
     hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   })
 }
 
