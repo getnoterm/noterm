@@ -37,5 +37,10 @@
 - 扫描不再枚举其它 App 的数据区目录（`~/Library/Application Support`、`~/Library/Containers`、
   `~/Library/Group Containers` 之下）——macOS 15+ 的「App 数据」隐私门控会对这类读取逐次弹窗
   （Laravel Herd 案例）；宿主 App 集成的 CLI 因此不进清单，`~/Library/pnpm` 等正常 CLI 目录不受影响。
+- 失败归因与命令错误码化：引擎状态携带结构化 `fail_reason`（端口占用 / 缺依赖 / 命令不存在 /
+  路径问题 / 权限 / 连崩放弃等封闭集合），命令层错误带机器码——界面文案全部随界面语言渲染，
+  根治英文界面下的中英混排；HTTP/MCP 的 Agent 人话口径不变。
+- npx 缓存形态的工具补齐更新动作（`npx -y <pkg>@latest` 刷新缓存，扫描自动取最新缓存目录）——
+  此前能检测出新版本但没有更新按钮；卸载仍不提供（缓存清理归 `npm cache clean` 管）。
 
 [0.9.0]: https://github.com/getnoterm/noterm/releases/tag/v0.9.0

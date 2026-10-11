@@ -31,7 +31,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import InfoTip from "@/components/InfoTip.vue"
 import SegGroup from "@/components/SegGroup.vue"
 import { api, type TerminalApp } from "@/lib/commands"
-import { type Locale, locale, setLocale, t } from "@/lib/i18n"
+import { type Locale, locale, setLocale, t, tError } from "@/lib/i18n"
 import type { McpInfo } from "@/lib/types"
 
 type Pane = "general" | "terminal" | "ai"
@@ -112,7 +112,7 @@ onMounted(async () => {
   try {
     info.value = await api.mcpInfo()
   } catch (e) {
-    loadError.value = String(e)
+    loadError.value = tError(e)
   }
 })
 
@@ -124,13 +124,14 @@ const tokenDisplay = computed(() => {
   return tok.length > 12 ? `${tok.slice(0, 6)}…${tok.slice(-4)}` : tok
 })
 
-// 接入片段：按 Agent 应用生成（当前提供 stdio 方式，HTTP 方式暂未提供）
-type SnippetApp = "claude" | "codex" | "zcode" | "cursor"
+// 接入片段：只列代表性 Agent 的三种配置形态——Claude Code（CLI add 命令）、
+// Codex（TOML）、其余走 JSON mcpServers（以 Cursor 为代表）；不逐一罗列
+// 各家 Agent（当前提供 stdio 方式，HTTP 方式暂未提供）
+type SnippetApp = "claude" | "codex" | "cursor"
 const snippetApp = ref<SnippetApp>("claude")
 const SNIPPET_APPS: { value: SnippetApp; label: string }[] = [
   { value: "claude", label: "Claude Code" },
   { value: "codex", label: "Codex" },
-  { value: "zcode", label: "ZCode" },
   { value: "cursor", label: "Cursor" },
 ]
 
@@ -148,7 +149,6 @@ const snippet = computed(() => {
     }
     case "codex":
       return `[mcp_servers.noterm]\ncommand = "${bin_path}"${portEnvToml}`
-    case "zcode":
     case "cursor":
       return JSON.stringify({ mcpServers: { noterm: serverJson } }, null, 2)
   }

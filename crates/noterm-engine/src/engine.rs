@@ -16,12 +16,11 @@ use crate::metrics::{
     PROBE_RING_CAP, ProbeRecord, ProcRow, sample_tree,
 };
 use crate::service::{
-    DEFAULT_RESTART_DELAY_MS, DEFAULT_STOP_GRACE_MS, Managed, SPAWN_FAIL_PREFIX, start_service,
-    stop_service,
+    DEFAULT_RESTART_DELAY_MS, DEFAULT_STOP_GRACE_MS, Managed, start_service, stop_service,
 };
 use crate::types::{
-    ConfigEvent, LogEvent, PersistedStore, ProjectConfig, ServiceEvent, ServiceSnapshot,
-    ServiceStatus, new_id,
+    ConfigEvent, FailReason, LogEvent, PersistedStore, ProjectConfig, ServiceEvent,
+    ServiceSnapshot, ServiceStatus, new_id,
 };
 
 /// NoTerm 引擎：人和 Agent 共用的"服务是否存活"唯一事实来源（本实例内）。
@@ -1299,8 +1298,12 @@ impl Engine {
         let mut cfg_rx = self.subscribe_config_events();
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // no_proxy：探测对象恒为本地服务（127.0.0.1），绝不能被 http_proxy 等
+        // 环境代理劫持——代理回程的 502 会把正常服务误报为异常、延迟失真
+        // （2026-10-11 带代理 shell 跑 dev 的实录，probe 单测同场翻车实证）
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
+            .no_proxy()
             .build()
             .ok();
         let mut last_status: HashMap<String, ServiceStatus> = HashMap::new();
@@ -1463,11 +1466,9 @@ impl Engine {
         }
         match ev.state.status {
             ServiceStatus::Error => {
-                let is_spawn_fail = ev
-                    .state
-                    .message
-                    .as_deref()
-                    .is_some_and(|msg| msg.starts_with(SPAWN_FAIL_PREFIX));
+                // spawn 失败的"start 动作已带失败详情"，按结构化归因判定
+                //（旧实现匹配中文消息前缀，文案一改抑制就失效）
+                let is_spawn_fail = ev.state.fail_reason.as_ref() == Some(&FailReason::SpawnFailed);
                 if !is_spawn_fail {
                     self.record_event(
                         &ev.project_id,
@@ -1618,7 +1619,7 @@ impl Engine {
             }
             *m.running_pg.lock().unwrap_or_else(|e| e.into_inner()) = Some(hint.pgid);
             m.adopted.store(true, Ordering::SeqCst);
-            let mut st = m.build_state(ServiceStatus::Running, Some(hint.pgid), None, None);
+            let mut st = m.build_state(ServiceStatus::Running, Some(hint.pgid), None, None, None);
             // 保留真实启动时刻：接管不是新启动
             st.started_at_ms = Some(hint.started_at_ms);
             crate::service::publish(&self.events_tx, &m, st);
@@ -1695,7 +1696,13 @@ impl Engine {
             let policy = m.config.lock().unwrap_or_else(|e| e.into_inner()).restart;
             let eligible = !matches!(policy, crate::types::RestartPolicy::Never);
             let gave_up = eligible && streak > crate::service::MAX_FAST_RESTARTS;
-            let message = if gave_up {
+            // 状态侧只出码（文案前端渲染）；中文人话留给时间线事件详情
+            let fail_reason = if gave_up {
+                Some(FailReason::CrashLoop { attempts: streak })
+            } else {
+                Some(FailReason::UnexpectedExit)
+            };
+            let timeline_detail = if gave_up {
                 Some(format!("连续快速崩溃 {streak} 次，已停止自动重启"))
             } else {
                 Some("进程意外退出（接管会话）".to_string())
@@ -1703,7 +1710,7 @@ impl Engine {
             crate::service::publish(
                 &self.events_tx,
                 m,
-                m.build_state(ServiceStatus::Error, None, None, message.clone()),
+                m.build_state(ServiceStatus::Error, None, None, None, fail_reason),
             );
             // 接管会话的崩溃：run_metrics_watch 对 adopted 终态让位（无法区分
             // 用户停止），由这里以引擎身份记录
@@ -1711,7 +1718,7 @@ impl Engine {
                 &id,
                 Actor::System,
                 "crash",
-                message.map(|msg| short_detail(&msg)),
+                timeline_detail.map(|msg| short_detail(&msg)),
             );
             if !eligible || gave_up {
                 continue;
@@ -2012,7 +2019,9 @@ mod tests {
         engine.add_project(c).await.unwrap();
         engine.start("p5", Actor::Gui).await.unwrap();
         wait_status(&engine, "p5", |s| s == ServiceStatus::Running).await;
-        let http = reqwest::Client::new();
+        // no_proxy：拒连语义依赖「本地端口无人监听」；开发者 shell 常带
+        // http_proxy，环境代理会把拒连变成 502 响应，status 断言随之翻车
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         engine.probe_tick(Some(&http)).await;
         let detail = engine.live_detail("p5").unwrap();
         assert_eq!(detail.probes.len(), 1);
@@ -2041,7 +2050,7 @@ mod tests {
         assert_eq!(actions, vec!["start", "exit"]);
         assert_eq!(events.last().unwrap().detail.as_deref(), Some("exit 0"));
 
-        // spawn 失败：start 动作自带失败详情，crash 被 SPAWN_FAIL_PREFIX 抑制
+        // spawn 失败：start 动作自带失败详情，crash 按 fail_reason 抑制
         let mut bad = cfg("p7", "true");
         bad.path = "/nonexistent-dir".into();
         engine.add_project(bad).await.unwrap();

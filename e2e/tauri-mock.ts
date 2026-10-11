@@ -214,6 +214,8 @@ export function installTauriMock(state: MockState): void {
         return []
       case "set_locale":
         return null
+      case "get_locale":
+        return "zh"
       case "terminal_list":
         return {
           current: "Terminal",

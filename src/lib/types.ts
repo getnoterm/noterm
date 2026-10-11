@@ -38,12 +38,27 @@ export interface ProjectConfig {
   stacks?: StackInfo[]
 }
 
+/** 结构化失败归因码（引擎 FailReason 的 serde 形状）：单元变体 = snake 字符串，
+ *  带数据变体 = { crash_loop: { attempts } }。文案前端渲染（i18n failReason.*） */
+export type FailReason =
+  | "port_in_use"
+  | "missing_dependency"
+  | "command_not_found"
+  | "path_not_found"
+  | "permission_denied"
+  | "unexpected_exit"
+  | "spawn_failed"
+  | "repeated_exit"
+  | { crash_loop: { attempts: number } }
+
 /** 服务实时状态快照；seq 单调递增用于丢弃乱序事件 */
 export interface ServiceState {
   status: ServiceStatus
   pid?: number
   exit_code?: number
   message?: string
+  /** 结构化失败归因；message 此时是纯技术细节（exit code / OS 错误原文） */
+  fail_reason?: FailReason
   /** 最近一次进入 running 的 Unix 毫秒时间戳（运行时长推算用） */
   started_at_ms?: number
   seq: number

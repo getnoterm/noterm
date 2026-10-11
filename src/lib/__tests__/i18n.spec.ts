@@ -1,5 +1,19 @@
-import { beforeEach, describe, expect, it } from "vitest"
-import { __dicts, locale, setLocale, statusLabel, t } from "@/lib/i18n"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  __dicts,
+  failReasonText,
+  initI18n,
+  locale,
+  setLocale,
+  statusLabel,
+  t,
+  tError,
+} from "@/lib/i18n"
+
+// get_locale 走 mock：对账语义的单测不依赖真 Tauri 壳
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (cmd: string) => (cmd === "get_locale" ? "zh" : null)),
+}))
 
 beforeEach(() => {
   localStorage.clear()
@@ -63,5 +77,62 @@ describe("setLocale", () => {
     setLocale("zh")
     expect(localStorage.getItem("noterm.locale")).toBe("zh")
     expect(locale.value).toBe("zh")
+  })
+})
+
+describe("initI18n 启动对账", () => {
+  it("localStorage 与 Rust 持久化值分叉时，以后端为准并回写", async () => {
+    // 旧状态：前端存储为 en（曾以前端为权威反向推送），后端文件实为 zh
+    setLocale("en")
+    await initI18n()
+    expect(locale.value).toBe("zh")
+    expect(localStorage.getItem("noterm.locale")).toBe("zh")
+  })
+
+  it("两边一致时不产生多余写入路径，语言不变", async () => {
+    await initI18n()
+    expect(locale.value).toBe("zh")
+    expect(localStorage.getItem("noterm.locale")).toBe("zh")
+  })
+})
+
+describe("failReasonText 归因码本地化", () => {
+  it("单元码出文案，技术细节按语言习惯缀尾", () => {
+    expect(failReasonText({ fail_reason: "missing_dependency", message: "exit code 1" })).toBe(
+      "缺少依赖包，尝试重新安装依赖（如 npm install）（exit code 1）",
+    )
+  })
+
+  it("带数据码（crash_loop）插值次数", () => {
+    expect(
+      failReasonText({ fail_reason: { crash_loop: { attempts: 5 } }, message: "exit code 1" }),
+    ).toBe("连续快速崩溃 5 次，已停止自动重启（exit code 1）")
+  })
+
+  it("英文界面产出英文文案", () => {
+    setLocale("en")
+    expect(failReasonText({ fail_reason: "port_in_use", message: "exit code 1" })).toBe(
+      "Port is already in use — another instance may be running (exit code 1)",
+    )
+    setLocale("zh")
+  })
+
+  it("无码回落原始 message（旧快照兼容）", () => {
+    expect(failReasonText({ fail_reason: undefined, message: "exit 9" })).toBe("exit 9")
+    expect(failReasonText({ fail_reason: undefined, message: undefined })).toBeNull()
+  })
+})
+
+describe("tError 命令错误码本地化", () => {
+  it("CmdError 按码出文案，detail 进插值", () => {
+    expect(tError({ code: "spawn_failed", detail: "No such file or directory (os error 2)" })).toBe(
+      "启动失败：No such file or directory (os error 2)，请检查路径与命令是否正确",
+    )
+  })
+
+  it("未知码回落 detail；字符串错误原样透传", () => {
+    expect(tError({ code: "mystery", detail: "boom" })).toBe("boom")
+    expect(tError("旧版字符串错误")).toBe("旧版字符串错误")
+    expect(tError(undefined)).toBe("undefined")
   })
 })

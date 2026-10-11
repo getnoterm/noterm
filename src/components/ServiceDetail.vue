@@ -20,7 +20,7 @@ import DetailLiveRail from "@/components/DetailLiveRail.vue"
 import SegGroup from "@/components/SegGroup.vue"
 import StatusBadge from "@/components/StatusBadge.vue"
 import { cliSourceMeta } from "@/lib/cliSources"
-import { t } from "@/lib/i18n"
+import { failReasonText, t } from "@/lib/i18n"
 import { openExternal } from "@/lib/opener"
 import { stackBg, stackColor } from "@/lib/stacks"
 import type { ServiceSnapshot } from "@/lib/types"
@@ -156,13 +156,15 @@ const startTime = computed(() => {
   return startedAt ? formatDateTime(startedAt) : null
 })
 
-// 错误行的复制内容 = 界面所见全部：人话归因 + 原始 exit code（各占一行）
-const errorCopyText = computed(() => {
+// 错误块：人话归因（fail_reason 码本地化）+ 技术细节单独成行（exit code /
+// OS 错误原文）——两者不重复；复制内容 = 界面所见全部（排查直接贴给 Agent）
+const errorHuman = computed(() => failReasonText(props.snapshot.state, { withDetail: false }))
+const errorTech = computed(() => {
   const s = props.snapshot.state
-  const lines = [s.message ?? ""]
-  if (s.exit_code != null && s.exit_code !== 0) lines.push(`exit ${s.exit_code}`)
-  return lines.filter(Boolean).join("\n")
+  if (s.exit_code != null && s.exit_code !== 0) return `exit ${s.exit_code}`
+  return s.message && s.fail_reason ? s.message : null
 })
+const errorCopyText = computed(() => [errorHuman.value, errorTech.value].filter(Boolean).join("\n"))
 
 // 复制走 Tauri 剪贴板插件（WKWebView 无可靠 navigator.clipboard）；
 // 成功反馈由各复制点就地呈现（图标/对勾），失败才记日志或 toast
@@ -331,12 +333,9 @@ const breakablePath = computed(() =>
                （访问入口/启动命令/项目路径）.wide 跨列收尾；状态在页头徽章已说，
                表内不重复 -->
           <div data-parity="detail-fgrid" class="fgrid">
-            <!-- 错误整块（wide 收头）：人话归因 + 原始 exit code，点击复制
-                 （排查时直接贴给 Agent / 同事） -->
-            <div
-              v-if="snapshot.state.status === 'error' && snapshot.state.message"
-              class="fcell wide"
-            >
+            <!-- 错误整块（wide 收头）：本地化归因 + 技术细节（exit code /
+                 OS 错误原文）各一行，点击复制（排查时直接贴给 Agent / 同事） -->
+            <div v-if="errorHuman" class="fcell wide">
               <small>{{ t("detail.errorLabel") }}</small>
               <CopyValue
                 :text="errorCopyText"
@@ -344,13 +343,13 @@ const breakablePath = computed(() =>
                 class="block w-fit min-w-0"
               >
                 <span class="block font-medium text-status-error-deep">
-                  {{ snapshot.state.message }}
+                  {{ errorHuman }}
                 </span>
                 <span
-                  v-if="snapshot.state.exit_code != null && snapshot.state.exit_code !== 0"
+                  v-if="errorTech"
                   class="font-mono text-[11.5px] text-status-error-deep"
                 >
-                  exit {{ snapshot.state.exit_code }}
+                  {{ errorTech }}
                 </span>
               </CopyValue>
             </div>

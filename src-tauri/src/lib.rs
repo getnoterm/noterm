@@ -4,7 +4,8 @@
 //! `noterm-mcp` 将作为瘦客户端经本地 HTTP 与本实例对话）。
 
 use noterm_engine::{
-    DetectedCommand, Engine, LiveDetail, LogLine, ProjectConfig, ServiceSnapshot, ServiceState,
+    DetectedCommand, Engine, EngineError, LiveDetail, LogLine, ProjectConfig, ServiceSnapshot,
+    ServiceState,
 };
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
@@ -44,7 +45,47 @@ fn engine_of(state: &tauri::State<'_, Mutex<AppState>>) -> Arc<Engine> {
         .clone()
 }
 
-type CmdResult<T> = Result<T, String>;
+/// 命令层结构化错误：code = 封闭机器码（前端 i18n 键 errors.<code>），
+/// detail = 技术细节供 `{detail}` 插值。前端据此本地化 toast/错误条，
+/// 不再把引擎中文串直接铺进英文界面（2026-10-11 错误码裁定）。
+/// HTTP/MCP 侧不受影响（server 仍返回 Display 人话，Agent 口径不变）。
+#[derive(serde::Serialize)]
+pub struct CmdError {
+    pub code: String,
+    pub detail: String,
+}
+
+impl CmdError {
+    fn raw(detail: impl Into<String>) -> Self {
+        Self {
+            code: "internal".into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+impl From<EngineError> for CmdError {
+    fn from(e: EngineError) -> Self {
+        Self {
+            code: e.code().into(),
+            detail: e.detail(),
+        }
+    }
+}
+
+impl From<String> for CmdError {
+    fn from(s: String) -> Self {
+        Self::raw(s)
+    }
+}
+
+impl From<&str> for CmdError {
+    fn from(s: &str) -> Self {
+        Self::raw(s)
+    }
+}
+
+type CmdResult<T> = Result<T, CmdError>;
 
 #[tauri::command]
 fn engine_info() -> String {
@@ -111,7 +152,7 @@ async fn add_project(
     engine_of(&state)
         .add_project(config)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -122,7 +163,7 @@ async fn update_project(
     engine_of(&state)
         .update_project(config)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -130,7 +171,7 @@ async fn remove_project(state: tauri::State<'_, Mutex<AppState>>, id: String) ->
     engine_of(&state)
         .remove_project(&id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -141,7 +182,7 @@ async fn start_service(
     engine_of(&state)
         .start(&id, noterm_engine::Actor::Gui)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -152,7 +193,7 @@ async fn stop_service(
     engine_of(&state)
         .stop(&id, noterm_engine::Actor::Gui)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -163,16 +204,14 @@ async fn restart_service(
     engine_of(&state)
         .restart(&id, noterm_engine::Actor::Gui)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 /// 详情页右栏实时体检回填：资源采样环 / 进程树 / 探活环 / 动态事件。
 /// 历史归引擎持有，前端按 3s 轮询同一命令，切页签不丢曲线
 #[tauri::command]
 fn live_detail(state: tauri::State<'_, Mutex<AppState>>, id: String) -> CmdResult<LiveDetail> {
-    engine_of(&state)
-        .live_detail(&id)
-        .map_err(|e| e.to_string())
+    engine_of(&state).live_detail(&id).map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -182,7 +221,7 @@ fn clear_project_logs(
 ) -> CmdResult<()> {
     engine_of(&state)
         .clear_logs(&project_id)
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 #[tauri::command]
@@ -193,7 +232,7 @@ fn tail_logs(
 ) -> CmdResult<Vec<LogLine>> {
     engine_of(&state)
         .tail_logs(&id, n as usize)
-        .map_err(|e| e.to_string())
+        .map_err(CmdError::from)
 }
 
 /// 拖拽落点校验：路径是否为目录
@@ -226,7 +265,8 @@ fn mcp_info(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> 
         Some(p) if p.is_file() => (p.to_string_lossy().to_string(), true),
         _ => (fallback, false),
     };
-    let token = noterm_server::load_or_create_token(&s.token_path).map_err(|e| e.to_string())?;
+    let token = noterm_server::load_or_create_token(&s.token_path)
+        .map_err(|e| CmdError::raw(e.to_string()))?;
     Ok(McpInfo {
         port: s.api_port,
         token,
@@ -311,8 +351,10 @@ fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
         .ok_or_else(|| "设置窗口未初始化".to_string())?;
     // 最小化状态下 show/set_focus 不还原图标——先 unminimize 才能唤回窗口
     let _ = window.unminimize();
-    window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())?;
+    window.show().map_err(|e| CmdError::raw(e.to_string()))?;
+    window
+        .set_focus()
+        .map_err(|e| CmdError::raw(e.to_string()))?;
     Ok(())
 }
 
@@ -325,8 +367,11 @@ fn set_locale(
 ) -> CmdResult<()> {
     // 目前仅中英两语；未知值归一到中文
     let locale = if locale == "en" { "en" } else { "zh" }.to_string();
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::write(data_dir.join("locale"), &locale).map_err(|e| e.to_string())?;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::raw(e.to_string()))?;
+    std::fs::write(data_dir.join("locale"), &locale).map_err(|e| CmdError::raw(e.to_string()))?;
     state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -334,9 +379,21 @@ fn set_locale(
         .clone_from(&locale);
     // 文案跟随语言的有两处：托盘菜单 + 系统菜单栏（App/View 组自定义项）。
     // 只重建托盘会让菜单栏滞留在旧语言直到重启
-    tray::rebuild(&app).map_err(|e| e.to_string())?;
-    menu::build_and_set(&app, &locale).map_err(|e| e.to_string())?;
+    tray::rebuild(&app).map_err(|e| CmdError::raw(e.to_string()))?;
+    menu::build_and_set(&app, &locale).map_err(|e| CmdError::raw(e.to_string()))?;
     Ok(())
+}
+
+/// 当前持久化的 UI 语言。前端启动时读回对账（i18n.ts initI18n）：本文件是
+/// 唯一权威，localStorage 只作首绘缓存——前端不再反向推送，两处存储不会
+/// 各说各话（菜单栏语言与界面语言分叉，2026-10-11 实录）
+#[tauri::command]
+fn get_locale(state: tauri::State<'_, Mutex<AppState>>) -> String {
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .locale
+        .clone()
 }
 
 /// 某工具最近一次动作的输出留档（详情页「动作输出」卡冷开时补齐）
@@ -376,7 +433,9 @@ fn terminal_list(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>
 async fn terminal_open(state: tauri::State<'_, Mutex<AppState>>, dir: String) -> CmdResult<()> {
     // 存档里的终端可能已卸载：执行时再归一一次，未知值回落 Terminal
     let term = terminal::normalize(&state.lock().unwrap_or_else(|e| e.into_inner()).terminal);
-    terminal::open_in(&term, std::path::Path::new(&dir)).await
+    terminal::open_in(&term, std::path::Path::new(&dir))
+        .await
+        .map_err(CmdError::from)
 }
 
 /// 设置默认终端（持久化 app-data/terminal，立即生效；未知 id 拒绝）
@@ -387,10 +446,14 @@ fn terminal_set_default(
     terminal_id: String,
 ) -> CmdResult<()> {
     if !terminal::is_known(&terminal_id) {
-        return Err(format!("未知终端：{terminal_id}"));
+        return Err(CmdError::raw(format!("未知终端：{terminal_id}")));
     }
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::write(data_dir.join("terminal"), &terminal_id).map_err(|e| e.to_string())?;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::raw(e.to_string()))?;
+    std::fs::write(data_dir.join("terminal"), &terminal_id)
+        .map_err(|e| CmdError::raw(e.to_string()))?;
     state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -976,6 +1039,7 @@ pub fn run() {
             mcp_info,
             open_settings,
             set_locale,
+            get_locale,
             terminal_list,
             terminal_open,
             terminal_set_default,

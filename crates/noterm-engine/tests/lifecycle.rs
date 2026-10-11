@@ -311,11 +311,10 @@ async fn on_failure_policy_restarts_until_budget_exhausted() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let st = engine.state_of(&id).unwrap();
-        if st
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("已停止自动重启"))
-        {
+        if matches!(
+            st.fail_reason,
+            Some(noterm_engine::types::FailReason::CrashLoop { .. })
+        ) {
             assert_eq!(st.status, ServiceStatus::Error);
             break;
         }
@@ -362,11 +361,7 @@ async fn always_policy_restarts_clean_exit_but_gives_up_on_loop() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let st = engine.state_of(&id).unwrap();
-        if st
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("已停止自动重启"))
-        {
+        if st.fail_reason == Some(noterm_engine::types::FailReason::RepeatedExit) {
             assert_eq!(st.status, ServiceStatus::Stopped);
             break;
         }

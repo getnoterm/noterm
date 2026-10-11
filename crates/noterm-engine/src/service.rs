@@ -36,10 +36,6 @@ pub const MAX_FAST_RESTARTS: u32 = 5;
 /// 端口探测兜底的延迟：进入 Running 后等这么久再扫监听端口（给服务留启动时间）
 pub const LISTEN_PROBE_DELAY_MS: u64 = 3000;
 
-/// spawn 失败消息的固定前缀（launch_session 人话归因）：审计侧据此把
-/// "启动即失败"与"运行中崩溃"区分开——前者由 start 动作自带失败详情，不另记崩溃
-pub const SPAWN_FAIL_PREFIX: &str = "无法启动";
-
 /// 每个服务的共享控制块
 pub struct Managed {
     pub config: StdMutex<ProjectConfig>,
@@ -135,12 +131,14 @@ impl Managed {
         pid: Option<u32>,
         exit_code: Option<i32>,
         message: Option<String>,
+        fail_reason: Option<crate::types::FailReason>,
     ) -> ServiceState {
         ServiceState {
             status,
             pid,
             exit_code,
             message,
+            fail_reason,
             started_at_ms: if status == ServiceStatus::Running {
                 Some(now_ms())
             } else {
@@ -461,6 +459,7 @@ pub async fn start_service(
             None,
             None,
             Some(cfg.command.clone()),
+            None,
         ),
     );
 
@@ -501,7 +500,7 @@ pub async fn start_service(
                 publish(
                     &events,
                     &mgmt,
-                    mgmt.build_state(ServiceStatus::Stopped, None, None, None),
+                    mgmt.build_state(ServiceStatus::Stopped, None, None, None, None),
                 );
                 return;
             }
@@ -511,12 +510,15 @@ pub async fn start_service(
             } else {
                 ServiceStatus::Error
             };
-            let base_message = (status == ServiceStatus::Error).then(|| {
-                let code = code.unwrap_or(-1);
-                match humanize_exit_reason(&mgmt.ring.last_n(40)) {
-                    Some(reason) => format!("{reason}（exit code {code}）"),
-                    None => format!("进程意外退出（exit code {code}）"),
-                }
+            // 归因只出码（FailReason），message 降为纯技术细节（exit code）——
+            // 文案由前端按码渲染，引擎不再产出任何界面语言
+            let base = (status == ServiceStatus::Error).then(|| {
+                let fail = humanize_exit_reason(&mgmt.ring.last_n(40))
+                    .unwrap_or(crate::types::FailReason::UnexpectedExit);
+                (
+                    Some(format!("exit code {}", code.unwrap_or(-1))),
+                    Some(fail),
+                )
             });
 
             // 连崩预算：存活足够久（>= FAST_CRASH_WINDOW_MS）的退出把计数清零重新计
@@ -539,19 +541,22 @@ pub async fn start_service(
             };
             let gave_up = eligible && streak > MAX_FAST_RESTARTS;
 
-            let message = if gave_up {
-                Some(if status == ServiceStatus::Error {
-                    format!("连续快速崩溃 {streak} 次，已停止自动重启")
-                } else {
-                    "服务反复自行退出，已停止自动重启".to_string()
-                })
+            let (message, fail_reason) = if gave_up {
+                (
+                    Some(format!("exit code {}", code.unwrap_or(-1))),
+                    Some(if status == ServiceStatus::Error {
+                        crate::types::FailReason::CrashLoop { attempts: streak }
+                    } else {
+                        crate::types::FailReason::RepeatedExit
+                    }),
+                )
             } else {
-                base_message
+                base.unwrap_or((None, None))
             };
             publish(
                 &events,
                 &mgmt,
-                mgmt.build_state(status, None, code, message),
+                mgmt.build_state(status, None, code, message, fail_reason),
             );
 
             if !eligible || gave_up {
@@ -618,13 +623,18 @@ async fn launch_session(
         .process_group(0);
 
     let mut child = cmd.spawn().map_err(|e| {
-        let msg = format!(
-            "{SPAWN_FAIL_PREFIX}「{}」：{}（检查路径与命令是否正确）",
-            cfg.name, e
+        // 状态侧只出码 + 技术原文（卡片文案由前端按 FailReason 渲染）；
+        // 时间线的 start 动作详情来自 EngineError::Spawn 的 Display
+        //（中文前缀 + OS 错误原文），产品人话口径不受界面语言影响
+        let st = managed.build_state(
+            ServiceStatus::Error,
+            None,
+            None,
+            Some(e.to_string()),
+            Some(crate::types::FailReason::from_io(&e)),
         );
-        let st = managed.build_state(ServiceStatus::Error, None, None, Some(msg.clone()));
         publish(events_tx, managed, st);
-        EngineError::Spawn(msg)
+        EngineError::Spawn(e.to_string())
     })?;
 
     let pid = child
@@ -664,7 +674,7 @@ async fn launch_session(
         format!("$ {}", cfg.command),
     );
 
-    let running_state = managed.build_state(ServiceStatus::Running, Some(pid), None, None);
+    let running_state = managed.build_state(ServiceStatus::Running, Some(pid), None, None, None);
     publish(events_tx, managed, running_state.clone());
 
     // 端口探测兜底：延迟一次扫描，静默服务的访问入口也能被看到
@@ -724,7 +734,7 @@ pub async fn stop_service(
         publish(
             events_tx,
             managed,
-            managed.build_state(ServiceStatus::Stopped, None, None, None),
+            managed.build_state(ServiceStatus::Stopped, None, None, None, None),
         );
         return Ok(managed.current_state());
     }
@@ -794,40 +804,27 @@ pub(crate) async fn halt_service(m: &Managed, grace: Duration) {
     }
 }
 
-/// 常见启动故障的人话归因：扫描退出前的输出尾部，命中已知模式给一句可懂的原因。
-/// 只做有把握的推断（与人话状态同一原则）；未命中返回 None，回落原始 exit code 文案。
-/// 文案为中文——引擎侧人话口径（对应 ServiceStatus::human_label）不随前端 locale 变化。
-fn humanize_exit_reason(lines: &[crate::types::LogLine]) -> Option<&'static str> {
-    const PATTERNS: &[(&str, &str)] = &[
-        ("eaddrinuse", "端口已被其他程序占用，可能有另一个实例在运行"),
-        (
-            "address already in use",
-            "端口已被其他程序占用，可能有另一个实例在运行",
-        ),
-        (
-            "cannot find module",
-            "缺少依赖包，尝试重新安装依赖（如 npm install）",
-        ),
-        (
-            "command not found",
-            "命令不存在，请检查启动命令是否拼写正确",
-        ),
-        (
-            "no such file or directory",
-            "命令或文件不存在，请检查启动命令与路径",
-        ),
-        ("enoent", "命令或文件不存在，请检查启动命令与路径"),
-        (
-            "permission denied",
-            "权限不足，检查文件是否可执行（chmod +x）",
-        ),
-        ("eacces", "权限不足，检查文件是否可执行（chmod +x）"),
+/// 常见启动故障的人话归因：扫描退出前的输出尾部，命中已知模式给出结构化
+/// 归因码（[`crate::types::FailReason`]）。只做有把握的推断（与人话状态同一
+/// 原则）；未命中返回 None，由调用方落 UnexpectedExit。引擎不出文案——
+/// 文案随界面语言在前端 i18n（2026-10-11 裁定）。
+fn humanize_exit_reason(lines: &[crate::types::LogLine]) -> Option<crate::types::FailReason> {
+    use crate::types::FailReason;
+    const PATTERNS: &[(&str, FailReason)] = &[
+        ("eaddrinuse", FailReason::PortInUse),
+        ("address already in use", FailReason::PortInUse),
+        ("cannot find module", FailReason::MissingDependency),
+        ("command not found", FailReason::CommandNotFound),
+        ("no such file or directory", FailReason::PathNotFound),
+        ("enoent", FailReason::PathNotFound),
+        ("permission denied", FailReason::PermissionDenied),
+        ("eacces", FailReason::PermissionDenied),
     ];
     for line in lines.iter().rev() {
         let lower = line.text.to_lowercase();
         for (pat, reason) in PATTERNS {
             if lower.contains(pat) {
-                return Some(reason);
+                return Some(reason.clone());
             }
         }
     }
@@ -857,7 +854,7 @@ mod tests {
 
     mod humanize {
         use super::super::humanize_exit_reason;
-        use crate::types::{LogLine, LogStream};
+        use crate::types::{FailReason, LogLine, LogStream};
 
         fn line(text: &str) -> LogLine {
             LogLine {
@@ -873,14 +870,16 @@ mod tests {
             let lines = vec![line(
                 "Error: listen EADDRINUSE: address already in use :7700",
             )];
-            assert_eq!(
-                humanize_exit_reason(&lines),
-                Some("端口已被其他程序占用，可能有另一个实例在运行")
-            );
+            assert_eq!(humanize_exit_reason(&lines), Some(FailReason::PortInUse));
             let lines = vec![line("/bin/sh: npm: command not found")];
             assert_eq!(
                 humanize_exit_reason(&lines),
-                Some("命令不存在，请检查启动命令是否拼写正确")
+                Some(FailReason::CommandNotFound)
+            );
+            let lines = vec![line("Error: Cannot find module 'express'")];
+            assert_eq!(
+                humanize_exit_reason(&lines),
+                Some(FailReason::MissingDependency)
             );
         }
 
@@ -891,12 +890,22 @@ mod tests {
                 line("warning: open config: No such file or directory"),
                 line("panic: bind EADDRINUSE 0.0.0.0:8080"),
             ];
-            assert_eq!(
-                humanize_exit_reason(&lines),
-                Some("端口已被其他程序占用，可能有另一个实例在运行")
-            );
+            assert_eq!(humanize_exit_reason(&lines), Some(FailReason::PortInUse));
             assert_eq!(humanize_exit_reason(&[line("clean shutdown log")]), None);
             assert_eq!(humanize_exit_reason(&[]), None);
+        }
+
+        #[test]
+        fn io_errors_fall_to_spawn_failed() {
+            use std::io::ErrorKind;
+            assert_eq!(
+                FailReason::from_io(&std::io::Error::from(ErrorKind::NotFound)),
+                FailReason::SpawnFailed
+            );
+            assert_eq!(
+                FailReason::from_io(&std::io::Error::from(ErrorKind::Other)),
+                FailReason::SpawnFailed
+            );
         }
     }
 }

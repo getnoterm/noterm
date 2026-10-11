@@ -81,6 +81,42 @@ pub struct ProjectConfig {
     pub stacks: Vec<crate::stacks::StackInfo>,
 }
 
+/// 启动失败 / 异常退出的人话归因码（封闭集合）。引擎只出码不出文案——
+/// 文案随界面语言由前端 i18n 渲染（2026-10-11 裁定，替代引擎中文人话口径，
+/// 根治英文界面的中英混排）。serde 形状：单元变体 = "port_in_use" 字符串，
+/// 带数据变体 = {"crash_loop":{"attempts":5}}。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailReason {
+    /// 端口被占用（eaddrinuse / address already in use）
+    PortInUse,
+    /// 缺少依赖包（cannot find module）
+    MissingDependency,
+    /// 命令不存在（command not found）
+    CommandNotFound,
+    /// 命令或路径不存在（enoent / no such file or directory）
+    PathNotFound,
+    /// 权限不足（eacces / permission denied）
+    PermissionDenied,
+    /// 非零退出但无法归因（技术细节走 message：exit code N）
+    UnexpectedExit,
+    /// spawn 即失败（message = OS 错误原文）
+    SpawnFailed,
+    /// 连续快速崩溃，自动重启放弃（attempts = 连崩次数）
+    CrashLoop { attempts: u32 },
+    /// 反复自行退出，自动重启放弃
+    RepeatedExit,
+}
+
+impl FailReason {
+    /// spawn 的 io 错误统一落 SpawnFailed：OS 错误原文（message）本身可读，
+    /// 细归因的价值在运行时日志侧（humanize 的模式匹配）；单一代码也让
+    /// 审计侧「spawn 即失败不另记崩溃」的判定保持精确
+    pub fn from_io(_e: &std::io::Error) -> Self {
+        Self::SpawnFailed
+    }
+}
+
 /// 单个服务的实时状态快照。`seq` 单调递增，用于丢弃乱序事件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceState {
@@ -91,6 +127,10 @@ pub struct ServiceState {
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 结构化失败归因（见 [`FailReason`]）；None = 无失败语境。
+    /// message 此时是纯技术细节（exit code / OS 错误原文），文案由前端按码渲染
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<FailReason>,
     /// 最近一次进入 Running 的 Unix 毫秒时间戳；运行时长由消费方推算。
     /// 非 Running 状态一律为 None（时长失去意义）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +145,7 @@ impl ServiceState {
             pid: None,
             exit_code: None,
             message: None,
+            fail_reason: None,
             started_at_ms: None,
             seq: 0,
         }

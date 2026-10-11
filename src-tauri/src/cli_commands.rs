@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use noterm_engine::{CliSnapshot, CliUserPatch};
 
-use crate::{AppState, CmdResult, engine_of};
+use crate::{AppState, CmdError, CmdResult, engine_of};
 
 /// 清单快照（含人工层合并与状态计算；前端不再自算状态）
 #[tauri::command]
@@ -67,7 +67,7 @@ pub fn cli_set_user(
     if engine_of(&state).cli_set_user(&key, patch) {
         Ok(())
     } else {
-        Err("工具不存在，可能已被卸载".to_string())
+        Err("工具不存在，可能已被卸载".into())
     }
 }
 
@@ -86,8 +86,8 @@ pub async fn cli_fetch_help(
     });
     match rx.await {
         Ok(Ok(cmds)) => Ok(cmds),
-        Ok(Err(msg)) => Err(msg),
-        Err(_) => Err("帮助获取任务意外终止".to_string()),
+        Ok(Err(msg)) => Err(msg.into()),
+        Err(_) => Err("帮助获取任务意外终止".into()),
     }
 }
 
@@ -105,7 +105,7 @@ pub async fn cli_run_action(
         "update" => noterm_engine::cli::action::CliAction::Update,
         "uninstall" => noterm_engine::cli::action::CliAction::Uninstall,
         "remove" => noterm_engine::cli::action::CliAction::Remove,
-        other => return Err(format!("未知动作：{other}")),
+        other => return Err(CmdError::raw(format!("未知动作：{other}"))),
     };
     let engine = engine_of(&state);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -116,8 +116,8 @@ pub async fn cli_run_action(
     });
     match rx.await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(msg)) => Err(msg),
-        Err(_) => Err("动作任务意外终止".to_string()),
+        Ok(Err(msg)) => Err(msg.into()),
+        Err(_) => Err("动作任务意外终止".into()),
     }
 }
 
@@ -133,7 +133,7 @@ pub async fn cli_run_user_command(
     let check = match kind.as_str() {
         "check" => true,
         "update" => false,
-        other => return Err(format!("未知命令类型：{other}")),
+        other => return Err(CmdError::raw(format!("未知命令类型：{other}"))),
     };
     let engine = engine_of(&state);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -144,7 +144,7 @@ pub async fn cli_run_user_command(
     });
     match rx.await {
         Ok(Ok(result)) => Ok(result),
-        Ok(Err(msg)) => Err(msg),
-        Err(_) => Err("命令任务意外终止".to_string()),
+        Ok(Err(msg)) => Err(msg.into()),
+        Err(_) => Err("命令任务意外终止".into()),
     }
 }

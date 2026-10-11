@@ -21,7 +21,7 @@ import ToastHost from "@/components/ToastHost.vue"
 import { CLI_SOURCE_GROUP_ORDER, cliSourceMeta } from "@/lib/cliSources"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
-import { initI18n, t } from "@/lib/i18n"
+import { initI18n, t, tError } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import type { ProjectConfig, ServiceSnapshot, SubprojectCandidate } from "@/lib/types"
@@ -406,7 +406,7 @@ async function handleSubmit(form: AddProjectForm) {
     subPick.value = null
   } catch (e) {
     // 原始错误保留技术细节，但给非技术用户一句可懂的前缀
-    dialogError.value = t("app.actionFailed", { action: verb, error: String(e) })
+    dialogError.value = t("app.actionFailed", { action: verb, error: tError(e) })
   } finally {
     dialogSubmitting.value = false
   }
@@ -462,7 +462,7 @@ async function requestDeleteIds(ids: string[]) {
       await projects.remove(id)
       if (activeId.value === id) closeDetail()
     } catch (e) {
-      notify("error", t("app.logRemoveFailed", { error: String(e) }))
+      notify("error", t("app.logRemoveFailed", { error: tError(e) }))
     }
   }
   clearSelection()
@@ -580,7 +580,7 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
     logs.push(id, "error", String(e))
     if (key === "copy" || key === "terminal") {
       toasts.push(
-        t("app.actionFailed", { action: ctxActionLabels[key]?.() ?? key, error: String(e) }),
+        t("app.actionFailed", { action: ctxActionLabels[key]?.() ?? key, error: tError(e) }),
         "error",
       )
     }
@@ -639,7 +639,7 @@ async function openDetailTerminal() {
   try {
     await api.terminalOpen(path)
   } catch (e) {
-    toasts.push(String(e), "error")
+    toasts.push(tError(e), "error")
   }
 }
 
@@ -667,13 +667,14 @@ async function requestDeleteDetail() {
       closeDetail()
       systemLog(logs, "info", t("app.logRemoved"))
     } catch (e) {
-      notify("error", t("app.logRemoveFailed", { error: String(e) }))
+      notify("error", t("app.logRemoveFailed", { error: tError(e) }))
     }
   }
 }
 
 onMounted(async () => {
-  initI18n()
+  // 语言对账（Rust 持久化值为权威）不阻塞挂载：分叉时响应式翻转即可
+  void initI18n()
   await Promise.all([projects.init(), logs.init(), clitools.init()])
   // 启动回填：把各项目持久化的历史日志拉进内存（引擎已从日志文件加载进环）
   await logs.loadRecent(projects.snapshots.map((s) => s.config.id))

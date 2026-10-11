@@ -1,5 +1,16 @@
 import { defineConfig } from "@playwright/test"
 
+// webServer 就绪探测只打 localhost，显式加入 no_proxy 豁免：带凭据的
+// http_proxy（如本机 stargate）会把探测请求劫持成 407，永远等不到 200
+// （2026-10-11 实录：407 循环到 120s 超时，服务本身毫秒级应答）。playwright
+// 只认小写 no_proxy 且先于一切网络逻辑读环境——必须在 defineConfig 前生效
+process.env.no_proxy = [
+  ...new Set(["localhost", "127.0.0.1", "::1", ...(process.env.no_proxy?.split(",") ?? [])]),
+]
+  .map((s) => s.trim())
+  .filter(Boolean)
+  .join(",")
+
 /**
  * E2E：真实前端产物 + mock IPC 跑在 headless Chromium（不占前台、不弹窗口）。
  * webServer 走 `vite preview` 伺服**构建产物**——dev server 会保留模板注释

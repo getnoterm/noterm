@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ExternalLink, Loader2, Play, Square } from "@lucide/vue"
 import { computed, ref } from "vue"
-import { statusLabel, t } from "@/lib/i18n"
+import { failReasonText, statusLabel, t } from "@/lib/i18n"
 import { openExternal } from "@/lib/opener"
 import type { ServiceSnapshot } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
@@ -78,7 +78,7 @@ const uptime = computed(() => {
  *  空时占位保持行高稳定 */
 const nameSub = computed(() => {
   if (props.snapshot.state.status === "error") {
-    const text = props.snapshot.state.message ?? ""
+    const text = failReasonText(props.snapshot.state) ?? ""
     if (text) return { text: t("common.startFailedPrefix", { message: text }), error: true }
   }
   const note = props.snapshot.config.note ?? ""

@@ -69,8 +69,10 @@ impl ApiClient {
         Self {
             base: format!("http://127.0.0.1:{port}"),
             token,
+            // 引擎 API 恒在 127.0.0.1：禁环境代理，http_proxy 会劫持回环请求
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
+                .no_proxy()
                 .build()
                 .expect("reqwest client"),
         }

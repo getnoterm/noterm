@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { emit, listen } from "@tauri-apps/api/event"
 import { ref } from "vue"
-import type { ServiceStatus } from "@/lib/types"
+import type { FailReason, ServiceState, ServiceStatus } from "@/lib/types"
 
 /**
  * 轻量 i18n：无框架依赖的字典 + 响应式 locale。
@@ -282,6 +282,28 @@ const zh = {
     pathRequired: "请填写项目路径",
     commandRequired: "请填写启动命令",
     urlFormat: "访问入口需以 http:// 或 https:// 开头",
+    // 引擎命令层错误码（CmdError.code；display 文案随界面语言）
+    projectNotFound: "项目不存在：{detail}",
+    projectExists: "项目 id 已存在：{detail}",
+    alreadyRunning: "服务已在运行",
+    notRunning: "服务未在运行",
+    starting: "服务正在启动中，请稍候",
+    spawnFailed: "启动失败：{detail}，请检查路径与命令是否正确",
+    ioError: "IO 错误：{detail}",
+    configError: "配置解析错误：{detail}",
+    internal: "{detail}",
+  },
+  // 服务失败归因码（引擎 FailReason → 前端文案；码表见 types.rs）
+  failReason: {
+    portInUse: "端口已被其他程序占用，可能有另一个实例在运行",
+    missingDependency: "缺少依赖包，尝试重新安装依赖（如 npm install）",
+    commandNotFound: "命令不存在，请检查启动命令是否拼写正确",
+    pathNotFound: "命令或文件不存在，请检查启动命令与路径",
+    permissionDenied: "权限不足，检查文件是否可执行（chmod +x）",
+    unexpectedExit: "进程意外退出",
+    spawnFailed: "无法启动",
+    repeatedExit: "服务反复自行退出，已停止自动重启",
+    crashLoop: "连续快速崩溃 {attempts} 次，已停止自动重启",
   },
   cli: {
     sectionTools: "工具",
@@ -675,6 +697,24 @@ const en: Record<MessageKey, string> = {
   "errors.pathRequired": "Path is required",
   "errors.commandRequired": "Command is required",
   "errors.urlFormat": "URL must start with http:// or https://",
+  "errors.projectNotFound": "Project not found: {detail}",
+  "errors.projectExists": "Project id already exists: {detail}",
+  "errors.alreadyRunning": "Service is already running",
+  "errors.notRunning": "Service is not running",
+  "errors.starting": "Service is starting, please wait",
+  "errors.spawnFailed": "Failed to start: {detail} — check the path and command",
+  "errors.ioError": "IO error: {detail}",
+  "errors.configError": "Config parse error: {detail}",
+  "errors.internal": "{detail}",
+  "failReason.portInUse": "Port is already in use — another instance may be running",
+  "failReason.missingDependency": "Missing dependencies — try reinstalling them (e.g. npm install)",
+  "failReason.commandNotFound": "Command not found — check the start command for typos",
+  "failReason.pathNotFound": "Command or file not found — check the start command and path",
+  "failReason.permissionDenied": "Permission denied — make the file executable (chmod +x)",
+  "failReason.unexpectedExit": "Process exited unexpectedly",
+  "failReason.spawnFailed": "Failed to start",
+  "failReason.repeatedExit": "Service keeps exiting on its own — auto-restart gave up",
+  "failReason.crashLoop": "Crashed {attempts} times in quick succession — auto-restart gave up",
   "cli.sectionTools": "Tools",
   "cli.navAll": "All tools",
   "cli.navUpdatable": "Updatable",
@@ -863,6 +903,60 @@ export function statusLabel(status: ServiceStatus): string {
   return t(`status.${status}`)
 }
 
+/** 归因码 → i18n 键段（引擎 snake_case → 词典 camelCase） */
+const FAIL_REASON_KEY: Record<
+  Exclude<FailReason, { crash_loop: { attempts: number } }>,
+  | "portInUse"
+  | "missingDependency"
+  | "commandNotFound"
+  | "pathNotFound"
+  | "permissionDenied"
+  | "unexpectedExit"
+  | "spawnFailed"
+  | "repeatedExit"
+> = {
+  port_in_use: "portInUse",
+  missing_dependency: "missingDependency",
+  command_not_found: "commandNotFound",
+  path_not_found: "pathNotFound",
+  permission_denied: "permissionDenied",
+  unexpected_exit: "unexpectedExit",
+  spawn_failed: "spawnFailed",
+  repeated_exit: "repeatedExit",
+}
+
+/** 失败归因的人话文案：按 fail_reason 码本地化，技术细节（exit code /
+ *  OS 错误原文）按语言习惯以括号缀尾。无码时回落原始 message（旧快照兼容） */
+export function failReasonText(
+  state: Pick<ServiceState, "fail_reason" | "message">,
+  opts?: { withDetail?: boolean },
+): string | null {
+  const fr = state.fail_reason
+  if (!fr) return state.message ?? null
+  const key = typeof fr === "string" ? FAIL_REASON_KEY[fr] : "crashLoop"
+  const params = typeof fr === "string" ? undefined : { attempts: fr.crash_loop.attempts }
+  const text = t(`failReason.${key}`, params)
+  const detail = state.message
+  if (!detail || opts?.withDetail === false) return text
+  return locale.value === "en" ? `${text} (${detail})` : `${text}（${detail}）`
+}
+
+/** 命令层错误（CmdError {code, detail}）→ 人话：按 errors.<code> 本地化，
+ *  未知码/旧字符串原样回落（日志通道与技术细节不做翻译） */
+export function tError(e: unknown): string {
+  if (e && typeof e === "object" && "code" in e) {
+    const { code, detail } = e as { code: string; detail?: string }
+    // 引擎码是 snake_case，词典键是 camelCase，此处转换
+    const camel = code.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+    const key = `errors.${camel}`
+    if (key in DICTS[locale.value]) {
+      return t(key as MessageKey, { detail: detail ?? "" })
+    }
+    return detail || code
+  }
+  return typeof e === "string" ? e : String(e)
+}
+
 /** set_locale 同步封装：非 Tauri 环境（单测/浏览器直开）静默失败 */
 function syncLocaleToRust(next: Locale): void {
   try {
@@ -902,10 +996,21 @@ export function setLocale(next: Locale): void {
   broadcastLocale(next)
 }
 
-/** 应用启动时把已持久化的 locale 同步给 Rust 一次（托盘文案跨进程一致）；
- *  并订阅跨窗口语言跟随（设置窗口切语言 → 主窗口即时生效，反向亦然） */
-export function initI18n(): void {
-  syncLocaleToRust(locale.value)
+/** 应用启动时的语言对账 + 跨窗口跟随订阅。权威源是 Rust 侧持久化的
+ *  locale 文件（菜单栏/托盘同一来源）：启动读回对齐，localStorage 只是
+ *  首绘缓存、分叉时以后端为准并回写——此前是前端反向推给 Rust，两个
+ *  权威各说各话，界面与菜单语言会永久分叉（2026-10-11 实录）。
+ *  非 Tauri 环境维持 localStorage 值 */
+export async function initI18n(): Promise<void> {
+  try {
+    const saved = await invoke<string>("get_locale")
+    if ((saved === "zh" || saved === "en") && saved !== locale.value) {
+      applyLocale(saved)
+    }
+  } catch {
+    /* __TAURI_INTERNALS__ 缺失（单测/浏览器直开）或命令失败：维持现值 */
+  }
+  // 跨窗口语言跟随（设置窗口切语言 → 主窗口即时生效，反向亦然）
   try {
     void listen<Locale>("locale-changed", (e) => {
       if ((e.payload === "zh" || e.payload === "en") && e.payload !== locale.value) {

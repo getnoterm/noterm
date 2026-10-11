@@ -2,7 +2,7 @@
 import { ExternalLink, Loader2, Play, Square } from "@lucide/vue"
 import { computed, ref } from "vue"
 import StatusBadge from "@/components/StatusBadge.vue"
-import { t } from "@/lib/i18n"
+import { failReasonText, t, tError } from "@/lib/i18n"
 import { openExternal } from "@/lib/opener"
 import type { ServiceSnapshot } from "@/lib/types"
 import { STARTING_WINDOW_MS } from "@/lib/types"
@@ -27,6 +27,9 @@ const emit = defineEmits<{
 }>()
 
 const logs = useLogsStore()
+
+/** 错误行文案：按 fail_reason 码本地化（技术细节缀尾），无码回落原始 message */
+const failText = computed(() => failReasonText(props.snapshot.state))
 
 async function handleOpenUrl() {
   const url = props.snapshot.config.url
@@ -91,7 +94,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
     logs.push(
       props.snapshot.config.id,
       "error",
-      t("app.actionFailed", { action: actionLabel(kind), error: String(e) }),
+      t("app.actionFailed", { action: actionLabel(kind), error: tError(e) }),
     )
   } finally {
     busy.value = false
@@ -219,12 +222,12 @@ async function runAction(kind: "start" | "stop" | "restart") {
           <Play v-else class="h-3.5 w-3.5" />
         </button>
         <span
-          v-if="snapshot.state.message"
+          v-if="failText"
           class="min-w-0 flex-1 cursor-pointer truncate text-[11px] text-status-error-deep"
-          :title="snapshot.state.message"
+          :title="failText"
           @click.stop="emit('open')"
         >
-          {{ t("common.startFailedPrefix", { message: snapshot.state.message }) }}
+          {{ t("common.startFailedPrefix", { message: failText }) }}
         </span>
       </template>
       <template v-else>

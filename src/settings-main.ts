@@ -6,5 +6,5 @@ import SettingsWindow from "@/components/SettingsWindow.vue"
 import { initI18n } from "@/lib/i18n"
 import "@/style.css"
 
-initI18n()
-createApp(SettingsWindow).mount("#app")
+// 对账完成后再挂载：设置窗口若带着错误语言首绘再翻转，标题栏文案会闪变
+initI18n().finally(() => createApp(SettingsWindow).mount("#app"))
