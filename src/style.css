@@ -512,6 +512,11 @@
   .nt-select-pill {
     @apply pointer-events-none absolute top-1/2 right-[3px] flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-[6px] bg-fill;
   }
+  /* hover 时整体灰底由控件承担；药丸若再画一层半透 fill 会叠灰加深
+     （5%+5%≈10%，2026-10-12 用户指出），转透明让两层融为一层 */
+  .nt-select:hover + .nt-select-pill {
+    background-color: transparent;
+  }
 
   /* 拖拽遮罩（见 --nt-window-veil 注释） */
   .drag-veil {
