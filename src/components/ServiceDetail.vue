@@ -537,7 +537,7 @@ const pathParts = computed(() => {
               <div class="relative w-fit">
                 <select
                   v-model="restartModel"
-                  class="nt-select text-[12px]"
+                  class="nt-select -ml-2.5 text-[12px]"
                   :aria-label="t('dialog.restartLabel')"
                 >
                   <option value="never">{{ t("dialog.restartNever") }}</option>
