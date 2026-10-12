@@ -2,6 +2,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronsUpDown,
   Copy,
   Eye,
   EyeOff,
@@ -220,35 +221,35 @@ const errorTech = computed(() => {
   return s.message && s.fail_reason ? s.message : null
 })
 
-// ---------- Configuration 卡行内编辑（点击即编辑：hover 凹陷预告、聚焦浮白；
-// Enter/失焦保存，Esc 还原。落库走 update_project，projects-changed 事件回流） ----------
+// ---------- Configuration 卡行内编辑（2026-10-12 收窄：只有备注即点即编；
+// 命令/路径是重定义字段走弹窗。hover 凹陷预告、聚焦浮白，Enter/失焦保存，
+// Esc 还原。落库走 update_project，projects-changed 事件回流） ----------
 const config = computed(() => props.snapshot.config)
-const editingField = ref<null | "command" | "note">(null)
+const editingField = ref<false | "note">(false)
 const editDraft = ref("")
-const savingField = ref<null | "command" | "note">(null)
+const savingField = ref(false)
 const editInputRef = ref<HTMLInputElement | null>(null)
 
-function startEdit(field: "command" | "note") {
+function startEdit() {
   if (savingField.value) return
-  editDraft.value = (field === "command" ? config.value.command : config.value.note) ?? ""
-  editingField.value = field
+  editDraft.value = config.value.note ?? ""
+  editingField.value = "note"
   // 显式聚焦：WKWebView 里点击换入的 input 不保证接住焦点，而 blur 语义
   // （失焦提交）依赖它先持有焦点
   void nextTick(() => editInputRef.value?.focus())
 }
 
 function cancelEdit() {
-  editingField.value = null
+  editingField.value = false
 }
 
 async function saveEdit() {
-  const field = editingField.value
-  if (!field) return
-  const original = (field === "command" ? config.value.command : config.value.note) ?? ""
+  if (!editingField.value) return
+  const original = config.value.note ?? ""
   const value = editDraft.value.trim()
-  editingField.value = null
+  editingField.value = false
   if (value === original) return
-  await patchConfig({ [field]: value || undefined })
+  await patchConfig({ note: value || undefined })
 }
 
 /** 失焦兜底：WKWebView 点击非聚焦区域可能不把 DOM 焦点从输入框挪走
@@ -507,32 +508,14 @@ const pathParts = computed(() => {
                 {{ t("detail.editConfig") }}
               </button>
             </div>
-            <!-- 值行交互语言（2026-10-12 再裁定）：一键复制退役（可编辑药丸与
-                 直接复制的 hover 高度/语义无法统一，复制改全局鼠标框选），
-                 hover 药丸只剩一种=编辑预告（rounded-6 + bg-fill-hover + 负边距
-                 内收，药丸几何=输入框几何）；其余值行是可框选纯文本，无 hover 底 -->
+            <!-- 值行交互语言（2026-10-12 终局裁定）：一键复制退役（复制=全局鼠标
+                 框选）；行内编辑只留低风险字段——备注（即点即编）与自动重启
+                 （下拉）。命令/路径是项目重定义字段，改错直接打断启动，与
+                 路径同口径走弹窗（有存在性校验）；其余值行是可框选纯文本 -->
             <div class="drow border-t-0">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.command") }}</span>
-              <div class="min-w-0">
-                <input
-                  v-if="editingField === 'command'"
-                  ref="editInputRef"
-                  v-model="editDraft"
-                  type="text"
-                  class="-mx-1.5 w-[calc(100%+12px)] rounded-[6px] border-[0.5px] border-hairline-strong bg-field-focus px-1.5 py-0.5 font-mono text-[12px] text-ink outline-none"
-                  spellcheck="false"
-                  @keydown.enter.prevent="saveEdit"
-                  @keydown.esc="cancelEdit"
-                  @blur="saveEdit"
-                />
-                <span
-                  v-else
-                  class="-mx-1.5 block w-[calc(100%+12px)] truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 font-mono text-[12px] text-ink transition-colors hover:bg-fill-hover"
-                  :title="t('detail.clickToEdit')"
-                  @click="startEdit('command')"
-                >
-                  {{ snapshot.config.command }}
-                </span>
+              <div class="min-w-0 select-text font-mono text-[12px] text-ink">
+                {{ snapshot.config.command }}
               </div>
             </div>
             <div class="drow">
@@ -546,20 +529,22 @@ const pathParts = computed(() => {
                 </span>
               </div>
             </div>
-            <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本） -->
+            <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本）。
+                 形制对齐 macOS 原生 select（2026-10-12 用户基准图）：常态白底
+                 描边、hover 灰底、双箭头 glyph；聚焦同 field-input 语言 -->
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("dialog.restartLabel") }}</span>
               <div class="relative w-fit">
                 <select
                   v-model="restartModel"
-                  class="cursor-pointer appearance-none rounded-[6px] border border-transparent bg-fill py-0.5 pr-5 pl-1.5 text-[12px] text-ink transition-colors hover:border-hairline focus:border-hairline-strong focus:bg-field-focus focus:outline-none"
+                  class="cursor-pointer appearance-none rounded-[6px] border-[0.5px] border-hairline bg-card-bg py-0.5 pr-6 pl-2 text-[12px] text-ink transition-colors hover:bg-fill focus:border-transparent focus:bg-field-focus focus:shadow-[0_0_0_2px_var(--nt-accent)] focus:outline-none"
                   :aria-label="t('dialog.restartLabel')"
                 >
                   <option value="never">{{ t("dialog.restartNever") }}</option>
                   <option value="on_failure">{{ t("dialog.restartOnFailure") }}</option>
                   <option value="always">{{ t("dialog.restartAlways") }}</option>
                 </select>
-                <ChevronDown
+                <ChevronsUpDown
                   class="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-ink-muted"
                   aria-hidden="true"
                 />
@@ -584,7 +569,7 @@ const pathParts = computed(() => {
                   class="-mx-1.5 block w-[calc(100%+12px)] truncate rounded-[6px] border-[0.5px] border-transparent px-1.5 py-0.5 text-[12px] transition-colors hover:bg-fill-hover"
                   :class="snapshot.config.note ? 'text-ink' : 'text-ink-muted'"
                   :title="t('detail.clickToEdit')"
-                  @click="startEdit('note')"
+                  @click="startEdit()"
                 >
                   {{ snapshot.config.note || t("detail.noNote") }}
                 </span>
@@ -619,15 +604,10 @@ const pathParts = computed(() => {
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.tabEnv") }}</span>
               <div class="min-w-0">
-                <div v-if="envEntries.length === 0" class="flex items-center gap-2">
-                  <span class="text-[12px] text-ink-muted">{{ t("detail.emptyEnv") }}</span>
-                  <button
-                    type="button"
-                    class="text-[12px] font-medium text-ink-muted transition-colors hover:text-ink"
-                    @click="emit('edit')"
-                  >
-                    {{ t("dialog.addVariable") }}
-                  </button>
+                <!-- 空态不再出「添加变量」链接（2026-10-12 裁定：值行不放动作，
+                     环境变量编辑走卡头「编辑配置」进弹窗） -->
+                <div v-if="envEntries.length === 0" class="text-[12px] text-ink-muted">
+                  {{ t("detail.emptyEnv") }}
                 </div>
                 <div v-else class="flex items-center gap-2">
                   <span class="font-mono text-[12px] text-ink">

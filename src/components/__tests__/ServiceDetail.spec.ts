@@ -198,28 +198,37 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(wrapper.text()).toContain("secret")
   })
 
-  it("命令行内编辑：点击进编辑态，失焦保存走 updateProject（全量配置回传）", async () => {
-    const wrapper = mountDetail(snapshot())
-    const commandEl = wrapper.find(`span[title="${t("detail.clickToEdit")}"]`)
-    expect(commandEl.exists()).toBe(true)
-    await commandEl.trigger("click")
+  it("命令行不可行内编辑（与 Path 同口径：重定义字段走弹窗），保持可框选纯文本", async () => {
+    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    // 备注是唯一的行内编辑入口：clickToEdit 提示只出现在备注行
+    const editable = wrapper.findAll(`span[title="${t("detail.clickToEdit")}"]`)
+    expect(editable).toHaveLength(1)
+    expect(editable[0].text()).toContain("验收用演示项目")
+    // 命令行：点击不进编辑态，无输入框出现
+    await wrapper.find("div.select-text.font-mono").trigger("click")
+    expect(wrapper.find("input").exists()).toBe(false)
+  })
+
+  it("备注行内编辑：点击进编辑态，失焦保存走 updateProject（全量配置回传）", async () => {
+    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
-    expect(input.element.value).toBe("python -m http.server 8000")
-    input.element.value = "npm run dev"
+    expect(input.element.value).toBe("验收用演示项目")
+    input.element.value = "本地文档演示"
     await input.trigger("input")
     await input.trigger("blur")
     await flushPromises()
     expect(api.updateProject).toHaveBeenCalledTimes(1)
     const arg = vi.mocked(api.updateProject).mock.calls[0][0] as {
-      command: string
+      note: string
       id: string
     }
-    expect(arg.command).toBe("npm run dev")
+    expect(arg.note).toBe("本地文档演示")
     expect(arg.id).toBe("demo-api")
   })
 
   it("行内编辑：点击编辑框外也提交退出（WKWebView 点击非聚焦区不挪 DOM 焦点、blur 不触发的兜底）", async () => {
-    const wrapper = mountDetail(snapshot())
+    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     expect(wrapper.find("input").exists()).toBe(true)
     // 模拟点页面其它位置：捕获段监听 document pointerdown（值未变 → 只退出不落库）
@@ -230,7 +239,7 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
   })
 
   it("行内编辑：点输入框内部（定位光标/选字）不触发提交", async () => {
-    const wrapper = mountDetail(snapshot())
+    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
     input.element.dispatchEvent(new Event("pointerdown", { bubbles: true }))

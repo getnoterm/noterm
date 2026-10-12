@@ -153,12 +153,12 @@ test.describe("深色模式语义色契约（2026-10-11 深色审计立的规矩
     const formBg = await nameInput.evaluate((el) => getComputedStyle(el).backgroundColor)
     expect(formBg, "深色下聚焦表单输入是纯白（bg-white 漂移回归）").not.toBe("rgb(255, 255, 255)")
 
-    // 行内编辑输入（详情页命令行点击变身）
+    // 行内编辑输入（详情页备注行点击变身——命令/路径已收弹窗，备注是唯一行内编辑）
     await page.keyboard.press("Escape")
     await page.getByText("演示 API 服务").first().click()
-    await page.getByText("启动命令").waitFor({ state: "visible" })
+    await page.getByText("备注").waitFor({ state: "visible" })
     await page.locator(`span[title="点击编辑，Enter 保存 / Esc 取消"]`).first().click()
-    const editInput = page.locator("input.font-mono")
+    const editInput = page.locator('input[spellcheck="false"]')
     await expect(editInput).toBeVisible()
     const editBg = await editInput.evaluate((el) => getComputedStyle(el).backgroundColor)
     expect(editBg, "深色下行内编辑输入是纯白（bg-white 漂移回归）").not.toBe("rgb(255, 255, 255)")
