@@ -2,7 +2,6 @@
 import {
   Check,
   ChevronDown,
-  ChevronsUpDown,
   Copy,
   Eye,
   EyeOff,
@@ -530,24 +529,21 @@ const pathParts = computed(() => {
               </div>
             </div>
             <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本）。
-                 形制对齐 macOS 原生 select（2026-10-12 用户基准图）：常态白底
-                 描边、hover 灰底、双箭头 glyph；聚焦同 field-input 语言 -->
+                 不加 appearance-none——WebKit 本就以 NSPopUpButton 外观渲染
+                 select：常态/hover/按压/系统菜单/深色/焦点环全由系统接管，
+                 手绘 glyph 与 bezel 永远追不上原生（2026-10-12 返工定案） -->
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("dialog.restartLabel") }}</span>
-              <div class="relative w-fit">
+              <div class="min-w-0">
                 <select
                   v-model="restartModel"
-                  class="cursor-pointer appearance-none rounded-[6px] border-[0.5px] border-hairline bg-card-bg py-0.5 pr-6 pl-2 text-[12px] text-ink transition-colors hover:bg-fill focus:border-transparent focus:bg-field-focus focus:shadow-[0_0_0_2px_var(--nt-accent)] focus:outline-none"
+                  class="text-[12px] text-ink"
                   :aria-label="t('dialog.restartLabel')"
                 >
                   <option value="never">{{ t("dialog.restartNever") }}</option>
                   <option value="on_failure">{{ t("dialog.restartOnFailure") }}</option>
                   <option value="always">{{ t("dialog.restartAlways") }}</option>
                 </select>
-                <ChevronsUpDown
-                  class="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-ink-muted"
-                  aria-hidden="true"
-                />
               </div>
             </div>
             <div class="drow">

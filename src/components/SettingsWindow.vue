@@ -15,7 +15,6 @@
 import {
   Blocks,
   Check,
-  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -260,13 +259,13 @@ onBeforeUnmount(() => {
               <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.terminal") }}</p>
               <InfoTip :text="t('settings.terminalTip')" />
             </div>
-            <div class="relative">
-              <!-- 白底浮起下拉（灰卡内值容器同款语言，2026-10-05 detail-fix
-                   裁定：灰底分组卡内不再用凹陷灰场）：几何沿用 field-input，
-                   静置白底无边、聚焦 accent 外环 -->
+            <div>
+              <!-- 原生下拉（2026-10-12 定案，与详情页同口径）：不加
+                   appearance-none，WebKit 本就以 NSPopUpButton 外观渲染——
+                   bezel/hover/系统菜单/深色/焦点环全由系统接管，不自绘 -->
               <select
                 v-model="terminalModel"
-                class="w-full cursor-pointer appearance-none rounded-[6px] bg-card-bg px-3 py-1.5 text-[13px] text-ink transition-shadow focus:shadow-[0_0_0_2px_var(--nt-accent)] focus:outline-none"
+                class="w-full text-[13px] text-ink"
                 :aria-label="t('settings.terminal')"
                 @change="onTerminalChange"
               >
@@ -274,10 +273,6 @@ onBeforeUnmount(() => {
                   {{ opt.name }}
                 </option>
               </select>
-              <ChevronDown
-                class="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
-                aria-hidden="true"
-              />
             </div>
           </div>
         </section>
