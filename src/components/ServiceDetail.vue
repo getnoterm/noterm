@@ -2,6 +2,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronsUpDown,
   Copy,
   Eye,
   EyeOff,
@@ -529,21 +530,23 @@ const pathParts = computed(() => {
               </div>
             </div>
             <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本）。
-                 不加 appearance-none——WebKit 本就以 NSPopUpButton 外观渲染
-                 select：常态/hover/按压/系统菜单/深色/焦点环全由系统接管，
-                 手绘 glyph 与 bezel 永远追不上原生（2026-10-12 返工定案） -->
+                 形制 = macOS 系统设置风格（用户基准图，.nt-select）：常态无框、
+                 箭头坐灰药丸、hover 整体灰底；菜单仍是系统接管 -->
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("dialog.restartLabel") }}</span>
-              <div class="min-w-0">
+              <div class="relative w-fit">
                 <select
                   v-model="restartModel"
-                  class="text-[12px] text-ink"
+                  class="nt-select text-[12px]"
                   :aria-label="t('dialog.restartLabel')"
                 >
                   <option value="never">{{ t("dialog.restartNever") }}</option>
                   <option value="on_failure">{{ t("dialog.restartOnFailure") }}</option>
                   <option value="always">{{ t("dialog.restartAlways") }}</option>
                 </select>
+                <span class="nt-select-pill" aria-hidden="true">
+                  <ChevronsUpDown class="h-3 w-3 text-ink-secondary" />
+                </span>
               </div>
             </div>
             <div class="drow">

@@ -503,6 +503,16 @@
     box-shadow: var(--nt-shadow-float);
   }
 
+  /* macOS 系统设置风格下拉（2026-10-12 用户基准图定案）：常态无框透明底、
+     双箭头坐在右侧灰色药丸上；hover 整体灰底（药丸同色融为一体）；打开
+     系统菜单，不出蓝色系统焦点环（focus:outline-none——原生 AppKit 亦然） */
+  .nt-select {
+    @apply h-[24px] cursor-default appearance-none rounded-[6px] bg-transparent pr-8 pl-2.5 text-ink transition-colors hover:bg-fill focus:outline-none;
+  }
+  .nt-select-pill {
+    @apply pointer-events-none absolute top-1/2 right-[3px] flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-[6px] bg-fill;
+  }
+
   /* 拖拽遮罩（见 --nt-window-veil 注释） */
   .drag-veil {
     background: var(--nt-window-veil);

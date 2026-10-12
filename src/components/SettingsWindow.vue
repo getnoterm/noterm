@@ -15,6 +15,7 @@
 import {
   Blocks,
   Check,
+  ChevronsUpDown,
   Copy,
   Eye,
   EyeOff,
@@ -259,13 +260,13 @@ onBeforeUnmount(() => {
               <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.terminal") }}</p>
               <InfoTip :text="t('settings.terminalTip')" />
             </div>
-            <div>
-              <!-- 原生下拉（2026-10-12 定案，与详情页同口径）：不加
-                   appearance-none，WebKit 本就以 NSPopUpButton 外观渲染——
-                   bezel/hover/系统菜单/深色/焦点环全由系统接管，不自绘 -->
+            <div class="relative">
+              <!-- 系统设置风格下拉（.nt-select，2026-10-12 用户基准图定案，
+                   与详情页自动重启同形制）：常态无框、箭头坐灰药丸、hover
+                   整体灰底；菜单系统接管 -->
               <select
                 v-model="terminalModel"
-                class="w-full text-[13px] text-ink"
+                class="nt-select w-full text-[13px]"
                 :aria-label="t('settings.terminal')"
                 @change="onTerminalChange"
               >
@@ -273,6 +274,9 @@ onBeforeUnmount(() => {
                   {{ opt.name }}
                 </option>
               </select>
+              <span class="nt-select-pill" aria-hidden="true">
+                <ChevronsUpDown class="h-3.5 w-3.5 text-ink-secondary" />
+              </span>
             </div>
           </div>
         </section>
