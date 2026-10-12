@@ -217,6 +217,26 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(arg.command).toBe("npm run dev")
     expect(arg.id).toBe("demo-api")
   })
+
+  it("行内编辑：点击编辑框外也提交退出（WKWebView 点击非聚焦区不挪 DOM 焦点、blur 不触发的兜底）", async () => {
+    const wrapper = mountDetail(snapshot())
+    await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
+    expect(wrapper.find("input").exists()).toBe(true)
+    // 模拟点页面其它位置：捕获段监听 document pointerdown（值未变 → 只退出不落库）
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find("input").exists()).toBe(false)
+    expect(api.updateProject).not.toHaveBeenCalled()
+  })
+
+  it("行内编辑：点输入框内部（定位光标/选字）不触发提交", async () => {
+    const wrapper = mountDetail(snapshot())
+    await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
+    const input = wrapper.find("input")
+    input.element.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find("input").exists()).toBe(true)
+  })
 })
 
 describe("本地工具（Tools×Projects 依赖索引，Activity 卡后独立区块）", () => {

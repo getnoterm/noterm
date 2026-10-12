@@ -226,11 +226,15 @@ const config = computed(() => props.snapshot.config)
 const editingField = ref<null | "command" | "note">(null)
 const editDraft = ref("")
 const savingField = ref<null | "command" | "note">(null)
+const editInputRef = ref<HTMLInputElement | null>(null)
 
 function startEdit(field: "command" | "note") {
   if (savingField.value) return
   editDraft.value = (field === "command" ? config.value.command : config.value.note) ?? ""
   editingField.value = field
+  // 显式聚焦：WKWebView 里点击换入的 input 不保证接住焦点，而 blur 语义
+  // （失焦提交）依赖它先持有焦点
+  void nextTick(() => editInputRef.value?.focus())
 }
 
 function cancelEdit() {
@@ -246,6 +250,19 @@ async function saveEdit() {
   if (value === original) return
   await patchConfig({ [field]: value || undefined })
 }
+
+/** 失焦兜底：WKWebView 点击非聚焦区域可能不把 DOM 焦点从输入框挪走
+ *  （AGENTS.md 焦点链坑同源），blur 不触发、编辑态卡死——捕获段
+ *  pointerdown，点在输入框外一律提交（幂等：blur 再到时 field 已空） */
+function onDocPointerdownCommit(e: Event) {
+  if (editingField.value == null) return
+  const target = e.target
+  if (target instanceof Node && editInputRef.value?.contains(target)) return
+  void saveEdit()
+}
+
+onMounted(() => document.addEventListener("pointerdown", onDocPointerdownCommit, true))
+onBeforeUnmount(() => document.removeEventListener("pointerdown", onDocPointerdownCommit, true))
 
 /** 配置补丁：全量配置 + 局部字段（update_project 全量替换语义）；错误 toast */
 async function patchConfig(
@@ -499,6 +516,7 @@ const pathParts = computed(() => {
               <div class="min-w-0">
                 <input
                   v-if="editingField === 'command'"
+                  ref="editInputRef"
                   v-model="editDraft"
                   type="text"
                   class="-mx-1.5 w-[calc(100%+12px)] rounded-[6px] border-[0.5px] border-hairline-strong bg-field-focus px-1.5 py-0.5 font-mono text-[12px] text-ink outline-none"
@@ -552,6 +570,7 @@ const pathParts = computed(() => {
               <div class="min-w-0">
                 <input
                   v-if="editingField === 'note'"
+                  ref="editInputRef"
                   v-model="editDraft"
                   type="text"
                   class="-mx-1.5 w-[calc(100%+12px)] rounded-[6px] border-[0.5px] border-hairline-strong bg-field-focus px-1.5 py-0.5 text-[12px] text-ink outline-none"

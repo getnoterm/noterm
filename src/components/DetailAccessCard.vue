@@ -70,9 +70,12 @@ function segTitle(p: { ok: boolean; status?: number; latency_ms: number; error?:
       {{ t("detail.accessCheck") }}
       <InfoTip :text="t('detail.accessTip')" />
     </h3>
+    <!-- 主数值不折行（shrink-0 + nowrap）：卡宽随右栏收窄时副文本让行，
+         "Not responding" 这类长档位值拆行会把卡头打碎（2026-10-12 用户截图）；
+         副文本 min-w-0 承接换行（长错误/URL 由 break-words 断行） -->
     <div class="flex items-baseline gap-2">
       <span
-        class="flex items-center gap-1.5 text-[17px] font-semibold leading-tight"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[17px] font-semibold leading-tight"
         :class="
           main.tone === 'ok'
             ? 'text-status-running-deep'
@@ -94,7 +97,11 @@ function segTitle(p: { ok: boolean; status?: number; latency_ms: number; error?:
         />
         {{ main.label }}
       </span>
-      <span v-if="main.sub" class="font-mono text-[12px] text-ink-muted">{{ main.sub }}</span>
+      <span
+        v-if="main.sub"
+        class="min-w-0 break-words font-mono text-[12px] text-ink-muted"
+        >{{ main.sub }}</span
+      >
     </div>
     <!-- 分段条：每段一次探活（旧→新）；未运行时整条灰轨（诚实的空仪表） -->
     <div class="mt-3 flex h-[5px] gap-[3px]" role="img" :aria-label="t('detail.accessCheck')">
