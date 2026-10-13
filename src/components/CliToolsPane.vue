@@ -152,7 +152,9 @@ const STATUS_META: Record<CliStatus, { label: MessageKey; dot: string; labelCls:
 }
 
 // ---------- 过滤 ----------
-const filtered = computed(() => {
+/** 侧栏筛选后的视图清单（不含搜索——搜索是瞬态语境，批量更新集不随它走）：
+ *  updatable = 有新版本；agents = 识别为 Agent；src:<tag> = 来源/来源组 */
+const scopedList = computed(() => {
   let list = store.tools
   if (props.filter === "updatable") list = list.filter((e) => e.status === "update_available")
   else if (props.filter === "agents") list = list.filter((e) => e.tool.agent_confidence != null)
@@ -160,17 +162,20 @@ const filtered = computed(() => {
     const tag = props.filter.slice(4)
     list = list.filter((e) => e.tool.source === tag || cliSourceGroupTag(e.tool.source) === tag)
   }
-  const q = props.search.trim().toLowerCase()
-  if (q) {
-    list = list.filter(
-      (e) =>
-        e.tool.name.toLowerCase().includes(q) ||
-        (e.tool.package ?? "").toLowerCase().includes(q) ||
-        (e.tool.bins ?? []).some((b) => b.toLowerCase().includes(q)) ||
-        (e.note ?? "").toLowerCase().includes(q),
-    )
-  }
   return list
+})
+
+/** 展示清单 = 视图清单 ∩ 搜索命中 */
+const filtered = computed(() => {
+  const q = props.search.trim().toLowerCase()
+  if (!q) return scopedList.value
+  return scopedList.value.filter(
+    (e) =>
+      e.tool.name.toLowerCase().includes(q) ||
+      (e.tool.package ?? "").toLowerCase().includes(q) ||
+      (e.tool.bins ?? []).some((b) => b.toLowerCase().includes(q)) ||
+      (e.note ?? "").toLowerCase().includes(q),
+  )
 })
 
 // ---------- 列表多选与键盘导航（Finder 惯例，对齐项目画廊的区域模型） ----------
@@ -937,8 +942,11 @@ function doRemove() {
 }
 
 // ---------- 全部更新（0.9.1 ②）：待命 → 风险确认 → 串行运行 → 结果常驻 ----------
-// 条挂清单顶部，≥2 个可更新才出现（单个就地 ↓ 即可，不打扰）；筛选/搜索语境
-// 收起——批量只对全量清单语义成立。行为权威：0.9.1 迭代规划 §三 §四。
+// 条挂清单顶部，作用域随 2026-10-13 二次裁定收窄：只在侧栏「可更新」（updatable）
+// 与「Agents」（agents）两个视图出场——all / src:<tag> 视图不出条；批量集 =
+// 当前视图清单内的可更新条目（从 scopedList 派生，顺序同清单）。≥2 阈值按视图内
+// 计数（单个就地 ↓ 即可，不打扰）；搜索态照旧收起（搜索是瞬态语境）；切走视图
+// 只隐藏不丢状态，切回来运行/结果态还在。行为权威：0.9.1 迭代规划 §三 §四。
 // 反馈语言（UI-RULES §4）：成功零 toast、结果行接棒；失败聚合进结果行不 toast
 //（失败者行内 ↓ 即重试入口）。确认后逐个串行调用既有单工具更新动作（前端不
 // 并发；引擎同源队列是第二道兜底），运行期间批内行内按钮同步 busy。
@@ -951,7 +959,14 @@ const updateAllIndex = ref(0)
 const updateAllResults = ref<UpdateAllOutcome[]>([])
 const updateAllConfirmOpen = ref(false)
 
-const updateAllBatchList = computed(() => updateAllBatch(store.tools))
+/** 条的出场视图（2026-10-13 裁定）：仅 updatable / agents 两个侧栏视图 */
+const updateBarScoped = computed(() => props.filter === "updatable" || props.filter === "agents")
+
+/** 批量集 = 当前视图清单内的可更新条目（视图外恒空——all / src 视图不出条
+ *  也不给批量语义；此处传视图清单而非全量清单，资格判定仍在 updateAllBatch） */
+const updateAllBatchList = computed(() =>
+  updateBarScoped.value ? updateAllBatch(scopedList.value) : [],
+)
 
 /** 批内条目（含排队中）的行内 busy（v1 不区分排队/执行——行按钮统一转圈，
  *  与引擎 active_actions 语义一致） */
@@ -959,10 +974,10 @@ function isBatchBusy(key: string): boolean {
   return updateAllPhase.value === "running" && updateAllQueue.value.some((i) => i.key === key)
 }
 
-/** 条可见性：全量清单语境且（待命且可更新集 ≥2 / 运行中 / 结果态常驻；
- *  结果行的让位重置见下方 watch） */
+/** 条可见性：在出场视图内且非搜索语境，且（待命且视图内可更新集 ≥2 / 运行中 /
+ *  结果态常驻；结果行的让位重置见下方 watch）。切走视图 = 整条隐藏，状态保留 */
 const updateBarVisible = computed(() => {
-  if (props.filter !== "all" || props.search.trim() !== "") return false
+  if (!updateBarScoped.value || props.search.trim() !== "") return false
   if (updateAllPhase.value === "idle") return updateAllBatchList.value.length >= 2
   return true
 })
@@ -1032,7 +1047,9 @@ function resetUpdateAllBar() {
 }
 
 /** 结果行的让位：下一次清单刷新出现「上一批没处理过」的新可更新集（≥2）时
- *  重置回待命。批内遗留（失败者 / 无版本号变化的自升级成功）不触发——那是
+ *  重置回待命。让位只在其所属视图语境生效——批量集随视图走（视图外恒空，
+ *  watch 被 length<2 守卫挡住），切走视图只隐藏不丢状态，切回来还在。
+ *  批内遗留（失败者 / 无版本号变化的自升级成功）不触发——那是
  *  结果行自己刚说过的事，原地再弹一遍待命条等于把同一句话连说两次 */
 watch(updateAllBatchList, (batch) => {
   if (updateAllPhase.value !== "done" || batch.length < 2) return
@@ -2186,8 +2203,13 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 空结果（扫完仍空 / 域内空 / 筛选搜索无命中） -->
-    <div v-else-if="filtered.length === 0" class="flex flex-1 items-center justify-center p-8">
+    <!-- 空结果（扫完仍空 / 域内空 / 筛选搜索无命中）。批量运行/结果态例外：
+         结果行是成功/失败的唯一反馈通道（成功零 toast）——可更新集被批清空后
+         视图虽空，条仍钉在顶部常驻，不让空态把结果行顶掉 -->
+    <div
+      v-else-if="filtered.length === 0 && !(updateBarVisible && updateBarModel)"
+      class="flex flex-1 items-center justify-center p-8"
+    >
       <div class="flex flex-col items-center gap-1.5 text-center">
         <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-[10px] bg-fill-active text-ink-muted">
           <Wrench class="h-6 w-6" :stroke-width="1.5" />

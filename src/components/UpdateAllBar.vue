@@ -49,7 +49,8 @@ const successCount = computed(() => props.model.pairs?.length ?? 0)
 
 <template>
   <!-- 卡片容器（10px 圆角 hairline，mockup .update-bar 配方）；可见性由父级
-       v-if 决定，筛选/搜索语境下整条不渲染 -->
+       v-if 决定——只在「可更新」/「Agents」视图且非搜索语境渲染（2026-10-13
+       作用域二次裁定） -->
   <div
     role="status"
     aria-live="polite"

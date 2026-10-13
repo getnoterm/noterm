@@ -24,7 +24,9 @@ export function canUpdateEntry(entry: CliEntry): boolean {
   )
 }
 
-/** 批量更新的可更新集（保持清单顺序 = 执行顺序） */
+/** 批量更新的可更新集（保持清单顺序 = 执行顺序）。传入哪份清单由调用方定——
+ *  2026-10-13 作用域二次裁定：CliToolsPane 传当前侧栏视图清单（批量集 =
+ *  视图内可更新条目），本函数只管资格过滤，保持纯函数可测 */
 export function updateAllBatch(tools: CliEntry[]): CliEntry[] {
   return tools.filter((e) => e.status === "update_available" && canUpdateEntry(e))
 }

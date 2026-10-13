@@ -1987,18 +1987,19 @@ describe("Update all 条（0.9.1 ②）", () => {
       b.textContent?.includes(text),
     )
 
-  async function mountCard() {
+  /** 挂载（默认「可更新」视图——2026-10-13 作用域裁定后条只在此类视图出场） */
+  async function mountCard(filter = "updatable") {
     const store = useCliToolsStore()
     await store.init()
     const wrapper = mount(CliToolsPane, {
-      props: { search: "", filter: "all", viewForm: "card" },
+      props: { search: "", filter, viewForm: "card" },
       attachTo: document.body,
     })
     await new Promise((r) => setTimeout(r, 0))
     return wrapper
   }
 
-  it("待命态：≥2 可更新才出现（N 个工具有更新 + 名单 + accent 主按钮）；1 个不打扰", async () => {
+  it("待命态：视图内 ≥2 可更新才出现（N 个工具有更新 + 名单 + accent 主按钮）；1 个不打扰", async () => {
     const snap = updatableSnap()
     const wrapper = await mountCard()
     expect(bar(wrapper).exists()).toBe(true)
@@ -2015,16 +2016,53 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("筛选语境收起（批量只对全量清单语义成立）", async () => {
-    updatableSnap()
+  it("作用域（2026-10-13 二次裁定）：all / src:<tag> 视图不出条，updatable / agents 出条且批量集随视图", async () => {
+    const snap = updatableSnap()
+    // demo / aa 识别为名录 Agent、bb 保持普通工具：agents 视图批量=2（阈值按视图内计数），
+    // updatable 视图批量=3
+    snap.tools[0].tool.agent_confidence = "known"
+    snap.tools[1].tool.agent_confidence = "known"
     const store = useCliToolsStore()
     await store.init()
     const wrapper = await mount(CliToolsPane, {
-      props: { search: "", filter: "updatable", viewForm: "card" },
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
     })
     await new Promise((r) => setTimeout(r, 0))
+    // all 视图：哪怕全量可更新集 3 只也不出条
     expect(bar(wrapper).exists()).toBe(false)
-    await wrapper.setProps({ filter: "all" })
+    // src:npm 来源视图：不出条
+    await wrapper.setProps({ filter: "src:npm" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(false)
+    // updatable 视图：出条，批量=视图内全部可更新（3）
+    await wrapper.setProps({ filter: "updatable" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 3 }))
+    // agents 视图：出条，批量=视图内（识别为 Agent）的可更新条目（demo/aa 共 2）
+    await wrapper.setProps({ filter: "agents" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 2 }))
+    expect(wrapper.text()).toContain("demo, aa")
+    // 确认弹窗标题随视图内集合（N=2，不含视图外的 bb）
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).toContain(t("cli.updateAllConfirmTitle", { n: 2 }))
+    dialogButton("取消")?.dispatchEvent(new Event("click"))
+    await new Promise((r) => setTimeout(r, 0))
+    wrapper.unmount()
+  })
+
+  it("搜索态收起条（瞬态语境），清空搜索恢复", async () => {
+    updatableSnap()
+    const wrapper = await mountCard()
+    expect(bar(wrapper).exists()).toBe(true)
+    await wrapper.setProps({ search: "demo" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(false)
+    await wrapper.setProps({ search: "" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(true)
     wrapper.unmount()
@@ -2184,6 +2222,33 @@ describe("Update all 条（0.9.1 ②）", () => {
     expect(runButton(wrapper)).toBeUndefined()
     wrapper.unmount()
   })
+
+  it("切走视图只隐藏不丢状态：结果态切回来还在（让位只随清单内容不随视图切换）", async () => {
+    const snap = updatableSnap()
+    vi.mocked(api.cliRunAction).mockImplementation(async () => {
+      for (const tool of snap.tools) {
+        tool.tool.version = tool.tool.latest
+        tool.status = "up_to_date"
+      }
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    // 切到 all 视图：条隐藏（all 不出场）但状态保留
+    await wrapper.setProps({ filter: "all" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(false)
+    // 切回 updatable：结果态原样还在（未因视图切换被重置）
+    await wrapper.setProps({ filter: "updatable" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    wrapper.unmount()
+  })
 })
 
 // ---------- 0.9.1 ④ 缺失态（cli_missing：配置在、命令行程序不在） ----------
@@ -2238,24 +2303,29 @@ describe("缺失态（0.9.1 ④）", () => {
   })
 
   it("缺失条目不进批量：一只正常 + 一只缺失不凑数（条不出）；两正常 + 缺失 = 待命计数 2", async () => {
-    const w1 = await mountWithTools([entry(), missingEntry()])
+    // 条只在「可更新」视图出场（2026-10-13 作用域裁定）——缺失条目 status 为
+    // update_available 会进视图，但 cli_missing 挡在批量资格外
+    const w1 = await mountWithTools([entry(), missingEntry()], "updatable")
     expect(w1.find('[data-parity="update-bar"]').exists()).toBe(false)
     w1.unmount()
 
-    const w2 = await mountWithTools([
-      entry(),
-      entry({
-        tool: {
-          key: "npm:a:a",
-          name: "aa",
-          source: "npm",
-          package: "aa",
-          version: "1.0.0",
-          latest: "1.1.0",
-        },
-      }),
-      missingEntry(),
-    ])
+    const w2 = await mountWithTools(
+      [
+        entry(),
+        entry({
+          tool: {
+            key: "npm:a:a",
+            name: "aa",
+            source: "npm",
+            package: "aa",
+            version: "1.0.0",
+            latest: "1.1.0",
+          },
+        }),
+        missingEntry(),
+      ],
+      "updatable",
+    )
     const barEl = w2.find('[data-parity="update-bar"]')
     expect(barEl.exists()).toBe(true)
     expect(w2.text()).toContain(t("cli.updateAllCount", { n: 2 }))

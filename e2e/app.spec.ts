@@ -358,11 +358,15 @@ test.describe("CLI 工具域", () => {
     await expect(page.getByText("claude-agent", { exact: true })).toBeVisible()
   })
 
-  test("Update all 条（0.9.1 ②）：≥2 可更新出现 → 风险确认 → 串行更新 → 结果行聚合（成功零 toast）", async ({
+  test("Update all 条（0.9.1 ②）：只在可更新视图出场 → 风险确认 → 串行更新 → 结果行聚合（成功零 toast）", async ({
     app,
   }) => {
     const { page } = app
-    // fixtures 里 gh 与 chrome-devtools-mcp 两只 update_available → 待命条出现
+    // 作用域（2026-10-13 二次裁定）：all 视图不出条——fixtures 里 gh 与
+    // chrome-devtools-mcp 两只 update_available 也不出
+    await expect(page.locator('[data-parity="update-bar"]')).toHaveCount(0)
+    // 切「可更新」视图：待命条出现（批量 = 视图内全部可更新）
+    await page.locator('[data-nav-key="tool:updatable"]').click()
     await expect(page.getByText("2 个工具有更新：gh, chrome-devtools-mcp")).toBeVisible()
     // 风险确认 sheet：三句人话；取消不发起任何动作
     await page.getByRole("button", { name: "全部更新", exact: true }).click()
@@ -378,7 +382,8 @@ test.describe("CLI 工具域", () => {
     // 确认 → 逐个串行调用（清单顺序）→ mock 镜像版本回填 → 结果行聚合 from → to
     await page.getByRole("button", { name: "全部更新", exact: true }).click()
     await page.getByRole("dialog").getByRole("button", { name: "全部更新" }).click()
-    // 结果行出现 = 批内两个动作都已落地（串行推进完结），此刻 invoke 记录已齐
+    // 结果行出现 = 批内两个动作都已落地（串行推进完结），此刻 invoke 记录已齐。
+    // 可更新集被批清空后视图虽空，结果行仍常驻（成功零 toast，条是唯一反馈通道）
     await expect(page.getByText(/已更新 2 个/)).toBeVisible()
     const calls = await app.invoked()
     expect(
@@ -386,6 +391,8 @@ test.describe("CLI 工具域", () => {
     ).toEqual(["brew:gh:gh", "npx:chrome-devtools-mcp:chrome-devtools-mcp"])
     await expect(page.getByText("gh 2.97.0 → 2.98.0")).toBeVisible()
     await expect(page.getByText("chrome-devtools-mcp 0.4.0 → 0.6.1")).toBeVisible()
+    // 清空后的可更新视图不出空态顶掉结果行：卡片清零但结果行仍常驻
+    await expect(page.locator("article")).toHaveCount(0)
   })
 
   test("缺失态（0.9.1 ④）：warn 徽标 + 动作隐藏 + 详情照展 + 计数照常计入", async ({ app }) => {
