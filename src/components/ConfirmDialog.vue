@@ -10,6 +10,8 @@ import { useModalFocus } from "@/lib/modalA11y"
 defineProps<{
   title: string
   body?: string
+  /** 多段正文（每项独立成段）——与 body 二选一；「全部更新」风险确认的三句人话用 */
+  bodyLines?: string[]
   confirmText: string
   cancelText: string
   /** 危险操作：确认按钮红调 + 图标红调 */
@@ -65,6 +67,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
               <p v-if="body" class="mt-1.5 text-[12px] leading-relaxed text-ink-secondary">
                 {{ body }}
               </p>
+              <template v-else-if="bodyLines?.length">
+                <p
+                  v-for="(line, i) in bodyLines"
+                  :key="i"
+                  class="mt-1.5 text-[12px] leading-relaxed text-ink-secondary"
+                >
+                  {{ line }}
+                </p>
+              </template>
             </div>
           </div>
           <div class="mt-5 flex items-center justify-end gap-2">

@@ -255,7 +255,16 @@ export function installTauriMock(state: MockState): void {
       case "cli_run_action":
       case "cli_run_user_command": {
         // 模拟引擎行为：结果落盘后广播 cli-event（前端据此重拉快照清 spinner）。
-        // 延迟广播留出可观测的"进行中"窗口——同步 emit 会让 spinner 出现即消失
+        // 延迟广播留出可观测的"进行中"窗口——同步 emit 会让 spinner 出现即消失。
+        // update 动作镜像引擎的版本回填语义（升级成功 → 版本追平 latest、状态
+        // 翻「已是最新」）——Update all 结果行的 from → to 聚合以此为数据源
+        if (cmd === "cli_run_action" && args.action === "update") {
+          const entry = state.cliTools.find((e) => e.tool.key === args.key)
+          if (entry?.tool.latest) {
+            entry.tool.version = entry.tool.latest
+            entry.status = "up_to_date"
+          }
+        }
         const seq = ++cliSeq
         setTimeout(() => mock.emit("cli-event", { seq }), 300)
         return null

@@ -205,6 +205,30 @@ export function cliToolFixtures(): CliEntry[] {
       check_cmd: "dws self check",
       update_cmd: "dws self update",
     },
+    {
+      // 0.9.1 ④ 缺失态（cli_missing）：名录 Agent 的家目录配置还在（login/MCP
+      // 照探），命令行程序不在了（npm reify 间隙/卸载残态）——行内 warn 徽标 +
+      // 动作按钮隐藏 + 计数照常计入；重装后自动恢复
+      tool: {
+        key: "npm:@google/gemini-cli:gemini",
+        name: "gemini",
+        path: "",
+        source: "npm",
+        package: "@google/gemini-cli",
+        version: "0.14.0",
+        installed_at_ms: now - 60 * 24 * HOUR,
+        agent_confidence: "known",
+        login_state: true,
+        // 配置事实照探（0.9.1 ④ 的价值主张：缺失但可感知）
+        mcp_servers: ["noterm"],
+        cli_missing: true,
+        attribution: { kind: "unknown" },
+      },
+      status: null,
+      checkable: false,
+      note: undefined,
+      pinned: false,
+    },
   ]
 }
 

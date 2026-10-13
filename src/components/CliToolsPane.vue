@@ -41,6 +41,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 // 警告故拆除），但约束依然成立：禁止改回 type 导入
 import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
 import ConfirmDialog from "@/components/ConfirmDialog.vue"
+import type { UpdateAllBarModel } from "@/components/UpdateAllBar.vue"
+// UpdateAllBar 同为模板运行时组件引用（值导入纪律见上：<UpdateAllBar> 被优化成
+// type 导入会静默渲染为空）
+import UpdateAllBar from "@/components/UpdateAllBar.vue"
 import { agentNameMatches } from "@/lib/agentMatch"
 import { cliSourceGroupTag, cliSourceMeta } from "@/lib/cliSources"
 import type {
@@ -53,9 +57,16 @@ import type {
   VersionPoint,
 } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
-import { type MessageKey, t, tError } from "@/lib/i18n"
+import { locale, type MessageKey, t, tError } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
+import {
+  runUpdateAllSerial,
+  toUpdateAllItem,
+  type UpdateAllItem,
+  type UpdateAllOutcome,
+  updateAllBatch,
+} from "@/lib/updateAll"
 import { useGallerySelection } from "@/lib/useGallerySelection"
 import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
@@ -329,8 +340,11 @@ function latestSuffixKey(entry: CliEntry): MessageKey {
   return entry.checkable || entry.check_cmd ? "cli.notChecked" : "cli.latestUnknown"
 }
 
-/** 列表副行：备注与包名共存（`note · package`）；包名与命令同名时省略 */
+/** 列表副行：备注与包名共存（`note · package`）；包名与命令同名时省略；
+ *  缺失条目 = 人话说明整段顶替（warn 色由模板层给，副行不再说包名——
+ *  那一刻用户要的是"为什么动作没了"） */
 function listSubline(entry: CliEntry): string {
+  if (entry.tool.cli_missing === true) return t("cli.missingNote")
   const pkg =
     entry.tool.package && entry.tool.package !== entry.tool.name ? entry.tool.package : null
   return [entry.note ?? null, pkg].filter(Boolean).join(" · ")
@@ -609,6 +623,8 @@ async function checkOne(entry: CliEntry) {
 function busyLabel(key: string): MessageKey | null {
   if (store.runningActions[key] === "update") return "cli.updating"
   if (store.runningActions[key] === "remove") return "cli.removing"
+  // 批量更新在途（含排队）：v1 不区分排队/执行，行按钮统一转圈（迭代规划 §二）
+  if (isBatchBusy(key)) return "cli.updating"
   if (checkingKey.value === key) return "cli.checking"
   return null
 }
@@ -666,21 +682,23 @@ async function setUserFor(key: string, patch: CliUserPatch) {
 
 /** 动作行条件（2026-09-29 v6 迁移定稿；同日 Finder 频率归位对调）：更新仅有
  *  新版本（或自配升级命令）时出、检查仅可查（注册表源或自定义检查命令）
- *  时出；Finder 收 ⋯ 菜单（canReveal 上报 TitleBar），不在动作行 */
+ *  时出；Finder 收 ⋯ 菜单（canReveal 上报 TitleBar），不在动作行。
+ *  缺失条目（cli_missing）无本体可动——更新/检查一律不出（0.9.1 ④） */
 const detailCanUpdate = computed(() => {
   const s = selected.value
   return (
     !!s &&
+    s.tool.cli_missing !== true &&
     (s.update_cmd !== undefined || (s.status === "update_available" && updateSupported(s.tool)))
   )
 })
 const detailUpdating = computed(() => {
   const s = selected.value
-  return !!s && store.runningActions[s.tool.key] === "update"
+  return !!s && (store.runningActions[s.tool.key] === "update" || isBatchBusy(s.tool.key))
 })
 const detailCanCheck = computed(() => {
   const s = selected.value
-  return !!s && Boolean(s.checkable || s.check_cmd)
+  return !!s && s.tool.cli_missing !== true && Boolean(s.checkable || s.check_cmd)
 })
 const detailChecking = computed(() => {
   const s = selected.value
@@ -774,12 +792,16 @@ async function onToolContext(entry: CliEntry) {
   // 右键未选中的行：选择重置为该行（Finder 惯例）。多选态下菜单仍作用于
   // 被右键的条目——批量动作未开，菜单内容不随多选切换
   if (!isSelected(key)) selectSingle(key)
+  // 缺失条目（0.9.1 ④）：没有本体，检查/更新/卸载都没有意义——整组不出
+  //（菜单还在的项：查看/打开/复制/置顶/忽略/标记）
+  const missing = entry.tool.cli_missing === true
   const canUpdate =
-    entry.update_cmd !== undefined ||
-    (entry.status === "update_available" && updateSupported(entry.tool))
+    !missing &&
+    (entry.update_cmd !== undefined ||
+      (entry.status === "update_available" && updateSupported(entry.tool)))
   const hasPath = Boolean(entry.tool.path)
   const items: NativeMenuEntry[] = []
-  if (entry.checkable || entry.check_cmd) {
+  if (!missing && (entry.checkable || entry.check_cmd)) {
     items.push({
       type: "item",
       id: "check",
@@ -828,7 +850,7 @@ async function onToolContext(entry: CliEntry) {
   } else {
     items.push({ type: "item", id: "clearKind", label: t("cli.clearAgentMark") })
   }
-  if (actionSupported(entry.tool)) {
+  if (actionSupported(entry.tool) && !missing) {
     items.push({ type: "separator" }, { type: "item", id: "uninstall", label: t("cli.uninstall") })
   }
   await popupNativeMenu(items, (id) => void onToolCtxAction(id, entry))
@@ -913,6 +935,156 @@ function doRemove() {
   if (!target) return
   store.runAction(target.tool.key, "remove").catch((e: unknown) => toasts.push(tError(e), "error"))
 }
+
+// ---------- 全部更新（0.9.1 ②）：待命 → 风险确认 → 串行运行 → 结果常驻 ----------
+// 条挂清单顶部，≥2 个可更新才出现（单个就地 ↓ 即可，不打扰）；筛选/搜索语境
+// 收起——批量只对全量清单语义成立。行为权威：0.9.1 迭代规划 §三 §四。
+// 反馈语言（UI-RULES §4）：成功零 toast、结果行接棒；失败聚合进结果行不 toast
+//（失败者行内 ↓ 即重试入口）。确认后逐个串行调用既有单工具更新动作（前端不
+// 并发；引擎同源队列是第二道兜底），运行期间批内行内按钮同步 busy。
+
+const updateAllPhase = ref<"idle" | "running" | "done">("idle")
+/** 批内队列：确认时刻的可更新集快照（运行中清单刷新不改写队列） */
+const updateAllQueue = ref<UpdateAllItem[]>([])
+/** 当前推进到的批内下标（0 起始；运行文案里 +1） */
+const updateAllIndex = ref(0)
+const updateAllResults = ref<UpdateAllOutcome[]>([])
+const updateAllConfirmOpen = ref(false)
+
+const updateAllBatchList = computed(() => updateAllBatch(store.tools))
+
+/** 批内条目（含排队中）的行内 busy（v1 不区分排队/执行——行按钮统一转圈，
+ *  与引擎 active_actions 语义一致） */
+function isBatchBusy(key: string): boolean {
+  return updateAllPhase.value === "running" && updateAllQueue.value.some((i) => i.key === key)
+}
+
+/** 条可见性：全量清单语境且（待命且可更新集 ≥2 / 运行中 / 结果态常驻；
+ *  结果行的让位重置见下方 watch） */
+const updateBarVisible = computed(() => {
+  if (props.filter !== "all" || props.search.trim() !== "") return false
+  if (updateAllPhase.value === "idle") return updateAllBatchList.value.length >= 2
+  return true
+})
+
+/** 呈现模型（语义在 pane 算好，UpdateAllBar 只管长相与文案组装） */
+const updateBarModel = computed<UpdateAllBarModel | null>(() => {
+  const phase = updateAllPhase.value
+  if (phase === "running") {
+    return {
+      phase: "running",
+      current: updateAllQueue.value[updateAllIndex.value]?.name ?? "",
+      index: updateAllIndex.value + 1,
+      total: updateAllQueue.value.length,
+    }
+  }
+  if (phase === "done") {
+    const ok = updateAllResults.value.filter((r) => r.ok)
+    const failed = updateAllResults.value.filter((r) => !r.ok)
+    if (failed.length === 0) {
+      return {
+        phase: "success",
+        pairs: ok.map((r) => ({
+          key: r.key,
+          name: r.name,
+          // from→to 从动作前后 store 里的版本取；to 未变（自升级命令等无
+          // 版本号变化的形态）只报名不硬凑箭头
+          ver:
+            r.to == null || r.to === r.from
+              ? undefined
+              : r.from
+                ? `${r.from} → ${r.to}`
+                : `→ ${r.to}`,
+        })),
+      }
+    }
+    const joiner = locale.value === "en" ? ", " : "、"
+    return {
+      phase: "partial",
+      okCount: ok.length,
+      failText: t("cli.updateAllFailCount", {
+        m: failed.length,
+        names: failed
+          .map((f) =>
+            t("cli.updateAllFailItem", {
+              name: f.name,
+              reason: f.reason ?? t("cli.updateAllFailGeneric"),
+            }),
+          )
+          .join(joiner),
+      }),
+    }
+  }
+  const batch = updateAllBatchList.value
+  if (batch.length < 2) return null
+  return {
+    phase: "standby",
+    count: batch.length,
+    names: batch.map((e) => e.tool.name).join(", "),
+  }
+})
+
+function resetUpdateAllBar() {
+  updateAllPhase.value = "idle"
+  updateAllQueue.value = []
+  updateAllIndex.value = 0
+  updateAllResults.value = []
+}
+
+/** 结果行的让位：下一次清单刷新出现「上一批没处理过」的新可更新集（≥2）时
+ *  重置回待命。批内遗留（失败者 / 无版本号变化的自升级成功）不触发——那是
+ *  结果行自己刚说过的事，原地再弹一遍待命条等于把同一句话连说两次 */
+watch(updateAllBatchList, (batch) => {
+  if (updateAllPhase.value !== "done" || batch.length < 2) return
+  const processed = new Set(updateAllQueue.value.map((i) => i.key))
+  if (batch.some((e) => !processed.has(e.tool.key))) resetUpdateAllBar()
+})
+
+function requestUpdateAll() {
+  if (updateAllBatchList.value.length < 2) return
+  updateAllConfirmOpen.value = true
+}
+
+/** 确认后的串行推进：runOne 与行内更新同一动作通道（自配升级命令走
+ *  run_user_command，其余走包管理器动作）；引擎在动作返回前已回填版本
+ *  （重扫随后），刷新本地镜像读 from→to 的 to。失败不 toast——聚进结果行 */
+function confirmUpdateAll() {
+  updateAllConfirmOpen.value = false
+  const items = updateAllBatchList.value.map(toUpdateAllItem)
+  if (items.length === 0) return
+  updateAllQueue.value = items
+  updateAllIndex.value = 0
+  updateAllResults.value = []
+  updateAllPhase.value = "running"
+  void runUpdateAll(items)
+}
+
+async function runUpdateAll(items: UpdateAllItem[]) {
+  const outcomes = await runUpdateAllSerial(
+    items,
+    async (key) => {
+      const entry = store.tools.find((e) => e.tool.key === key)
+      if (entry?.update_cmd !== undefined) await store.runUserCommand(key, "update")
+      else await store.runAction(key, "update")
+      await store.refresh().catch(() => {})
+    },
+    (key) => store.tools.find((e) => e.tool.key === key)?.tool.version,
+    (i) => {
+      updateAllIndex.value = i
+    },
+  )
+  updateAllResults.value = outcomes
+  updateAllPhase.value = "done"
+  // 完成后再对账一次清单（每个动作引擎已各自触发重扫，这里只取最终快照；
+  // 下一轮新可更新集出现时由上方 watch 让位重置）
+  await store.refresh().catch(() => {})
+}
+
+const updateAllConfirmLines = computed(() => [
+  t("cli.updateAllConfirmBody1"),
+  t("cli.updateAllConfirmBody2"),
+  t("cli.updateAllConfirmBody3"),
+])
 
 // ---------- 右栏「常用指令」行 ----------
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
@@ -1115,6 +1287,9 @@ function agentStateOf(s: CliEntry): "none" | "auto" | "manual" {
 const detailCtx = computed(() => {
   const s = selected.value
   if (!s) return null
+  // 缺失条目（cli_missing）：没有本体 → 卸载/删除不再是合法动作（0.9.1 ④）；
+  // 终端/Finder 随路径缺席自然不可用
+  const missing = s.tool.cli_missing === true
   return {
     name: s.tool.name,
     ignored: s.status === "ignored",
@@ -1122,8 +1297,8 @@ const detailCtx = computed(() => {
     canTerminal: Boolean(s.tool.path),
     canReveal: Boolean(s.tool.path),
     canRegistry: registryUrl(s.tool, s.repo_url) != null,
-    canUninstall: actionSupported(s.tool),
-    canRemove: removableStandalone(s.tool),
+    canUninstall: !missing && actionSupported(s.tool),
+    canRemove: !missing && removableStandalone(s.tool),
     // Agent 标记态（与右键菜单的 kind 三项同一判定，写点单份）：
     // 人工 kind 在场 → manual；否则按自动识别有无 → auto / none
     agentState: agentStateOf(s),
@@ -1319,7 +1494,14 @@ async function openAgentDetail(name: string) {
  *  注册在先、先触发，须先放行）；备注编辑中的 Esc 由 input 的 .stop 截留。 */
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key !== "Escape") return
-  if (attrFixOpen.value || uninstallTarget.value || removeTarget.value || noteEditing.value) return
+  if (
+    attrFixOpen.value ||
+    uninstallTarget.value ||
+    removeTarget.value ||
+    updateAllConfirmOpen.value ||
+    noteEditing.value
+  )
+    return
   if (selectedKey.value) {
     e.preventDefault()
     void closeDetail()
@@ -1401,10 +1583,19 @@ defineExpose({
               >
                 {{ selected.tool.name }}
               </div>
+              <!-- 缺失态（0.9.1 ④）：warn 徽标顶替状态胶囊——这一刻最重要的事实
+                   是"CLI 不在了"，版本四态退位；动作行不出更新/检查（下方 computed） -->
+              <span
+                v-if="selected.tool.cli_missing"
+                class="inline-flex shrink-0 items-center gap-[6px] text-[12.5px] font-semibold text-status-warning-deep"
+              >
+                <span class="h-[7px] w-[7px] rounded-full bg-status-warning" />
+                {{ t("cli.missingBadge") }}
+              </span>
               <!-- 详情页头允许胶囊（DESIGN-SPEC：单页最重要状态的唯一位置）；规格对齐
                    StatusBadge。无更新源的工具没有可陈述的状态——不显示（不留"未检查"谎话） -->
               <span
-                v-if="selected.status"
+                v-else-if="selected.status"
                 class="inline-flex shrink-0 items-center gap-[6px] rounded-full py-[4px] pl-[8px] pr-[10px] text-[12.5px] font-semibold"
                 :class="[
                   STATUS_META[selected.status].dot === 'bg-accent'
@@ -1417,9 +1608,12 @@ defineExpose({
                 <span class="h-[7px] w-[7px] rounded-full" :class="STATUS_META[selected.status].dot" />
                 {{ t(STATUS_META[selected.status].label) }}
               </span>
-              <!-- 版本紧随胶囊：具体数字承接"有没有新版本"；只有新版箭头用 accent -->
+              <!-- 版本紧随胶囊：具体数字承接"有没有新版本"；只有新版箭头用 accent
+                   （缺失条目不带更新箭头——没有可去的"新版"） -->
               <span class="shrink-0 whitespace-nowrap font-mono text-[12px]">
-                <template v-if="selected.status === 'update_available' && selected.tool.latest">
+                <template
+                  v-if="!selected.tool.cli_missing && selected.status === 'update_available' && selected.tool.latest"
+                >
                   <span class="text-ink-secondary">{{ selected.tool.version ?? t("cli.versionUnknown") }}</span>
                   <span class="text-ink-muted"> → </span>
                   <span class="font-semibold text-accent">{{ selected.tool.latest }}</span>
@@ -1435,6 +1629,14 @@ defineExpose({
               :title="selected.tool.description"
             >
               {{ selected.tool.description }}
+            </p>
+            <!-- 缺失说明（0.9.1 ④）：同清单副行的一句话——没装无可更新/卸载，
+                 详情里 login/MCP 等配置事实照常在探 -->
+            <p
+              v-if="selected.tool.cli_missing"
+              class="mt-1 text-[12px] leading-relaxed text-status-warning-deep"
+            >
+              {{ t("cli.missingNote") }}
             </p>
           </div>
           <!-- 动作行（对象级高频，取代"命令驻标题栏"旧模型）：更新（仅有新版本时，
@@ -1997,11 +2199,19 @@ defineExpose({
 
     <!-- 卡片网格（规格对齐 ProjectCard：150px 等高、hairline、hover 只加阴影加深边）。
          区域键盘模型：卡片自身不可聚焦（画廊同款），方向键经 pane 根游标选中，
-         Enter 进详情；⌘/⇧ 点击多选，普通点击进详情 -->
-    <div
-      v-else-if="props.viewForm === 'card'"
-      class="@container min-h-0 flex-1 overflow-y-auto p-3 [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
-    >
+         Enter 进详情；⌘/⇧ 点击多选，普通点击进详情。
+         Update all 条（0.9.1 ②）钉在滚动区之上——运行/结果态不随清单滚走 -->
+    <div v-else-if="props.viewForm === 'card'" class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <UpdateAllBar
+        v-if="updateBarVisible && updateBarModel"
+        :model="updateBarModel"
+        data-parity="update-bar"
+        class="mx-3 mt-3"
+        @run="requestUpdateAll"
+      />
+      <div
+        class="@container min-h-0 flex-1 overflow-y-auto p-3 [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
+      >
       <div
         data-tools-grid
         class="grid grid-cols-1 gap-3.5 @[460px]:grid-cols-2 @[720px]:grid-cols-3"
@@ -2036,6 +2246,15 @@ defineExpose({
                 <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
                 {{ t(busyLabel(entry.tool.key) ?? "cli.checking") }}
               </span>
+              <!-- 缺失态（0.9.1 ④）：warn 徽标顶替版本四态（cli-tools.html v2
+                   配方：warning 点 + warning-deep 文字，密集区色点+文字语言） -->
+              <span
+                v-else-if="entry.tool.cli_missing"
+                class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium text-status-warning-deep"
+              >
+                <span class="h-[7px] w-[7px] shrink-0 rounded-full bg-status-warning" />
+                {{ t("cli.missingBadge") }}
+              </span>
               <span
                 v-else-if="entry.status"
                 class="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap text-[11px] font-medium"
@@ -2045,11 +2264,15 @@ defineExpose({
                 {{ t(STATUS_META[entry.status].label) }}
               </span>
             </div>
-            <!-- 来源 + 版本：label 12px secondary、值 mono 11.5 semibold（项目卡片字段行同规格） -->
+            <!-- 来源 + 版本：label 12px secondary、值 mono 11.5 semibold（项目卡片字段行同规格）；
+                 缺失条目版本列不带更新箭头（没有可去的"新版"） -->
             <div class="space-y-1 text-[12px] text-ink-secondary">
               <div class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
                 <span class="shrink-0">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
-                <template v-if="entry.status === 'update_available' && entry.tool.latest">
+                <template v-if="entry.tool.cli_missing">
+                  <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version ?? t("cli.versionUnknown") }}</span>
+                </template>
+                <template v-else-if="entry.status === 'update_available' && entry.tool.latest">
                   <span class="font-mono text-[11.5px] font-semibold text-ink">{{ entry.tool.version ?? t("cli.versionUnknown") }}</span>
                   <span class="shrink-0 text-ink-muted">→</span>
                   <span class="font-mono text-[11.5px] font-semibold text-accent">{{ entry.tool.latest }}</span>
@@ -2061,8 +2284,17 @@ defineExpose({
                 <span v-else class="shrink-0 text-[11px] text-ink-muted">{{ t("cli.versionUnknown") }}</span>
               </div>
               <!-- 副行备注优先（用户自己写的最重要）；无备注展示安装时间，
-                   多命令包附命令数（聚合标识） -->
+                   多命令包附命令数（聚合标识）。缺失 = 人话说明整段顶替
+                   （warn 色、窄卡列允许折行——不截断"重装后自动恢复"） -->
               <div
+                v-if="entry.tool.cli_missing"
+                class="whitespace-normal text-[11px] leading-[16px] text-status-warning-deep"
+                :title="t('cli.missingNote')"
+              >
+                {{ t("cli.missingNote") }}
+              </div>
+              <div
+                v-else
                 class="truncate text-[11px] leading-[16px]"
                 :class="entry.note ? 'text-ink-secondary' : 'text-ink-muted'"
                 :title="entry.note || t('cli.installedOn', { when: relDate(entry.tool.installed_at_ms) })"
@@ -2079,31 +2311,38 @@ defineExpose({
                归因到识别名录中的 Agent 时整段可点 → 跳该 Agent 详情（同域）；
                .stop 防止触发卡片自身的进详情，静态观感与纯文本一致。
                有新版（或自配升级命令）先出更新钮——卡片上是该工具最高频动作；
-               检查次之。两钮不按状态着色（v5 铁律） -->
+               检查次之。两钮不按状态着色（v5 铁律）。
+               缺失条目（0.9.1 ④）：无本体可动——更新/检查整组不渲染 -->
           <div class="flex items-center gap-2 pt-2.5">
-            <button
-              v-if="entry.status === 'update_available' || entry.update_cmd !== undefined"
-              type="button"
-              class="control-btn"
-              :disabled="store.runningActions[entry.tool.key] !== undefined"
-              :title="t('cli.update')"
-              tabindex="-1"
-              @click.stop="updateEntry(entry)"
-            >
-              <Loader2 v-if="store.runningActions[entry.tool.key] === 'update'" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <ArrowDownToLine v-else class="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              class="control-btn"
-              :disabled="checkingKey !== null || store.runningActions[entry.tool.key] !== undefined"
-              :title="t('cli.checkUpdates')"
-              tabindex="-1"
-              @click.stop="checkOne(entry)"
-            >
-              <Loader2 v-if="checkingKey === entry.tool.key" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            <template v-if="!entry.tool.cli_missing">
+              <button
+                v-if="entry.status === 'update_available' || entry.update_cmd !== undefined"
+                type="button"
+                class="control-btn"
+                :disabled="store.runningActions[entry.tool.key] !== undefined || isBatchBusy(entry.tool.key)"
+                :title="t('cli.update')"
+                tabindex="-1"
+                @click.stop="updateEntry(entry)"
+              >
+                <Loader2
+                  v-if="store.runningActions[entry.tool.key] === 'update' || isBatchBusy(entry.tool.key)"
+                  class="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+                <ArrowDownToLine v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="control-btn"
+                :disabled="checkingKey !== null || store.runningActions[entry.tool.key] !== undefined || isBatchBusy(entry.tool.key)"
+                :title="t('cli.checkUpdates')"
+                tabindex="-1"
+                @click.stop="checkOne(entry)"
+              >
+                <Loader2 v-if="checkingKey === entry.tool.key" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </template>
             <span class="flex min-w-0 items-center gap-1 truncate text-[11px] text-ink-muted">
               <Sparkles v-if="entry.tool.attribution.kind === 'agent'" class="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
               <button
@@ -2119,10 +2358,19 @@ defineExpose({
           </div>
         </article>
       </div>
+      </div>
     </div>
 
     <!-- 列表形态：备忘录式行（圆角 hover 填充、无行间分隔线，对齐项目列表） -->
     <div v-else class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <!-- Update all 条（0.9.1 ②）：钉在列头之上，不随清单滚动 -->
+      <UpdateAllBar
+        v-if="updateBarVisible && updateBarModel"
+        :model="updateBarModel"
+        data-parity="update-bar"
+        class="mx-3 mt-3"
+        @run="requestUpdateAll"
+      />
       <div class="mx-3 flex shrink-0 items-center gap-4 border-b-[0.5px] border-hairline py-[9px] pl-3 pr-4 text-[11px] font-semibold tracking-[0.2px] text-ink-muted">
         <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true" />
         <span class="min-w-0 flex-[1.5] truncate">{{ t("cli.colName") }}</span>
@@ -2169,6 +2417,11 @@ defineExpose({
                 <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
                 {{ t(busyLabel(entry.tool.key) ?? "cli.checking") }}
               </span>
+              <!-- 缺失态（0.9.1 ④）：warn 文字徽标顶替版本四态 -->
+              <span
+                v-else-if="entry.tool.cli_missing"
+                class="shrink-0 text-[11px] font-medium text-status-warning-deep"
+              >{{ t("cli.missingBadge") }}</span>
               <span
                 v-else-if="entry.status"
                 class="shrink-0 text-[11px] font-medium"
@@ -2177,9 +2430,17 @@ defineExpose({
             </span>
             <!-- 副行：备注与包名共存（备注是人话、包名是身份，都不该被挤掉）；
                  包名与命令同名时无信息量，省略。两者皆空时整行不渲染——
-                 占位空槽会把名称顶得偏离其它列的垂直中线（2026-09-23 验收） -->
+                 占位空槽会把名称顶得偏离其它列的垂直中线（2026-09-23 验收）。
+                 缺失 = 人话说明顶替（warn 色；列表列宽有限，全文走 title） -->
             <span
-              v-if="listSubline(entry)"
+              v-if="entry.tool.cli_missing"
+              class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-status-warning-deep"
+              :title="t('cli.missingNote')"
+            >
+              {{ t("cli.missingNote") }}
+            </span>
+            <span
+              v-else-if="listSubline(entry)"
               class="mt-px h-[13px] truncate text-[11px] leading-[13px] text-ink-muted"
               :class="entry.note ? '' : 'font-mono'"
               :title="listSubline(entry)"
@@ -2189,7 +2450,8 @@ defineExpose({
           </span>
           <span class="w-[88px] shrink-0 truncate text-[12px] text-ink-secondary">{{ t(cliSourceMeta(entry.tool.source).label) }}</span>
           <span class="w-[165px] shrink-0 truncate font-mono text-[11.5px] text-ink-secondary">
-            <template v-if="entry.status === 'update_available' && entry.tool.latest">
+            <template v-if="entry.tool.cli_missing">{{ entry.tool.version ?? t("cli.versionUnknown") }}</template>
+            <template v-else-if="entry.status === 'update_available' && entry.tool.latest">
               {{ entry.tool.version }} → <span class="font-semibold text-accent">{{ entry.tool.latest }}</span>
             </template>
             <template v-else-if="entry.tool.version">{{ entry.tool.version }}<span v-if="!entry.tool.latest"> · {{ t(latestSuffixKey(entry)) }}</span></template>
@@ -2242,6 +2504,20 @@ defineExpose({
       danger
       @close="removeTarget = null"
       @confirm="doRemove"
+    />
+
+    <!-- 全部更新风险确认（0.9.1 ②）：「全部更新」点击后的闸门——三句人话
+         说明风险（替换工具本体/个别可能失败/失败保持原版本可重试），确认才
+         进入串行运行；accent 形制（批量更新不是破坏性动作，不出 danger 红）。
+         取消 / 确认，Escape 与遮罩点击同取消（ConfirmDialog 内建） -->
+    <ConfirmDialog
+      v-if="updateAllConfirmOpen"
+      :title="t('cli.updateAllConfirmTitle', { n: updateAllBatchList.length })"
+      :body-lines="updateAllConfirmLines"
+      :confirm-text="t('cli.updateAllButton')"
+      :cancel-text="t('common.cancel')"
+      @close="updateAllConfirmOpen = false"
+      @confirm="confirmUpdateAll"
     />
   </div>
 </template>

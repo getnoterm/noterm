@@ -101,6 +101,10 @@ export interface CliTool {
   /** 使用该工具（作为项目依赖）的已登记项目（Tools×Projects 依赖索引，
    *  每轮扫描重算；undefined = 没有项目使用，不渲染区块） */
   used_by?: UsedByProject[]
+  /** CLI 未找到（引擎判定：家目录配置还在但命令行程序不在——npm reify
+   *  间隙/卸载残态；serde default false）：行内出 warn 徽标、隐藏更新/卸载
+   *  动作，详情照常可开（login/MCP 等配置事实继续可探）；重装后自动恢复 */
+  cli_missing?: boolean
   /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
   attribution: Attribution
 }

@@ -1935,3 +1935,364 @@ describe("版本历史时间线（v6 .tl 形态）", () => {
     empty.unmount()
   })
 })
+
+// ---------- 0.9.1 ②「全部更新」条（行为权威：迭代规划 §三 §四） ----------
+
+describe("Update all 条（0.9.1 ②）", () => {
+  /** 三只可更新工具（demo/aa/bb），快照可变以模拟引擎事件回流 */
+  function updatableSnap() {
+    const snap = {
+      tools: [
+        entry(), // npm:demo:demo demo 1.0.0 → 2.0.0（homebrew）
+        entry({
+          tool: {
+            key: "npm:a:a",
+            name: "aa",
+            source: "npm",
+            package: "aa",
+            version: "1.0.0",
+            latest: "1.1.0",
+          },
+        }),
+        entry({
+          tool: {
+            key: "npm:b:b",
+            name: "bb",
+            source: "npm",
+            package: "bb",
+            version: "2.0.0",
+            latest: "2.1.0",
+          },
+        }),
+      ],
+      seq: 1,
+      running_actions: {},
+    } as CliSnapshot
+    vi.mocked(api.cliSnapshot).mockImplementation(async () => structuredClone(snap) as CliSnapshot)
+    return snap
+  }
+
+  const bar = (wrapper: ReturnType<typeof mount>) => wrapper.find('[data-parity="update-bar"]')
+
+  /** 待命条里的「全部更新」主按钮 */
+  const runButton = (wrapper: ReturnType<typeof mount>) =>
+    bar(wrapper)
+      .findAll("button")
+      .find((b) => b.text().includes(t("cli.updateAllButton")))
+
+  /** 确认 sheet 里的按钮（scope 到 [role="dialog"]——待命条的「全部更新」同名，
+   *  按 document 顺序找会命中条上的那颗） */
+  const dialogButton = (text: string) =>
+    Array.from(document.body.querySelectorAll('[role="dialog"] button')).find((b) =>
+      b.textContent?.includes(text),
+    )
+
+  async function mountCard() {
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "card" },
+      attachTo: document.body,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    return wrapper
+  }
+
+  it("待命态：≥2 可更新才出现（N 个工具有更新 + 名单 + accent 主按钮）；1 个不打扰", async () => {
+    const snap = updatableSnap()
+    const wrapper = await mountCard()
+    expect(bar(wrapper).exists()).toBe(true)
+    expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 3 }))
+    expect(wrapper.text()).toContain("demo, aa, bb")
+    expect(runButton(wrapper)?.classes()).toContain("bg-accent")
+
+    // 只剩一只可更新：整条不出现（单工具就地 ↓ 即可）
+    snap.tools = [snap.tools[0]]
+    snap.seq = 2
+    await useCliToolsStore().refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it("筛选语境收起（批量只对全量清单语义成立）", async () => {
+    updatableSnap()
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = await mount(CliToolsPane, {
+      props: { search: "", filter: "updatable", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(false)
+    await wrapper.setProps({ filter: "all" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(bar(wrapper).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it("风险确认：三句人话；取消不执行；确认后串行推进（前一个落地才发下一个），批内行内按钮同步 busy", async () => {
+    const snap = updatableSnap()
+    const toasts = useToastsStore()
+    const order: string[] = []
+    let releaseDemo!: () => void
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      order.push(key)
+      if (key === "npm:demo:demo") await new Promise<void>((r) => (releaseDemo = r))
+    })
+    const wrapper = await mountCard()
+
+    // 待命 → 「全部更新」→ 确认 sheet（三句风险人话 + 取消/全部更新双钮）
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).toContain(t("cli.updateAllConfirmTitle", { n: 3 }))
+    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody1"))
+    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody2"))
+    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody3"))
+    // 取消：不发起任何动作
+    dialogButton("取消")?.dispatchEvent(new Event("click"))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.cliRunAction).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain(t("cli.updateAllConfirmTitle", { n: 3 }))
+
+    // 再开、确认 → 运行态；demo 在途时只发过第一个（串行），aa/bb 行内按钮 busy
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
+    await flushPromises()
+    expect(order).toEqual(["npm:demo:demo"])
+    expect(wrapper.text()).toContain(t("cli.updateAllRunning", { name: "demo", i: 1, n: 3 }))
+    const aaCard = wrapper.findAll("article").find((a) => a.text().includes("aa"))
+    const aaUpdateBtn = aaCard?.findAll(".control-btn")[0]
+    expect((aaUpdateBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(true)
+
+    // demo 落地（引擎回填版本 + 前端刷新）→ 才发 aa → bb；全部走完进结果态
+    snap.tools[0].tool.version = "2.0.0"
+    snap.tools[0].tool.latest = "2.0.0"
+    snap.tools[0].status = "up_to_date"
+    snap.tools[1].tool.version = "1.1.0"
+    snap.tools[1].tool.latest = "1.1.0"
+    snap.tools[1].status = "up_to_date"
+    snap.tools[2].tool.version = "2.1.0"
+    snap.tools[2].tool.latest = "2.1.0"
+    snap.tools[2].status = "up_to_date"
+    snap.seq = 2
+    releaseDemo()
+    await flushPromises()
+    expect(order).toEqual(["npm:demo:demo", "npm:a:a", "npm:b:b"])
+    // 结果行常驻：成功聚合 from → to（动作前后 store 版本）；成功零 toast
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    expect(wrapper.text()).toContain("demo 1.0.0 → 2.0.0")
+    expect(wrapper.text()).toContain("aa 1.0.0 → 1.1.0")
+    expect(wrapper.text()).toContain("bb 2.0.0 → 2.1.0")
+    expect(toasts.items).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it("部分失败：结果行聚合失败者与原因、不 toast；失败者保持原版本、行内 ↓ 可重试", async () => {
+    const snap = updatableSnap()
+    const toasts = useToastsStore()
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      if (key === "npm:a:a") throw new Error("网络超时")
+      if (key === "npm:b:b") throw new Error("安装脚本退出 1")
+      if (key === "npm:demo:demo") {
+        snap.tools[0].tool.version = "2.0.0"
+        snap.tools[0].tool.latest = "2.0.0"
+        snap.tools[0].status = "up_to_date"
+        snap.seq = 2
+      }
+    })
+    const wrapper = await mountCard()
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
+    expect(wrapper.text()).toContain(
+      t("cli.updateAllFailCount", {
+        m: 2,
+        names: [
+          t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }),
+          t("cli.updateAllFailItem", { name: "bb", reason: "安装脚本退出 1" }),
+        ].join("、"),
+      }),
+    )
+    expect(toasts.items).toHaveLength(0)
+    // 失败者（aa）保持原版本：行内更新钮仍在且可用（失败就地可挽回）
+    const aaCard = wrapper.findAll("article").find((a) => a.text().includes("aa"))
+    const aaBtn = aaCard?.findAll(".control-btn")[0]
+    expect((aaBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it("结果行让位：下一轮新可更新集（≥2）出现时重置回待命", async () => {
+    const snap = updatableSnap()
+    vi.mocked(api.cliRunAction).mockImplementation(async () => {
+      for (const tool of snap.tools) {
+        tool.tool.version = tool.tool.latest
+        tool.status = "up_to_date"
+      }
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    // 下一轮：aa 又有新版本 + 清单来了新工具 cc（上一批没处理过的集 ≥2）
+    // → 结果行让位，待命条回来
+    snap.tools[1].status = "update_available"
+    snap.tools[1].tool.latest = "1.2.0"
+    snap.tools.push(
+      entry({
+        tool: {
+          key: "npm:c:c",
+          name: "cc",
+          source: "npm",
+          package: "cc",
+          version: "3.0.0",
+          latest: "3.1.0",
+        },
+      }),
+    )
+    snap.seq += 1
+    await useCliToolsStore().refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 2 }))
+    expect(wrapper.text()).toContain("aa, cc")
+    expect(wrapper.text()).not.toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    wrapper.unmount()
+  })
+
+  it("失败遗留不让位（结果行刚说过的事不原地再说一遍）", async () => {
+    const snap = updatableSnap()
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      if (key !== "npm:demo:demo") throw new Error("安装脚本退出 1")
+      snap.tools[0].tool.version = "2.0.0"
+      snap.tools[0].tool.latest = "2.0.0"
+      snap.tools[0].status = "up_to_date"
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    await runButton(wrapper)?.trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
+    await flushPromises()
+    // 批后剩余可更新集 = aa/bb 两只失败遗留（≥2 但全是失败者）→ 待命条不出
+    expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
+    expect(wrapper.text()).toContain("2 个未成功")
+    expect(runButton(wrapper)).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+// ---------- 0.9.1 ④ 缺失态（cli_missing：配置在、命令行程序不在） ----------
+
+describe("缺失态（0.9.1 ④）", () => {
+  /** 名录 Agent 的缺失条目：家目录配置还在（login/MCP 照探）、本体不在 */
+  function missingEntry(partial: EntryFixture = {}): CliEntry {
+    return entry({
+      tool: {
+        key: "npm:@google/gemini-cli:gemini",
+        name: "gemini",
+        path: "",
+        package: "@google/gemini-cli",
+        version: "0.14.0",
+        agent_confidence: "known",
+        login_state: true,
+        mcp_servers: ["noterm"],
+        cli_missing: true,
+        attribution: { kind: "unknown" },
+      },
+      status: "update_available", // 证明缺失徽标顶替版本四态
+      ...partial,
+    })
+  }
+
+  it("卡片行：warn 徽标 + 人话副行（允许折行）+ 动作按钮整组隐藏 + 版本不带更新箭头", async () => {
+    const wrapper = await mountWithTools([missingEntry()])
+    const card = wrapper.find("article")
+    expect(card.text()).toContain(t("cli.missingBadge"))
+    expect(card.text()).toContain(t("cli.missingNote"))
+    expect(card.findAll(".control-btn")).toHaveLength(0)
+    expect(card.text()).not.toContain("→")
+    // warn 语言走 warning token（色点 + warning-deep 文字）
+    const badge = card.findAll("span").find((s) => s.text() === t("cli.missingBadge"))
+    expect(badge?.classes().join(" ")).toContain("text-status-warning-deep")
+    wrapper.unmount()
+  })
+
+  it("列表行：徽标顶替状态、副行说明、版本列纯版本（无更新箭头）", async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [missingEntry()], seq: 1 } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const wrapper = mount(CliToolsPane, {
+      props: { search: "", filter: "all", viewForm: "list" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    const row = wrapper.find("[data-row-id]")
+    expect(row.text()).toContain(t("cli.missingBadge"))
+    expect(row.text()).toContain(t("cli.missingNote"))
+    expect(row.text()).not.toContain("→")
+    wrapper.unmount()
+  })
+
+  it("缺失条目不进批量：一只正常 + 一只缺失不凑数（条不出）；两正常 + 缺失 = 待命计数 2", async () => {
+    const w1 = await mountWithTools([entry(), missingEntry()])
+    expect(w1.find('[data-parity="update-bar"]').exists()).toBe(false)
+    w1.unmount()
+
+    const w2 = await mountWithTools([
+      entry(),
+      entry({
+        tool: {
+          key: "npm:a:a",
+          name: "aa",
+          source: "npm",
+          package: "aa",
+          version: "1.0.0",
+          latest: "1.1.0",
+        },
+      }),
+      missingEntry(),
+    ])
+    const barEl = w2.find('[data-parity="update-bar"]')
+    expect(barEl.exists()).toBe(true)
+    expect(w2.text()).toContain(t("cli.updateAllCount", { n: 2 }))
+    expect(w2.text()).toContain("demo, aa")
+    w2.unmount()
+  })
+
+  it("详情：照常可开，login/MCP 照展，动作行隐藏，缺带来说明；语境无卸载/删除", async () => {
+    const wrapper = await mountWithTools([missingEntry()])
+    await wrapper.find("article").trigger("click")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).toContain(t("cli.infoLoginState"))
+    expect(wrapper.text()).toContain(t("cli.mcpMounts"))
+    expect(wrapper.text()).toContain(t("cli.missingBadge"))
+    expect(wrapper.text()).toContain(t("cli.missingNote"))
+    // 状态胶囊被缺失徽标顶替；动作行（更新/检查更新）整组不出
+    expect(wrapper.text()).not.toContain(t("cli.statusUpdate"))
+    const actions = wrapper.find('[data-parity="detail-actions"]')
+    expect(actions.findAll("button")).toHaveLength(0)
+    const ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
+    expect(ctx).toMatchObject({ canUninstall: false, canRemove: false, canRegistry: true })
+    wrapper.unmount()
+  })
+
+  it("右键菜单：无检查/更新/卸载项（置顶/忽略等记录级动作照常）", async () => {
+    const wrapper = await mountWithTools([missingEntry()])
+    await wrapper.find("article").trigger("contextmenu")
+    await new Promise((r) => setTimeout(r, 0))
+    const entries = (
+      popupNativeMenu as unknown as { lastEntries: Array<{ type: string; id?: string }> }
+    ).lastEntries
+    const ids = entries.filter((e) => e.type === "item").map((e) => e.id)
+    expect(ids).not.toContain("check")
+    expect(ids).not.toContain("update")
+    expect(ids).not.toContain("uninstall")
+    expect(ids).toContain("pin")
+    expect(ids).toContain("ignore")
+    wrapper.unmount()
+  })
+})

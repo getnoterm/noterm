@@ -145,7 +145,7 @@ test.describe("CLI 工具域", () => {
     // 侧栏"工具"分组标题不可点；域切换走导航项"全部工具"
     await app.page.getByRole("button", { name: "工具", exact: true }).click()
     await app.page.getByText("全部工具").click()
-    await expect(app.page.getByText("gh")).toBeVisible()
+    await expect(app.page.getByText("gh", { exact: true })).toBeVisible()
   })
 
   test("清单卡片渲染（备注上卡片/置顶/来源）", async ({ app }) => {
@@ -357,19 +357,78 @@ test.describe("CLI 工具域", () => {
     await expect(page.getByText("包含命令")).toBeVisible()
     await expect(page.getByText("claude-agent", { exact: true })).toBeVisible()
   })
+
+  test("Update all 条（0.9.1 ②）：≥2 可更新出现 → 风险确认 → 串行更新 → 结果行聚合（成功零 toast）", async ({
+    app,
+  }) => {
+    const { page } = app
+    // fixtures 里 gh 与 chrome-devtools-mcp 两只 update_available → 待命条出现
+    await expect(page.getByText("2 个工具有更新：gh, chrome-devtools-mcp")).toBeVisible()
+    // 风险确认 sheet：三句人话；取消不发起任何动作
+    await page.getByRole("button", { name: "全部更新", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText("全部更新 2 个工具？")).toBeVisible()
+    await expect(dialog.getByText(/更新会替换工具本体/)).toBeVisible()
+    await expect(dialog.getByText(/个别工具可能更新失败/)).toBeVisible()
+    await expect(dialog.getByText(/失败的工具保持原版本/)).toBeVisible()
+    await dialog.getByRole("button", { name: "取消" }).click()
+    await expect(dialog).toBeHidden()
+    expect((await app.invoked()).find((c) => c.cmd === "cli_run_action")).toBeUndefined()
+    // 确认 → 逐个串行调用（清单顺序）→ mock 镜像版本回填 → 结果行聚合 from → to
+    await page.getByRole("button", { name: "全部更新", exact: true }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "全部更新" }).click()
+    // 结果行出现 = 批内两个动作都已落地（串行推进完结），此刻 invoke 记录已齐
+    await expect(page.getByText(/已更新 2 个/)).toBeVisible()
+    const calls = await app.invoked()
+    expect(
+      calls.filter((c) => c.cmd === "cli_run_action").map((c) => (c.args as { key: string }).key),
+    ).toEqual(["brew:gh:gh", "npx:chrome-devtools-mcp:chrome-devtools-mcp"])
+    await expect(page.getByText("gh 2.97.0 → 2.98.0")).toBeVisible()
+    await expect(page.getByText("chrome-devtools-mcp 0.4.0 → 0.6.1")).toBeVisible()
+  })
+
+  test("缺失态（0.9.1 ④）：warn 徽标 + 动作隐藏 + 详情照展 + 计数照常计入", async ({ app }) => {
+    const { page } = app
+    const geminiCard = page
+      .locator("article")
+      .filter({ has: page.getByText("gemini", { exact: true }) })
+    await expect(geminiCard.getByText("CLI 未找到")).toBeVisible()
+    await expect(
+      geminiCard.getByText("设置与登录态还在，命令行程序不在了；重装后自动恢复"),
+    ).toBeVisible()
+    // 无本体可动：更新/检查按钮整组隐藏（卡片上不剩任何按钮）
+    await expect(geminiCard.getByRole("button")).toHaveCount(0)
+    // 详情照常可开：配置事实（login/MCP）照探、动作行隐藏、缺失说明在场
+    await geminiCard.click()
+    await expect(page.getByText("登录态", { exact: true })).toBeVisible()
+    await expect(page.getByText("已登录")).toBeVisible()
+    await expect(page.getByText("MCP 挂载")).toBeVisible()
+    await expect(page.getByText("CLI 未找到")).toBeVisible()
+    await expect(page.getByText("设置与登录态还在，命令行程序不在了；重装后自动恢复")).toBeVisible()
+    const actions = page.locator('[data-parity="detail-actions"]')
+    await expect(actions.getByRole("button", { name: "更新", exact: true })).toHaveCount(0)
+    await expect(actions.getByRole("button", { name: "检查更新" })).toHaveCount(0)
+    // 计数照常计入：侧栏全部工具 8 / Agents 4（gemini 是名录 Agent）、状态栏 8 个工具
+    await page.getByRole("button", { name: "返回画廊" }).click()
+    await expect(page.locator('[data-nav-key="tool:all"] .nav-count')).toHaveText("8")
+    await expect(page.locator('[data-nav-key="tool:agents"] .nav-count')).toHaveText("4")
+    await expect(page.getByText("8 个工具 · 2 个可更新")).toBeVisible()
+  })
 })
 
 test.describe("工具域的 Agents 筛选项", () => {
   test.beforeEach(async ({ app }) => {
     await app.page.getByRole("button", { name: "工具", exact: true }).click()
     await app.page.getByText("全部工具").click()
-    await expect(app.page.getByText("gh")).toBeVisible()
+    await expect(app.page.getByText("gh", { exact: true })).toBeVisible()
   })
 
   test("侧栏 Agents 筛选项：计数与筛选（形式同「可更新」，取代 AI 安装位）", async ({ app }) => {
     const { page } = app
-    // 计数 = 识别出的 Agent 数（fixtures：claude/codex/askdev 三个 known）
-    await expect(page.locator('[data-nav-key="tool:agents"] .nav-count')).toHaveText("3")
+    // 计数 = 识别出的 Agent 数（fixtures：claude/codex/askdev/gemini 四个 known，
+    // gemini 为 0.9.1 ④ 缺失态示例——缺失照常计入计数）
+    await expect(page.locator('[data-nav-key="tool:agents"] .nav-count')).toHaveText("4")
     await page.locator('[data-nav-key="tool:agents"]').click()
     await expect(page.locator('[data-nav-key="tool:agents"]')).toHaveAttribute(
       "aria-current",
@@ -465,7 +524,7 @@ test.describe("Tools×Projects 依赖索引（跨域双向跳转）", () => {
   test.beforeEach(async ({ app }) => {
     await app.page.getByRole("button", { name: "工具", exact: true }).click()
     await app.page.getByText("全部工具").click()
-    await expect(app.page.getByText("gh")).toBeVisible()
+    await expect(app.page.getByText("gh", { exact: true })).toBeVisible()
   })
 
   test("工具详情「被项目使用」→ 项目详情 →「本地工具」→ 工具详情，全程 App 编排瞬时落位", async ({
@@ -572,7 +631,7 @@ test.describe("工具详情增强（registry 元数据与文件事实）", () =>
       .locator("article")
       .filter({ has: page.getByText("codex", { exact: true }) })
       .click()
-    await expect(page.getByText("登录态")).toBeVisible()
+    await expect(page.getByText("登录态", { exact: true })).toBeVisible()
     await expect(page.getByText("已登录", { exact: true })).toBeVisible()
     // MCP 挂载区块：server 名 mono 在场，noterm 行右缘「已接入 NoTerm」徽标
     await expect(page.getByText("MCP 挂载")).toBeVisible()
