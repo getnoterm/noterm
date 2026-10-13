@@ -103,6 +103,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # externalBin 前置（2026-10-09 分发定稿）：tauri-build 在构建脚本期校验
+      # src-tauri/binaries/noterm-mcp-<triple> 在盘，任何 cargo 命令（含
+      # clippy/test/check）都会先撞它。先出 mcp release 产物并暂存——stage
+      # 脚本是纯 shell（rustc -vV + cp），无需 node/pnpm
+      - name: Stage noterm-mcp for externalBin
+        run: |
+          cargo build --release -p noterm-mcp
+          sh scripts/stage-mcp.sh
+
       - name: Format check
         run: cargo fmt --all --check
 
