@@ -4,9 +4,9 @@ import {
   ChevronDown,
   ChevronsUpDown,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
-  Globe,
   Loader2,
   Play,
   RotateCw,
@@ -381,7 +381,7 @@ const pathParts = computed(() => {
             class="btn-primary"
             @click="openUrl"
           >
-            <Globe class="h-3.5 w-3.5" aria-hidden="true" />
+            <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("ctx.openUrl") }}
           </button>
           <button
@@ -425,7 +425,7 @@ const pathParts = computed(() => {
               class="btn-secondary"
               @click="openUrl"
             >
-              <Globe class="h-3.5 w-3.5" aria-hidden="true" />
+              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
               {{ t("ctx.openUrl") }}
             </button>
           </template>
@@ -435,7 +435,7 @@ const pathParts = computed(() => {
             class="btn-secondary opacity-35"
             disabled
           >
-            <Globe class="h-3.5 w-3.5" aria-hidden="true" />
+            <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("ctx.openUrl") }}
           </button>
         </div>
