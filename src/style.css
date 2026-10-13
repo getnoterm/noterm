@@ -481,6 +481,15 @@
     left: auto;
     right: -4px;
   }
+  /* 卡头 ⓘ（详情卡 .dcard 内）：默认隐没，hover 卡片浮现（原型 .ct .info
+     规则）——说明图标常驻是视觉噪音，悬停探查面板时才需要；opacity 不动
+     布局，tooltip 交互不受影响。置于 .nt-tip 系之后满足特异度升序 */
+  .dcard .nt-tip {
+    @apply opacity-0 transition-opacity duration-200 ease-smooth;
+  }
+  .dcard:hover .nt-tip {
+    @apply opacity-100;
+  }
 
   /* 鼠标框选（2026-10-12 裁定：值行一键复制退役，复制=框选 + ⌘C）。
      全局统一弱化蓝选区——WKWebView 默认选区会在行间隙绘制残条，显式指定
