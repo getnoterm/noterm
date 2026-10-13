@@ -41,40 +41,80 @@ pub fn effective_repo<'a>(tool: &'a CliTool, user: Option<&'a CliUserEntry>) -> 
         .filter(|s| !s.trim().is_empty())
 }
 
-/// 最新版本的查询源——**安装来源与版本来源解耦的单点**：
-/// - 配置了仓库地址（人工确认或 curl|sh 归因推断）→ GitHost，与安装方式无关；
-/// - 否则按包语义分派注册表（npm 系四来源共用 npm registry）；
-/// - 都没有 → None（"未检查"都是谎话，不出状态）。
-pub fn version_source(tool: &CliTool, repo_url: Option<&str>) -> Option<VersionSource> {
-    if let Some((host, repo)) = repo_url.and_then(super::parse_repo_url) {
+/// 人工层 repo_url 单独取出（version_source 的终局覆盖层；空串视为未设置）
+pub fn manual_repo(user: Option<&CliUserEntry>) -> Option<&str> {
+    user.and_then(|u| u.repo_url.as_deref())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// 最新版本的查询源——**安装来源与版本来源解耦的单点**，优先级（高 → 低，
+/// 2026-10-13 GitHub 降级裁定）：
+/// 1. **人工 repo_url**（终局覆盖：用户显式配置的仓库是明确意图）；
+/// 2. **包语义 → 安装通道注册表**（npm 系四来源共用 npm registry；
+///    brew formula/cask、cargo 同理——装在哪个通道就跟哪个通道的版本）；
+/// 3. **名录 npm 身份**（standalone 安装的 Agent 反查官方 npm 包——发布
+///    流水线先过 npm，registry 元数据即权威版本源，匿名可查且不受
+///    GitHub API 限流）；
+/// 4. **自动层 repository**（名录官方仓库 / curl|sh 归因取证）→ GitRepo
+///    兜底（GitHub 限流敏感：只服务 3、4 都不命中的工具，如 go install）；
+/// 5. 都没有 → None（"未检查"都是谎话，不出状态）。
+///
+/// `manual_repo` 只收**人工层**的 repo_url——自动层 repository 在 tool 上、
+/// 永远排在注册表之后（旧实现的 repo 优先曾让 npm 安装的 codex/opencode
+/// 也被名录仓库带去 GitHub，GitHub 通道因此从边缘变主流，本重排修正）。
+pub fn version_source(tool: &CliTool, manual_repo: Option<&str>) -> Option<VersionSource> {
+    if let Some((host, repo)) = manual_repo.and_then(super::parse_repo_url) {
         return Some(VersionSource::GitRepo { host, repo });
     }
     // 注册表通道需要包语义（无包名的独立工具没有可查的登记处）
-    if !tool
+    if tool
         .package
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
     {
-        return None;
+        return match tool.source {
+            CliSource::Homebrew => Some(if tool.cask {
+                VersionSource::BrewCaskApi
+            } else {
+                VersionSource::BrewApi
+            }),
+            CliSource::Npm | CliSource::Pnpm | CliSource::Bun | CliSource::Npx => {
+                Some(VersionSource::NpmRegistry)
+            }
+            CliSource::Cargo => Some(VersionSource::CratesIo),
+            // 带包名但无注册表通道的来源（pipx 等）继续往下找兜底
+            _ => None,
+        };
     }
-    match tool.source {
-        CliSource::Homebrew => Some(if tool.cask {
-            VersionSource::BrewCaskApi
-        } else {
-            VersionSource::BrewApi
-        }),
-        CliSource::Npm | CliSource::Pnpm | CliSource::Bun | CliSource::Npx => {
-            Some(VersionSource::NpmRegistry)
-        }
-        CliSource::Cargo => Some(VersionSource::CratesIo),
-        _ => None,
+    // standalone 的名录 Agent：官方 npm 包身份（发布流水线先过 npm）
+    if super::agent::known_npm_package(&tool.name, None).is_some() {
+        return Some(VersionSource::NpmRegistry);
+    }
+    // 自动层仓库兜底（名录回填 / 安装脚本取证）
+    if let Some((host, repo)) = tool.repository.as_deref().and_then(super::parse_repo_url) {
+        return Some(VersionSource::GitRepo { host, repo });
+    }
+    None
+}
+
+/// 查询 ident（注册表包名 / "owner/repo"）——与 [`version_source`] 同一
+/// 单点的伴生解析：GitRepo 用仓库身份；注册表源用 `package`，standalone
+/// Agent 无包语义时回填名录 npm 身份（server 据此分组发查询，不再自推）。
+pub fn source_ident(tool: &CliTool, target: &VersionSource) -> Option<String> {
+    match target {
+        VersionSource::GitRepo { repo, .. } => Some(repo.clone()),
+        _ => tool
+            .package
+            .clone()
+            .or_else(|| super::agent::known_npm_package(&tool.name, None).map(String::from))
+            .filter(|p| !p.trim().is_empty()),
     }
 }
 
 /// 是否有更新源可查（注册表或 git 仓库）。独立/pipx/go/未知来源默认没有，
-/// 但配置仓库地址后即有——版本追踪与安装来源解耦。
-pub fn checkable(tool: &CliTool, repo_url: Option<&str>) -> bool {
-    version_source(tool, repo_url).is_some()
+/// 但配置仓库地址或命中名录 npm 身份后即有——版本追踪与安装来源解耦。
+pub fn checkable(tool: &CliTool, manual_repo: Option<&str>) -> bool {
+    version_source(tool, manual_repo).is_some()
 }
 
 /// 合并人工层后的状态判定；None = 该工具没有可陈述的状态（无更新源且
@@ -94,7 +134,7 @@ pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> Option<CliStatus>
         // 只有最新版（自定义检查查到、本地版本未知）→ 无法比对，不出状态
         (None, Some(_)) => None,
         // 有更新源但没查过 → 未检查；无更新源 → 无状态
-        (_, None) if checkable(tool, effective_repo(tool, user)) => Some(CliStatus::NotChecked),
+        (_, None) if checkable(tool, manual_repo(user)) => Some(CliStatus::NotChecked),
         (_, None) => None,
     }
 }
@@ -263,7 +303,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            version_source(&t7, effective_repo(&t7, Some(&user_repo))),
+            version_source(&t7, manual_repo(Some(&user_repo))),
             Some(VersionSource::GitRepo {
                 host: GitHostKind::GitHub,
                 repo: "o/r".into()
@@ -295,6 +335,110 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(compute(&t3, Some(&user)), Some(CliStatus::Ignored));
+    }
+
+    /// 查询源优先级（2026-10-13 GitHub 降级裁定）：人工 repo > 安装通道
+    /// 注册表 > 名录 npm 身份 > 自动 repo 兜底。回归锁的靶子是真机事故：
+    /// 旧实现 repo 优先，npm 安装的 codex/opencode 被名录仓库带去 GitHub，
+    /// GitHub 通道因此从边缘变主流（限流 + DNS 污染的双重受害面）。
+    #[test]
+    fn version_source_priority_registry_over_auto_repo() {
+        let now: u64 = 10_000_000_000_000;
+        // ① npm 安装的 codex（名录回填了 repository）→ 注册表压过自动仓库
+        let mut t = tool(now);
+        t.name = "codex".into();
+        t.package = Some("@openai/codex".into());
+        t.repository = Some("https://github.com/openai/codex".into());
+        let vs = version_source(&t, None).unwrap();
+        assert_eq!(vs, VersionSource::NpmRegistry);
+        assert_eq!(source_ident(&t, &vs).as_deref(), Some("@openai/codex"));
+
+        // ② standalone 的 codex（无包语义；名录同时有 npm 身份与仓库）
+        // → npm 身份优先于自动仓库，ident 回填名录包名
+        let mut t2 = tool(now);
+        t2.key = "bin:codex:/x/bin".into();
+        t2.name = "codex".into();
+        t2.source = CliSource::Standalone;
+        t2.package = None;
+        t2.repository = Some("https://github.com/openai/codex".into());
+        let vs2 = version_source(&t2, None).unwrap();
+        assert_eq!(vs2, VersionSource::NpmRegistry);
+        assert_eq!(source_ident(&t2, &vs2).as_deref(), Some("@openai/codex"));
+
+        // ③ standalone 的 goose（名录无 npm 身份，go install）→ 自动仓库兜底
+        let mut t3 = tool(now);
+        t3.key = "bin:goose:/x/bin".into();
+        t3.name = "goose".into();
+        t3.source = CliSource::Standalone;
+        t3.package = None;
+        t3.repository = Some("https://github.com/block/goose".into());
+        assert_eq!(
+            version_source(&t3, None),
+            Some(VersionSource::GitRepo {
+                host: GitHostKind::GitHub,
+                repo: "block/goose".into()
+            })
+        );
+
+        // ④ 无 npm 身份也无仓库（dsh：npm 占位包不收）→ 无更新源
+        let mut t4 = t3.clone();
+        t4.name = "dsh".into();
+        t4.repository = None;
+        assert_eq!(version_source(&t4, None), None);
+
+        // ⑤ 改名遗留（@sourcegraph/amp）不映射 npm 身份：冻结旧包会永远
+        // 报"已是最新"。bare bin amp → 现役包 @ampcode/cli（改名后的正主）；
+        // 旧包名形态照旧按装的包查（诚实：装的是哪个包就比哪个包）
+        let mut t5 = t3.clone();
+        t5.name = "amp".into();
+        let vs5 = version_source(&t5, None).unwrap();
+        assert_eq!(vs5, VersionSource::NpmRegistry);
+        assert_eq!(source_ident(&t5, &vs5).as_deref(), Some("@ampcode/cli"));
+        let mut t5b = tool(now);
+        t5b.name = "amp".into();
+        t5b.package = Some("@sourcegraph/amp".into());
+        let vs5b = version_source(&t5b, None).unwrap();
+        assert_eq!(vs5b, VersionSource::NpmRegistry);
+        assert_eq!(
+            source_ident(&t5b, &vs5b).as_deref(),
+            Some("@sourcegraph/amp")
+        );
+
+        // ⑥ brew cask 的 claude-code（brew token 非包名）→ 安装通道 cask
+        // API 优先（装在哪个通道跟哪个通道的版本，不跨通道查 npm）
+        let mut t6 = tool(now);
+        t6.key = "brew:claude-code:claude".into();
+        t6.name = "claude".into();
+        t6.source = CliSource::Homebrew;
+        t6.package = Some("claude-code".into());
+        t6.cask = true;
+        assert_eq!(version_source(&t6, None), Some(VersionSource::BrewCaskApi));
+
+        // ⑦ 人工 repo 终局：压过包语义注册表
+        let mut t7 = tool(now);
+        t7.package = Some("a".into());
+        assert_eq!(
+            version_source(&t7, Some("github.com/o/r")),
+            Some(VersionSource::GitRepo {
+                host: GitHostKind::GitHub,
+                repo: "o/r".into()
+            })
+        );
+
+        // ⑧ standalone 的 claude（curl|sh）→ 名录 npm 身份（bin 名映射
+        // @anthropic-ai/claude-code——claude-code 仓库私有，GitHub 通道本来
+        // 就无解，npm 是唯一匿名可达的权威源）
+        let mut t8 = tool(now);
+        t8.key = "bin:claude:/x/bin".into();
+        t8.name = "claude".into();
+        t8.source = CliSource::Standalone;
+        t8.package = None;
+        let vs8 = version_source(&t8, None).unwrap();
+        assert_eq!(vs8, VersionSource::NpmRegistry);
+        assert_eq!(
+            source_ident(&t8, &vs8).as_deref(),
+            Some("@anthropic-ai/claude-code")
+        );
     }
 
     #[test]
@@ -329,6 +473,8 @@ mod tests {
                 },
                 status,
                 checkable: status.is_some(),
+                version_source: None,
+                source_ident: None,
                 repo_url: None,
                 note: None,
                 pinned,

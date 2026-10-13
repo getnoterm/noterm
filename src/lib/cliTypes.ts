@@ -39,10 +39,6 @@ export interface VersionPoint {
   version: string
   /** ISO 8601 发布时间（相对时间由前端计算） */
   iso_time: string
-  /** 该版 GitHub Release 的单行摘要（P2：server 拉 releases 首个非空行、
-   *  剥链接、截 140 字符，按 version 匹配写入）。undefined = 无摘要（非
-   *  GitHub 仓库/无 release/没匹配上/拉取缺席），时间线行不渲染摘要行 */
-  summary?: string
 }
 
 /** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；每轮扫描重算） */
@@ -109,6 +105,15 @@ export interface CliTool {
   attribution: Attribution
 }
 
+/** 版本查询源（与引擎 serde 外部标签形态对齐：单元变体是字符串、
+ *  GitRepo 是 {GitRepo:{host,repo}}；server 分组查新消费，前端不消费） */
+export type VersionSource =
+  | "NpmRegistry"
+  | "CratesIo"
+  | "BrewApi"
+  | "BrewCaskApi"
+  | { GitRepo: { host: string; repo: string } }
+
 /** 快照条目：引擎算好状态与人工层字段，前端直接消费 */
 export interface CliEntry {
   tool: CliTool
@@ -116,6 +121,11 @@ export interface CliEntry {
   status: CliStatus | null
   /** 有更新源可查（注册表或 git 仓库；引擎单点判定，前端据此显隐检查类控件） */
   checkable?: boolean
+  /** 生效的版本查询源（引擎单点解析：人工 repo > 安装通道注册表 > 名录 npm
+   *  身份 > 自动 repo 兜底；server 分组查新消费，前端可忽略） */
+  version_source?: VersionSource
+  /** 该查询源的 ident（包名 / "owner/repo"；standalone Agent 为名录 npm 身份） */
+  source_ident?: string
   /** 生效的版本来源仓库（人工层 repo_url > 自动层推断；None = 未认定） */
   repo_url?: string
   note?: string

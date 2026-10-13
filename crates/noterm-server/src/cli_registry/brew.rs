@@ -40,8 +40,6 @@ pub(crate) async fn fetch(
                 license: body["license"].as_str().map(str::to_string),
                 history: None,
                 // brew API 无可靠 repository 字段（P2 范围裁定不做摘要）
-                github_repo: None,
-                release_notes: None,
             }))
         }
     })
@@ -79,8 +77,6 @@ pub(crate) async fn fetch_cask(
                 description: None,
                 license: None,
                 history: None,
-                github_repo: None,
-                release_notes: None,
             }))
         }
     })

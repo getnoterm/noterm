@@ -185,9 +185,76 @@ pub(crate) fn known_repo(name: &str, package: Option<&str>) -> Option<&'static s
     }
 }
 
+/// 名录成员的官方 npm 包身份（2026-10-13 GitHub 降级裁定）：安装形态是
+/// brew/curl|sh 时本地没有包语义，但**发布流水线先过 npm**——registry 元数据
+/// 就是权威版本源，匿名可查、不受 GitHub API 限流（Magpie 逆向的同款认知：
+/// "官方仓库在 GitHub" ≠ "版本信息只在 GitHub"）。version_source 据此让
+/// standalone 安装的 Agent 查新走 NpmRegistry，`repository` 退为展示与兜底。
+/// 只收**当前仍在 npm 发版**的包：改名遗留（@sourcegraph/amp，已迁
+/// @ampcode/cli）不收——冻结的旧包会永远报"已是最新"；非 npm 分发的成员
+/// （aider PyPI / goose go install / openhands PyPI / crush brew / trae-cli
+/// uv / hermes curl / dsh 占位包）不收，走 GitRepo 兜底。
+pub(crate) fn known_npm_package(name: &str, package: Option<&str>) -> Option<&'static str> {
+    let ident = package.unwrap_or(name);
+    match ident {
+        "@openai/codex" | "codex" => Some("@openai/codex"),
+        "@anthropic-ai/claude-code" | "claude-code" | "claude" => Some("@anthropic-ai/claude-code"),
+        "@google/gemini-cli" | "gemini-cli" => Some("@google/gemini-cli"),
+        "@qwen-code/qwen-code" | "qwen-code" => Some("@qwen-code/qwen-code"),
+        "@cursor/cli" => Some("@cursor/cli"),
+        "opencode-ai" | "opencode" => Some("opencode-ai"),
+        "@github/copilot" | "copilot" => Some("@github/copilot"),
+        "@ampcode/cli" | "amp" => Some("@ampcode/cli"),
+        "@continuedev/cli" | "cn" => Some("@continuedev/cli"),
+        "@moonshot-ai/kimi-code" | "kimi" => Some("@moonshot-ai/kimi-code"),
+        "@iflow-ai/iflow-cli" | "iflow-cli" | "iflow" => Some("@iflow-ai/iflow-cli"),
+        "@vegamo/deepcode-cli" | "deepcode" => Some("@vegamo/deepcode-cli"),
+        "zcode-cli" => Some("zcode-cli"),
+        "@earendil-works/pi-coding-agent" | "pi" => Some("@earendil-works/pi-coding-agent"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// npm 身份映射矩阵：三形态同指一个包；改名遗留与 npm 之外的分发
+    /// 不收（冻结旧包永远报"已是最新"是比无源更糟的谎话）
+    #[test]
+    fn known_npm_package_matrix() {
+        for (name, package, expect) in [
+            ("codex", Some("@openai/codex"), Some("@openai/codex")),
+            ("codex", None, Some("@openai/codex")),
+            ("claude", None, Some("@anthropic-ai/claude-code")),
+            (
+                "claude",
+                Some("claude-code"),
+                Some("@anthropic-ai/claude-code"),
+            ),
+            ("opencode", None, Some("opencode-ai")),
+            ("kimi", None, Some("@moonshot-ai/kimi-code")),
+            ("iflow", None, Some("@iflow-ai/iflow-cli")),
+            ("zcode-cli", None, Some("zcode-cli")),
+        ] {
+            assert_eq!(known_npm_package(name, package), expect, "{name}");
+        }
+        // 不收：go/PyPI/uv/curl 分发、改名遗留
+        for name in [
+            "goose",
+            "aider-chat",
+            "openhands",
+            "trae-cli",
+            "hermes",
+            "dsh",
+            "crush",
+        ] {
+            assert_eq!(known_npm_package(name, None), None, "{name}");
+        }
+        assert_eq!(known_npm_package("amp", Some("@sourcegraph/amp")), None);
+        // 名录外不猜
+        assert_eq!(known_npm_package("ripgrep", None), None);
+    }
 
     /// 识别矩阵：名录命中与否（识别只此一个自动信号——依赖嗅探已按
     /// 2026-09-29 裁定删除，反例 impeccable/chrome-devtools-mcp）

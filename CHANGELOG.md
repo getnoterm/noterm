@@ -30,6 +30,9 @@
 
 ### 工程与安全
 
+- 版本检查通道 npm 优先（2026-10-13）：名录 Agent（含 standalone / brew / curl 安装形态）的「最新版查询」
+  改走 npm registry（匿名、不受 GitHub API 限流、可用 `NOTERM_NPM_REGISTRY` 换镜像），GitHub releases/tags
+  退为无 npm 包工具（go install 等）的兜底；版本历史时间线保留，逐版 release 摘要移除。
 - ad-hoc 签名分发（无 Apple Developer ID，首次打开见 README 的 Gatekeeper 说明）；本地构建不受影响。
 - 版本发版纪律：单一权威源（workspace `Cargo.toml`）+ CI「tag 与版本一致性」门禁，杜绝 tag 与应用版本漂移
   导致的幽灵更新。

@@ -223,185 +223,6 @@ async fn registry_adapters_query_stub() {
     // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
 }
 
-/// GitHub Releases 每版摘要（P2，仅 GitHub 路线）：npm packument 的
-/// repository 字段解析出仓库 → 同批补拉 releases → 与 history 版本交集
-/// 过滤 → 随 set_cli_meta 按 version 匹配写进时间线条目。降级矩阵：
-/// 限流（403）/无 release（404）/非 GitHub 仓库（cnb）→ 摘要缺席，但
-/// latest/history 的确定性答案不受累。
-#[tokio::test]
-async fn release_notes_flow_from_repository_field_to_history() {
-    use axum::response::IntoResponse;
-
-    let app = Router::new()
-        .route(
-            "/npm/{pkg}",
-            get(|axum::extract::Path(pkg): axum::extract::Path<String>| async move {
-                let body = match pkg.as_str() {
-                    // 对象形态 repository + time 历史（9.9.9/9.9.8 两条）
-                    "noted" => json!({
-                        "dist-tags": { "latest": "9.9.9" },
-                        "repository": { "type": "git", "url": "git+https://github.com/o/notes.git" },
-                        "time": {
-                            "9.9.9": "2026-09-20T00:00:00.000Z",
-                            "9.9.8": "2026-09-01T00:00:00.000Z"
-                        }
-                    }),
-                    // 指向被限流仓库：releases 403 → 摘要缺席，meta 本体照常
-                    "limited" => json!({
-                        "dist-tags": { "latest": "1.0.0" },
-                        "repository": { "type": "git", "url": "https://github.com/o/ratelimited" },
-                        "time": { "1.0.0": "2026-09-20T00:00:00.000Z" }
-                    }),
-                    // 字符串形态 repository 但 host 非 GitHub → 不做摘要
-                    "cnbpkg" => json!({
-                        "dist-tags": { "latest": "2.0.0" },
-                        "repository": "git+https://cnb.cool/o/r.git",
-                        "time": { "2.0.0": "2026-09-20T00:00:00.000Z" }
-                    }),
-                    _ => json!({ "dist-tags": { "latest": "0.0.1" } }),
-                };
-                axum::Json(body)
-            }),
-        )
-        .route(
-            "/repos/{owner}/{repo}/releases",
-            get(
-                |axum::extract::Path((owner, repo)): axum::extract::Path<(String, String)>| async move {
-                    match (owner.as_str(), repo.as_str()) {
-                        // 稳定版带 body（首个非空行含 markdown 链接）、prerelease
-                        // 跳过、tag 不在 history 的条目按交集丢弃
-                        ("o", "notes") => axum::Json(json!([
-                            {
-                                "tag_name": "v9.9.9",
-                                "prerelease": false,
-                                "body": "\n- Fix [crash on start](https://example.com/x) when path has spaces\n- More\n"
-                            },
-                            { "tag_name": "v9.9.8", "prerelease": false, "body": "Stability release" },
-                            { "tag_name": "v9.10.0-beta.1", "prerelease": true, "body": "beta" },
-                            { "tag_name": "v8.0.0", "prerelease": false, "body": "old, not in history" }
-                        ]))
-                        .into_response(),
-                        // 403 = 限流：摘要缺席（不失败不重试）
-                        ("o", "ratelimited") => (
-                            axum::http::StatusCode::FORBIDDEN,
-                            "rate limited".to_string(),
-                        )
-                            .into_response(),
-                        _ => (axum::http::StatusCode::NOT_FOUND, "nope".to_string()).into_response(),
-                    }
-                },
-            ),
-        );
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    let registry = Arc::new(
-        Registry::with_bases(
-            format!("http://{addr}/npm"),
-            format!("http://{addr}/crates"),
-            format!("http://{addr}/formula"),
-        )
-        .with_github_api(format!("http://{addr}")),
-    );
-
-    // 适配器层：release_notes 与 history 交集、prerelease/交集外丢弃
-    let found = registry
-        .fetch_latest(
-            &VersionSource::NpmRegistry,
-            &[
-                "noted".to_string(),
-                "limited".to_string(),
-                "cnbpkg".to_string(),
-            ],
-        )
-        .await;
-    let noted = found.get("noted").cloned().flatten().unwrap();
-    assert_eq!(noted.github_repo.as_deref(), Some("o/notes"));
-    let notes = noted
-        .release_notes
-        .expect("有 history 且仓库有 release → 摘要在场");
-    assert_eq!(notes.len(), 2, "prerelease 与 history 外的版本被交集过滤");
-    assert_eq!(notes[0].version, "9.9.9");
-    assert_eq!(
-        notes[0].summary,
-        "- Fix crash on start when path has spaces"
-    );
-    assert_eq!(notes[1].version, "9.9.8");
-
-    // 降级矩阵：限流 → 摘要缺席、latest/history 不受累；非 GitHub 仓库 →
-    // 无仓库身份（不打 releases）；无 repository 字段的包同样缺席
-    let limited = found.get("limited").cloned().flatten().unwrap();
-    assert_eq!(limited.version, "1.0.0");
-    assert_eq!(limited.release_notes, None, "403 限流 → 摘要缺席");
-    assert!(limited.history.is_some(), "latest/history 不受摘要缺席影响");
-    let cnb = found.get("cnbpkg").cloned().flatten().unwrap();
-    assert_eq!(
-        cnb.github_repo, None,
-        "非 GitHub 仓库不认（无统一 releases API）"
-    );
-    assert_eq!(cnb.release_notes, None);
-
-    // 端到端：check_latest_once → 引擎按 version 匹配写进时间线条目
-    let engine = Arc::new(Engine::new(None));
-    let npm_tool = |key: &str, package: &str| noterm_engine::CliTool {
-        key: key.into(),
-        name: package.into(),
-        path: String::new(),
-        source: noterm_engine::CliSource::Npm,
-        package: Some(package.into()),
-        bins: None,
-        version: Some("9.9.8".into()),
-        latest: None,
-        checked_at_ms: None,
-        repository: None,
-        install_cmd: None,
-        installed_at_ms: None,
-        cask: false,
-        agent_confidence: None,
-        file_size: None,
-        code_signed: None,
-        login_state: None,
-        mcp_servers: None,
-        description: None,
-        license: None,
-        version_history: None,
-        used_by: None,
-        attribution: noterm_engine::Attribution::unknown(),
-    };
-    engine.seed_cli_tools([npm_tool("npm:noted:noted", "noted")]);
-    // 新 Registry 实例：上面第一批里 403 的仓库已把旧实例退避置位，
-    // 端到端段要验证的是正常链路（退避语义由上面的降级矩阵断言覆盖）
-    let fresh_registry = Arc::new(
-        Registry::with_bases(
-            format!("http://{addr}/npm"),
-            format!("http://{addr}/crates"),
-            format!("http://{addr}/formula"),
-        )
-        .with_github_api(format!("http://{addr}")),
-    );
-    check_latest_once(&engine, &fresh_registry, None, true).await;
-    let snap = engine.cli_snapshot();
-    let hist = snap.tools[0]
-        .tool
-        .version_history
-        .as_ref()
-        .expect("time 历史 → 时间线在场");
-    let by_version = |v: &str| hist.iter().find(|p| p.version == v).unwrap();
-    assert_eq!(
-        by_version("9.9.9").summary.as_deref(),
-        Some("- Fix crash on start when path has spaces"),
-        "摘要按 version 匹配写进条目"
-    );
-    assert_eq!(
-        by_version("9.9.8").summary.as_deref(),
-        Some("Stability release")
-    );
-}
-
 /// npm 超大 packument 回退链（2026-09-29 修复回归锁）：完整 doc 超 2MB
 /// 上限（typescript ≈15.7MB / vite ≈39MB / @angular/cli ≈3.3MB，
 /// registry.npmjs.org 实测量级）→ 二次请求 `GET /<pkg>/latest` 拿
@@ -541,6 +362,84 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
         snap2.tools[0].status,
         Some(noterm_engine::CliStatus::UpdateAvailable)
     );
+}
+
+/// 2026-10-13 GitHub 降级裁定（Magpie 逆向落地）：名录 Agent 的查新走
+/// npm registry（匿名、不受 GitHub 限流），GitHub 仓库退为兜底。端到端锁
+/// 两个真机形态：① npm 安装的 codex（scan 名录回填过 repository）——旧
+/// 实现 repo 优先会被带去 GitHub；② standalone 的 codex（无包语义）——
+/// 名录 npm 身份回填 ident。GitHub API base 指向桩上不存在的路由：路由
+/// 若误走 GitRepo，latest 缺席，断言即失败（误路由可检测）。
+#[tokio::test]
+async fn check_latest_routes_roster_agents_to_npm_registry() {
+    let engine = Arc::new(Engine::new(None));
+    let base = spawn_registry_stub().await;
+    let registry = Arc::new(
+        Registry::with_bases(
+            format!("{base}/npm"),
+            format!("{base}/crates"),
+            format!("{base}/formula"),
+        )
+        .with_github_api(base.clone()),
+    );
+
+    let mk = |key: &str, name: &str, package: Option<&str>| noterm_engine::CliTool {
+        key: key.into(),
+        name: name.into(),
+        path: String::new(),
+        source: if package.is_some() {
+            noterm_engine::CliSource::Npm
+        } else {
+            noterm_engine::CliSource::Standalone
+        },
+        package: package.map(str::to_string),
+        bins: None,
+        version: Some("9.9.8".into()),
+        latest: None,
+        checked_at_ms: None,
+        repository: Some("https://github.com/openai/codex".into()),
+        install_cmd: None,
+        installed_at_ms: None,
+        cask: false,
+        agent_confidence: Some(noterm_engine::AgentConfidence::Known),
+        file_size: None,
+        code_signed: None,
+        login_state: None,
+        mcp_servers: None,
+        description: None,
+        license: None,
+        version_history: None,
+        used_by: None,
+        attribution: noterm_engine::Attribution::unknown(),
+    };
+    engine.seed_cli_tools([
+        mk("npm:@openai/codex:codex", "codex", Some("@openai/codex")),
+        mk("bin:codex:/x/bin", "codex", None),
+    ]);
+
+    // 快照单点解析：注册表/名录身份压过自动层 repository
+    let snap = engine.cli_snapshot();
+    for e in &snap.tools {
+        assert_eq!(
+            e.version_source,
+            Some(noterm_engine::VersionSource::NpmRegistry),
+            "{} 应走 npm registry",
+            e.tool.key
+        );
+        assert_eq!(e.source_ident.as_deref(), Some("@openai/codex"));
+    }
+
+    // 分组发查 → 写回（stub 恒答 9.9.9；两个形态同 ident 合并为一次查询）
+    check_latest_once(&engine, &registry, None, true).await;
+    let snap = engine.cli_snapshot();
+    for e in &snap.tools {
+        assert_eq!(
+            e.tool.latest.as_deref(),
+            Some("9.9.9"),
+            "{} 查新应经 npm 通道写回",
+            e.tool.key
+        );
+    }
 }
 
 /// TTL 节流：HTTP/agent 入口（force=false）在 checked_at 后 6h 内不重查——

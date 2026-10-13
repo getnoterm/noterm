@@ -519,7 +519,6 @@ impl Engine {
                         .map(|(v, days_ago)| crate::cli::VersionPoint {
                             version: v.into(),
                             iso_time: Self::iso_days_ago(now, days_ago),
-                            summary: None,
                         })
                         .collect(),
                     );

@@ -378,8 +378,9 @@ pub async fn check_latest_once(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    // 版本来源 → {ident（包名/仓库）→ 身份键}；checkable 判定与分派同源
-    //（引擎单点 version_source，server 不再自己按 CliSource 猜）
+    // 版本来源 → {ident（包名/仓库）→ 身份键}：解析单点在引擎（快照携带
+    // version_source/source_ident，2026-10-13 GitHub 降级重排后的优先级见
+    // status::version_source——server 不再自己按 CliSource/repo_url 猜）
     let mut by_target: HashMap<noterm_engine::VersionSource, HashMap<String, Vec<String>>> =
         HashMap::new();
     for entry in &snapshot.tools {
@@ -394,18 +395,12 @@ pub async fn check_latest_once(
         {
             continue;
         }
-        let Some(target) =
-            noterm_engine::cli::status::version_source(&entry.tool, entry.repo_url.as_deref())
-        else {
+        let Some(target) = entry.version_source.clone() else {
             continue;
         };
-        let ident = match &target {
-            noterm_engine::VersionSource::GitRepo { repo, .. } => repo.clone(),
-            _ => entry.tool.package.clone().unwrap_or_default(),
-        };
-        if ident.is_empty() {
+        let Some(ident) = entry.source_ident.clone().filter(|i| !i.trim().is_empty()) else {
             continue;
-        }
+        };
         by_target
             .entry(target)
             .or_default()
@@ -467,10 +462,6 @@ fn merge_latest(
                         // 404 分支 default() 的 history=None 同样覆盖——
                         // 源没了/不存在时留着旧时间线是撒谎
                         history: pm.history.clone(),
-                        // GitHub Releases 每版摘要（P2）：已在适配器按 history
-                        // 版本交集过滤；None = 本次缺席（无 release/限流/无
-                        // GitHub 仓库），引擎侧同版旧摘要保旧
-                        release_notes: pm.release_notes.clone(),
                     },
                     None => noterm_engine::CliRegistryMeta::default(),
                 },

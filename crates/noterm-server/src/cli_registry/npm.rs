@@ -23,8 +23,7 @@
 use std::collections::HashMap;
 
 use super::{
-    FetchOutcome, PackageMeta, ReadBodyError, bounded_fetch, github_repo_from_field,
-    read_body_capped, recent_history,
+    FetchOutcome, PackageMeta, ReadBodyError, bounded_fetch, read_body_capped, recent_history,
 };
 
 pub(crate) async fn fetch(
@@ -91,21 +90,7 @@ async fn fetch_latest_doc(http: &reqwest::Client, url: &str) -> FetchOutcome {
         license: body["license"].as_str().map(str::to_string),
         history: None,
         // repository 字段缩略文档同样携带（超大包回退通道不丢仓库身份）
-        github_repo: repository_field(&body),
-        release_notes: None,
     }))
-}
-
-/// packument 的 `repository` 字段 → "owner/repo"（只认 github.com；对象取
-/// url、字符串直用——字段两种合法形态；git+/ssh:// 前缀与 .git 尾由
-/// `github_repo_from_field` 统一归一）
-fn repository_field(body: &serde_json::Value) -> Option<String> {
-    let raw = match &body["repository"] {
-        serde_json::Value::String(s) => s.as_str(),
-        serde_json::Value::Object(o) => o.get("url")?.as_str()?,
-        _ => return None,
-    };
-    github_repo_from_field(raw)
 }
 
 /// 完整 registry doc 解析（主路径）：dist-tags.latest + 元字段 + time 历史
@@ -132,8 +117,6 @@ fn parse_full_doc(bytes: &[u8]) -> FetchOutcome {
         description: body["description"].as_str().map(str::to_string),
         license: body["license"].as_str().map(str::to_string),
         history: history.filter(|h| !h.is_empty()),
-        github_repo: repository_field(&body),
-        release_notes: None,
     }))
 }
 
