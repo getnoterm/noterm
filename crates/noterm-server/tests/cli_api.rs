@@ -410,6 +410,7 @@ async fn check_latest_routes_roster_agents_to_npm_registry() {
         license: None,
         version_history: None,
         used_by: None,
+        cli_missing: false,
         attribution: noterm_engine::Attribution::unknown(),
     };
     engine.seed_cli_tools([
@@ -498,6 +499,7 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         license: None,
         version_history: None,
         used_by: None,
+        cli_missing: false,
         attribution: noterm_engine::Attribution::unknown(),
     });
 
@@ -714,6 +716,7 @@ async fn check_latest_failure_preserves_known_latest() {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: noterm_engine::Attribution::unknown(),
         }
     }
@@ -863,6 +866,7 @@ async fn check_latest_once_carries_description_and_license() {
         license: Some("MIT".into()),
         version_history: None,
         used_by: None,
+        cli_missing: false,
         attribution: noterm_engine::Attribution::unknown(),
     };
     let mut rich = plain.clone();
@@ -958,6 +962,7 @@ async fn repo_url_binding_validates_via_githost_check() {
         license: None,
         version_history: None,
         used_by: None,
+        cli_missing: false,
         attribution: noterm_engine::Attribution::unknown(),
     };
     engine.seed_cli_tools([standalone("bin:dws:dws"), standalone("bin:bad:bad")]);

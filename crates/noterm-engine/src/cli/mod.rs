@@ -358,6 +358,13 @@ pub struct CliTool {
     /// MVP 不做实时）。None = 没有已登记项目使用它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<Vec<UsedByProject>>,
+    /// 名录 Agent 缺失态（0.9.1 ④）：家目录配置证据在场（适配器能读到
+    /// 配置文件）但二进制已不在——CLI 没了但配置还在，条目保留在清单里
+    /// 并打此标记。true = 缺失态（不提供 Update/Uninstall 动作）；二进制
+    /// 重新出现时 fresh 条目正常覆盖、标记自然清除。扫描管线恒产出 false
+    ///（该字段只在 apply_scan 的缺失支路写入），serde default 保证旧档兼容
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cli_missing: bool,
     #[serde(default)]
     pub attribution: Attribution,
 }
@@ -553,6 +560,9 @@ pub struct CliState {
     project_tools: StdMutex<Vec<ProjectLocalTools>>,
     /// 进行中的动作（二期更新/卸载；UI 局部 spinner 依据）
     pub(crate) active_actions: action::ActiveActions,
+    /// 同源串行队列（0.9.1 ①）：npm 系/brew/cargo 各一条 permit=1 的队，
+    /// 动作执行生命周期全程持槽（族划分语义见 action::ActionLane）
+    pub(crate) action_lanes: action::ActionLanes,
     cache_path: Option<PathBuf>,
     user_path: Option<PathBuf>,
     persist_lock: StdMutex<()>,
@@ -588,6 +598,7 @@ impl CliState {
             scan_redrive: AtomicBool::new(false),
             project_tools: StdMutex::new(Vec::new()),
             active_actions: action::ActiveActions::default(),
+            action_lanes: action::ActionLanes::default(),
             cache_path,
             user_path,
             persist_lock: StdMutex::new(()),
@@ -1084,6 +1095,7 @@ impl CliState {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: Attribution::unknown(),
         });
         if version.is_some() && tool.version.is_none() {
@@ -1114,12 +1126,37 @@ impl CliState {
     /// ——但有消失保护（见函数内注释）：扫描竞态下没扫到 ≠ 已卸载。
     /// 返回是否真的有变化（无变化不落盘不广播，避免后台扫描刷事件）。
     pub fn apply_scan(&self, fresh: HashMap<String, CliTool>) -> bool {
-        self.apply_scan_with(fresh, keeps_demo_entries())
+        self.apply_scan_with(fresh, keeps_demo_entries(), &[])
     }
 
-    /// apply_scan 的可参数化核心（keep_demo 供测试两态验证）
-    pub fn apply_scan_with(&self, fresh: HashMap<String, CliTool>, keep_demo: bool) -> bool {
+    /// apply_scan 的缺失感知入口（0.9.1 ④，`run_cli_scan` 专用）：`missing`
+    /// 是本轮的名录 Agent 缺失判定（agent_meta::detect_missing 的结论——
+    /// 家目录配置证据在场的适配器 kind）。seed/上报等旁路入口走
+    /// [`Self::apply_scan`]（缺失语义为空 = 它们不掌握配置证据事实）。
+    pub fn apply_scan_missing(
+        &self,
+        fresh: HashMap<String, CliTool>,
+        missing: &[agent_meta::AgentMetaKind],
+    ) -> bool {
+        self.apply_scan_with(fresh, keeps_demo_entries(), missing)
+    }
+
+    /// apply_scan 的可参数化核心（keep_demo 供测试两态验证；missing 见
+    /// [`Self::apply_scan_missing`]）
+    pub fn apply_scan_with(
+        &self,
+        fresh: HashMap<String, CliTool>,
+        keep_demo: bool,
+        missing: &[agent_meta::AgentMetaKind],
+    ) -> bool {
         let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+        // 本轮扫到的名录适配器 kind（缺失支路的"该 Agent 整体缺席"半边在
+        // 合并层自持：fresh 里还有同 kind 的任何条目时，消失的单形态是它
+        // 自己的真卸载，不得借缺失支路赖着）
+        let fresh_kinds: std::collections::HashSet<agent_meta::AgentMetaKind> = fresh
+            .values()
+            .filter_map(|t| agent::meta_kind(&t.name, t.package.as_deref()))
+            .collect();
         // 旧 pending 存根，按 (name, package) 索引
         let pending: HashMap<(String, Option<String>), CliTool> = tools
             .iter()
@@ -1225,13 +1262,14 @@ impl CliState {
         // 包管理器更新/安装的 reify 阶段会先把旧 bin 软链改名挪走、数秒后
         // 才建新链，恰在间隙里运行或收尾的扫描读不到该工具——旧实现无条件
         // 删除，codex 在与另一工具动作后重扫的竞态中整条蒸发（用户视角：
-        // 更新完版本，工具从清单消失）。两条防线，命中任一即保旧一轮：
+        // 更新完版本，工具从清单消失）。三条防线，命中任一即保旧一轮：
         // ① 该键有动作在途——NoTerm 自己发起的更新/卸载窗口内，半更新态
         // 是预期中的，条目归动作收尾的重扫负责；② 二进制路径仍在盘上
         // （symlink_metadata 不跟随软链——链接自身在场即算，断链宁可多留
         // 一轮也不误删）——真卸载链路（npm/brew uninstall、废纸篓）必删
-        // 路径，文件还在就轮不到扫描宣判死亡。保护只认非空路径；pending
-        // 存根（收编逻辑管生命周期）与 demo 条目（keep_demo 管）不适用。
+        // 路径，文件还在就轮不到扫描宣判死亡；③ 名录 Agent 缺失态（0.9.1
+        // ④，见循环内注释）。保护只认非空路径；pending 存根（收编逻辑管
+        // 生命周期）与 demo 条目（keep_demo 管）不适用。
         {
             let active = self.active_actions.snapshot();
             for (k, t) in tools.iter() {
@@ -1241,6 +1279,22 @@ impl CliState {
                 let on_disk = !t.path.is_empty() && std::fs::symlink_metadata(&t.path).is_ok();
                 if active.contains_key(k) || on_disk {
                     merged.insert(k.clone(), t.clone());
+                    continue;
+                }
+                // ③ 缺失支路：家目录配置证据在场（verdict 由
+                // agent_meta::detect_missing 按适配器 kind 判定传入）且本轮
+                // 该 kind 整体缺席 → 上一轮条目原样保留并打 cli_missing=true。
+                // 保留的是上一轮扫描的事实（key/name/source/version 原样，
+                // 不是本轮产物），持续缺失幂等（同值不广播）；二进制重新
+                // 出现时 fresh 条目正常覆盖、标记自然清除。配置也被清掉
+                // （verdict 不含该 kind）= 用户彻底清理，走下面的照旧删除。
+                if let Some(kind) = agent::meta_kind(&t.name, t.package.as_deref())
+                    && missing.contains(&kind)
+                    && !fresh_kinds.contains(&kind)
+                {
+                    let mut kept = t.clone();
+                    kept.cli_missing = true;
+                    merged.insert(k.clone(), kept);
                 }
             }
         }
@@ -1468,6 +1522,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: Attribution::unknown(),
         }
     }
@@ -1847,6 +1902,126 @@ mod tests {
         assert_eq!(state.snapshot().tools.len(), 0);
     }
 
+    /// 名录 Agent 缺失态（0.9.1 ④，消失保护的第三条独立支路）：家目录配置
+    /// 证据在场但本轮没扫到 → 上一轮缓存条目原样保留并打 cli_missing=true
+    /// （key/name/source/version/latest 都是上一轮扫描的事实，不因缺失改写）；
+    /// 再一轮同样判定幂等（无变化不广播）。
+    #[test]
+    fn apply_scan_marks_roster_agent_missing_when_verdict_present() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.package = Some("@openai/codex".into());
+        t.version = Some("1.2.0".into());
+        t.latest = Some("1.3.0".into());
+        // 路径不在盘上（消失保护②不命中）、无动作在途（①不命中）——
+        // 只有缺失支路能保它
+        t.path = "/nonexistent/noterm-missing-codex".into();
+        let key = t.key.clone();
+        state.apply_scan(HashMap::from([(key.clone(), t)]));
+
+        use agent_meta::AgentMetaKind as K;
+        assert!(state.apply_scan_missing(HashMap::new(), &[K::Codex]));
+        let e = &state.snapshot().tools[0];
+        assert_eq!(e.tool.key, key, "条目保留在清单里");
+        assert!(e.tool.cli_missing, "打上缺失标记");
+        assert_eq!(e.tool.name, "codex");
+        assert_eq!(e.tool.version.as_deref(), Some("1.2.0"), "旧事实原样");
+        assert_eq!(
+            e.tool.latest.as_deref(),
+            Some("1.3.0"),
+            "查过的最新版随条目保留"
+        );
+
+        // 幂等：持续缺失的下一轮无变化（不落盘不广播）
+        assert!(!state.apply_scan_missing(HashMap::new(), &[K::Codex]));
+        assert!(state.snapshot().tools[0].tool.cli_missing);
+    }
+
+    /// 缺失判定的边界由合并层自持：即便 verdict 给了缺失，本轮 fresh 里
+    /// 还有该 kind 的任何条目（另一安装形态活着）→ 消失的那条照旧删除
+    ///（那是单形态真卸载，不是 Agent 缺失）
+    #[test]
+    fn apply_scan_missing_branch_requires_kind_absent_from_fresh() {
+        let state = CliState::new(None, None);
+        let mut npm_form = tool("npm:@openai/codex:codex", "codex");
+        npm_form.package = Some("@openai/codex".into());
+        npm_form.path = "/nonexistent/noterm-codex-npm".into();
+        let mut bin_form = tool("bin:codex:/usr/local/bin", "codex");
+        bin_form.path = "/nonexistent/noterm-codex-bin".into();
+        state.apply_scan(HashMap::from([
+            (npm_form.key.clone(), npm_form),
+            (bin_form.key.clone(), bin_form.clone()),
+        ]));
+        // 本轮只扫到 bin 形态 + verdict 误给 Codex → npm 形态仍按真卸载删除
+        let fresh: HashMap<String, CliTool> = HashMap::from([(bin_form.key.clone(), bin_form)]);
+        use agent_meta::AgentMetaKind as K;
+        assert!(state.apply_scan_missing(fresh, &[K::Codex]));
+        let snap = state.snapshot();
+        let keys: Vec<&str> = snap.tools.iter().map(|e| e.tool.key.as_str()).collect();
+        assert_eq!(keys, vec!["bin:codex:/usr/local/bin"]);
+        assert!(!snap.tools[0].tool.cli_missing);
+    }
+
+    /// 真卸载语义不变：verdict 为空（配置不在 = 用户彻底清掉）→ 消失照旧
+    /// 删除，缺失支路不揽
+    #[test]
+    fn apply_scan_still_deletes_gone_agent_without_missing_verdict() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.package = Some("@openai/codex".into());
+        t.path = "/nonexistent/noterm-codex-real-uninstall".into();
+        state.apply_scan(HashMap::from([(t.key.clone(), t)]));
+        assert!(state.apply_scan_missing(HashMap::new(), &[]));
+        assert_eq!(
+            state.snapshot().tools.len(),
+            0,
+            "配置不在 = 真卸载，照旧清理"
+        );
+    }
+
+    /// 二进制回来：fresh 条目正常覆盖，缺失标记自然清除（fresh 事实字段
+    /// 胜出，既有保旧语义不受缺失支路影响）
+    #[test]
+    fn apply_scan_clears_missing_flag_when_binary_returns() {
+        let state = CliState::new(None, None);
+        let mut t = tool("npm:@openai/codex:codex", "codex");
+        t.package = Some("@openai/codex".into());
+        t.path = "/nonexistent/noterm-codex-return".into();
+        t.latest = Some("1.3.0".into());
+        let key = t.key.clone();
+        state.apply_scan(HashMap::from([(key.clone(), t)]));
+        use agent_meta::AgentMetaKind as K;
+        state.apply_scan_missing(HashMap::new(), &[K::Codex]);
+        assert!(state.snapshot().tools[0].tool.cli_missing);
+
+        // 重装后新一轮扫到：cli_missing=false 覆盖，版本取本轮事实
+        let mut back = tool("npm:@openai/codex:codex", "codex");
+        back.package = Some("@openai/codex".into());
+        back.version = Some("1.3.0".into());
+        state.apply_scan_missing(HashMap::from([(key, back)]), &[]);
+        let e = &state.snapshot().tools[0];
+        assert!(!e.tool.cli_missing, "二进制回来即恢复常态");
+        assert_eq!(e.tool.version.as_deref(), Some("1.3.0"));
+    }
+
+    /// cli_missing 序列化契约：serde default 旧档兼容（缺字段 = false），
+    /// false 不落键（快照/缓存噪音控制），true 序列化进快照供前端消费
+    #[test]
+    fn cli_missing_field_is_additive_and_backward_compatible() {
+        let t = tool("npm:x:x", "x");
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("cli_missing"), "false 不序列化");
+        let back: CliTool = serde_json::from_str(&json).unwrap();
+        assert!(!back.cli_missing, "旧档缺字段反序列化为 false");
+
+        let mut flagged = t.clone();
+        flagged.cli_missing = true;
+        let json2 = serde_json::to_string(&flagged).unwrap();
+        assert!(json2.contains("cli_missing"));
+        let back2: CliTool = serde_json::from_str(&json2).unwrap();
+        assert!(back2.cli_missing);
+    }
+
     /// 扫描补跑标记契约：request 置位、take 取走一次即复位（run_cli_scan
     /// 的 CAS 早退路径与收尾路径各调用一头，多次 request 合并为一次补跑）
     #[test]
@@ -2112,16 +2287,18 @@ mod tests {
         state.apply_scan_with(
             HashMap::from([("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh"))]),
             false,
+            &[],
         );
-        state.apply_scan_with(HashMap::new(), false);
+        state.apply_scan_with(HashMap::new(), false, &[]);
         assert_eq!(state.snapshot().tools.len(), 0, "默认语义：演示条目被清");
 
         // 验收语义（keep_demo=true）：跨扫描保留
         state.apply_scan_with(
             HashMap::from([("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh"))]),
             true,
+            &[],
         );
-        state.apply_scan_with(HashMap::new(), true);
+        state.apply_scan_with(HashMap::new(), true, &[]);
         let snap = state.snapshot();
         assert_eq!(snap.tools.len(), 1);
         assert_eq!(snap.tools[0].tool.name, "gh");
@@ -2146,6 +2323,7 @@ mod tests {
                 ("demo:brew:gh:gh".into(), tool("demo:brew:gh:gh", "gh")),
             ]),
             true,
+            &[],
         );
         // demo 键上的人工层配置（防御性清理的清理对象）+ 真实键的正常配置
         assert!(state.set_user(

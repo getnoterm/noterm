@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::CliSource;
 
@@ -198,6 +199,91 @@ impl ActiveActions {
     }
 }
 
+/// CLI 动作同源串行队列的"族"划分（0.9.1 ①）：**"同源"按全局目录族分**，
+/// 不是按 [`CliSource`] 一一对应——npm 系（Npm/Pnpm/Bun/Npx）操作的都是
+/// npm 全局生态（全局 node_modules / _npx 缓存）共一条队；Homebrew 的
+/// formula 与 cask 同属 Cellar/Caskroom 一条队；Cargo 一条。
+/// 动机：npm 系包管理器的 reify 阶段会先挪走旧 bin 软链、数秒后才建新链
+///（2026-10-05 codex 消失事故的竞态窗口），两条同族动作并发会让彼此
+/// 持续落在对方的半更新窗口里；跨族（如 npm 与 brew）目录互不相干，
+/// 串行只是白等。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionLane {
+    /// npm 全局生态：Npm/Pnpm/Bun/Npx 共队
+    NpmFamily,
+    /// Homebrew：Cellar/Caskroom（formula 与 cask 同队）
+    Homebrew,
+    /// Cargo：~/.cargo
+    Cargo,
+}
+
+impl ActionLane {
+    /// 安装来源 → 所属队列；None = 不入队（pipx/go/独立工具/未知——没有
+    /// 共享目录族的包管理器竞争，串行只会白等）。Remove 虽名义上是动作，
+    /// 走的是废纸篓通道（osascript），与包管理器目录无关，恒不入队
+    pub fn of(source: CliSource) -> Option<Self> {
+        match source {
+            CliSource::Npm | CliSource::Pnpm | CliSource::Bun | CliSource::Npx => {
+                Some(Self::NpmFamily)
+            }
+            CliSource::Homebrew => Some(Self::Homebrew),
+            CliSource::Cargo => Some(Self::Cargo),
+            CliSource::Pipx | CliSource::Go | CliSource::Standalone | CliSource::Unknown => None,
+        }
+    }
+}
+
+/// 每条 lane 一个 permit=1 并发槽的集合（[`ActionLane`] 的运行时载体）。
+/// 动作执行生命周期（spawn → 进程退出 → 日志 end 广播完）全程持有 permit
+///（engine 的执行核心在 acquire 之后才发 begin 日志——排队中的动作不发
+/// 假开始）；等待者按到达序唤醒（tokio Semaphore 的 FIFO 语义），即排队。
+/// 不能 derive(Default)：Semaphore 的默认值是 0 permit（全堵死）。
+pub struct ActionLanes {
+    npm_family: Semaphore,
+    homebrew: Semaphore,
+    cargo: Semaphore,
+}
+
+impl Default for ActionLanes {
+    fn default() -> Self {
+        Self {
+            npm_family: Semaphore::new(1),
+            homebrew: Semaphore::new(1),
+            cargo: Semaphore::new(1),
+        }
+    }
+}
+
+impl ActionLanes {
+    fn semaphore(&self, lane: ActionLane) -> &Semaphore {
+        match lane {
+            ActionLane::NpmFamily => &self.npm_family,
+            ActionLane::Homebrew => &self.homebrew,
+            ActionLane::Cargo => &self.cargo,
+        }
+    }
+
+    /// 排进 source 所属的队并取走唯一槽位（同族串行）；None = 该来源不
+    /// 入队，直通。返回的 permit 活到 drop；等待期间 future 被取消则排队
+    /// 预约一并释放（cancel-safe，不留幽灵占位）
+    pub(crate) async fn acquire(&self, source: CliSource) -> Option<SemaphorePermit<'_>> {
+        let lane = ActionLane::of(source)?;
+        let permit = self
+            .semaphore(lane)
+            .acquire()
+            .await
+            .expect("动作队列信号量永不 close");
+        Some(permit)
+    }
+
+    /// 测试专用：非阻塞试探取槽（空队取走；队满/不入队来源均 None）
+    #[cfg(test)]
+    fn try_acquire(&self, source: CliSource) -> Option<SemaphorePermit<'_>> {
+        let lane = ActionLane::of(source)?;
+        self.semaphore(lane).try_acquire().ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +400,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: super::super::Attribution::unknown(),
         };
         assert!(removable_standalone(&base(CliSource::Standalone, None)));
@@ -428,5 +515,54 @@ mod tests {
         assert_eq!(a.snapshot().len(), 1);
         a.remove("k");
         assert!(a.insert_if_absent("k", CliAction::Update), "移除后可再登记");
+    }
+
+    /// 同源队列的族划分（0.9.1 ① 行为命题）：npm 系四来源（Npm/Pnpm/Bun/
+    /// Npx）共用 npm 全局生态一条队；Homebrew（formula/cask 同属）与 Cargo
+    /// 各自一条；其余来源（pipx/go/独立工具/未知）不入队
+    #[test]
+    fn lane_mapping_groups_npm_family_and_splits_ecosystems() {
+        let npm = ActionLane::of(CliSource::Npm).expect("npm 有队");
+        for s in [CliSource::Pnpm, CliSource::Bun, CliSource::Npx] {
+            assert_eq!(ActionLane::of(s), Some(npm), "{s:?} 与 npm 同族共队");
+        }
+        let brew = ActionLane::of(CliSource::Homebrew).expect("brew 有队");
+        assert_ne!(Some(brew), Some(npm), "brew 不与 npm 共队");
+        let cargo = ActionLane::of(CliSource::Cargo).expect("cargo 有队");
+        assert_ne!(Some(cargo), Some(npm), "cargo 不与 npm 共队");
+        assert_ne!(Some(cargo), Some(brew), "cargo 不与 brew 共队");
+        for s in [
+            CliSource::Pipx,
+            CliSource::Go,
+            CliSource::Standalone,
+            CliSource::Unknown,
+        ] {
+            assert_eq!(ActionLane::of(s), None, "{s:?} 不入队");
+        }
+    }
+
+    /// 队列槽位语义（0.9.1 ① 行为命题）：每条 lane 恰一个 permit（同族第
+    /// 二取被拒）、跨族互不阻塞、释放后同族可再取
+    #[tokio::test]
+    async fn action_lanes_one_permit_per_lane_independent_across() {
+        let lanes = ActionLanes::default();
+        let npm_permit = lanes.try_acquire(CliSource::Npm).expect("空队可取");
+        assert!(
+            lanes.try_acquire(CliSource::Pnpm).is_none(),
+            "同族（pnpm）第二个 permit 被拒"
+        );
+        assert!(
+            lanes.try_acquire(CliSource::Npx).is_none(),
+            "同族（npx）第二个 permit 被拒"
+        );
+        assert!(
+            lanes.try_acquire(CliSource::Homebrew).is_some(),
+            "跨族（brew）不被阻塞"
+        );
+        drop(npm_permit);
+        assert!(
+            lanes.try_acquire(CliSource::Bun).is_some(),
+            "释放后同族可再取"
+        );
     }
 }

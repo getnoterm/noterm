@@ -552,6 +552,7 @@ pretty_assertions = { version = "1",
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: super::super::Attribution::unknown(),
         }
     }

@@ -40,9 +40,10 @@ use super::CliTool;
 use super::agent;
 
 /// 元数据适配器（名录条目 → 家目录配置探测的分派键；映射表见
-/// [`super::agent::meta_kind`]）
+/// [`super::agent::meta_kind`]）。pub：缺失判定（[`detect_missing`]）的
+/// 结论经 `CliState::apply_scan_missing` 进 apply_scan 第三支路
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AgentMetaKind {
+pub enum AgentMetaKind {
     ClaudeCode,
     Codex,
     GeminiCli,
@@ -125,6 +126,54 @@ async fn enrich_with_home(tools: &mut HashMap<String, CliTool>, home: &Path) {
     }
 }
 
+/// 家目录配置证据（适配器已知配置点任一在场即算——文件在 = 用户没彻底
+/// 清掉；内容对错不问，存在性是最简单也最不会误判的信号）。缺失判定
+/// （0.9.1 ④）的"配置还在"半边：反过来配置全不在 = 用户彻底清理 =
+/// 真卸载，缺席照旧走删除路径。
+pub(crate) fn config_present(kind: AgentMetaKind, home: &Path) -> bool {
+    let rels: &[&str] = match kind {
+        AgentMetaKind::ClaudeCode => &[".claude.json", ".claude/.credentials.json"],
+        AgentMetaKind::Codex => &[".codex/auth.json", ".codex/config.toml"],
+        AgentMetaKind::GeminiCli => &[".gemini/settings.json", ".gemini/oauth_creds.json"],
+    };
+    rels.iter()
+        .any(|rel| std::fs::metadata(home.join(rel)).is_ok())
+}
+
+/// 名录 Agent 缺失判定（0.9.1 ④）：某适配器 kind 的家目录配置证据在场、
+/// 上一轮缓存里有它的条目、本轮 fresh 里却一条都没有 → 该 Agent 缺失
+///（CLI 没了但配置还在）。返回缺失的 kind 集合，交
+/// [`super::CliState::apply_scan_missing`] 在合并层保留旧条目并打标。
+/// 判定只看 kind 整体：同 kind 的任何安装形态本轮还在，就不算缺失——
+/// 消失的单形态是它自己的真卸载。纯 fs 存在性读（至多 6 个 stat），
+/// 不解析不耗时。HOME 缺失/为空时不判（相对 CWD 的探测只会产垃圾读）。
+pub(crate) fn detect_missing(
+    prev: &HashMap<String, CliTool>,
+    fresh: &HashMap<String, CliTool>,
+    home: &Path,
+) -> Vec<AgentMetaKind> {
+    if home.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    // 需要判定的候选：上一轮在册的适配器 kind，减去本轮扫到的 kind
+    let fresh_kinds: Vec<AgentMetaKind> = fresh
+        .values()
+        .filter_map(|t| agent::meta_kind(&t.name, t.package.as_deref()))
+        .collect();
+    let mut candidates: Vec<AgentMetaKind> = Vec::new();
+    for t in prev.values() {
+        let Some(kind) = agent::meta_kind(&t.name, t.package.as_deref()) else {
+            continue;
+        };
+        if !fresh_kinds.contains(&kind) && !candidates.contains(&kind) {
+            candidates.push(kind);
+        }
+    }
+    // 配置证据在场才判缺失；配置也不在 = 真卸载，不判（诚实边界）
+    candidates.retain(|k| config_present(*k, home));
+    candidates
+}
+
 /// 凭据文件存在 = Some(true)；缺失 = None（**不是 Some(false)**——凭据可能
 /// 在 Keychain 等文件之外的位置，判未登录是撒谎）
 fn file_exists(path: &Path) -> Option<bool> {
@@ -199,6 +248,36 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, content).unwrap();
+    }
+
+    /// 测试底板：缺失判定用条目的其余字段（detect_missing 只看 name/package）
+    fn mk_min_fields() -> CliTool {
+        CliTool {
+            key: String::new(),
+            name: String::new(),
+            path: String::new(),
+            source: crate::cli::CliSource::Unknown,
+            package: None,
+            bins: None,
+            version: None,
+            latest: None,
+            checked_at_ms: None,
+            repository: None,
+            install_cmd: None,
+            cask: false,
+            installed_at_ms: None,
+            agent_confidence: None,
+            file_size: None,
+            code_signed: None,
+            login_state: None,
+            mcp_servers: None,
+            description: None,
+            license: None,
+            version_history: None,
+            used_by: None,
+            cli_missing: false,
+            attribution: crate::cli::Attribution::unknown(),
+        }
     }
 
     /// Claude Code：凭据文件存在即已登录；mcpServers 键名入名单
@@ -365,6 +444,7 @@ KEY = "v"
                 license: None,
                 version_history: None,
                 used_by: None,
+                cli_missing: false,
                 attribution: Attribution::unknown(),
             };
         let mut tools = HashMap::from([
@@ -422,6 +502,111 @@ KEY = "v"
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// 缺失判定（0.9.1 ④）：家目录配置证据在场 + 本轮没有任何该 kind 的
+    /// 条目 → 判缺失。任一条件不满足都不判：本轮扫到了（另一安装形态活着）
+    /// 不判；配置被清掉（用户彻底清理 = 真卸载）不判；无配置适配器的名录
+    /// 成员（kimi 等）永不判——缺席照旧走删除路径，一行不改。
+    #[test]
+    fn detect_missing_needs_config_evidence_and_full_absence() {
+        let home = temp_home("detect-missing");
+        write(
+            &home.join(".codex/auth.json"),
+            r#"{"OPENAI_API_KEY": "sk"}"#,
+        );
+        write(&home.join(".claude.json"), r#"{"mcpServers": {}}"#);
+        let mk_entry = |key: &str, name: &str, package: Option<&str>| CliTool {
+            key: key.into(),
+            name: name.into(),
+            path: format!("/bin/{name}"),
+            source: crate::cli::CliSource::Npm,
+            package: package.map(str::to_string),
+            ..mk_min_fields()
+        };
+        let codex_prev = HashMap::from([(
+            "npm:@openai/codex:codex".to_string(),
+            mk_entry("npm:@openai/codex:codex", "codex", Some("@openai/codex")),
+        )]);
+        let no_fresh: HashMap<String, CliTool> = HashMap::new();
+
+        // 配置在 + 本轮没扫到 → 判缺失（codex、claude 各归各家适配器）
+        assert_eq!(
+            detect_missing(&codex_prev, &no_fresh, &home),
+            vec![AgentMetaKind::Codex]
+        );
+        let claude_prev = HashMap::from([(
+            "npm:@anthropic-ai/claude-code:claude".to_string(),
+            mk_entry(
+                "npm:@anthropic-ai/claude-code:claude",
+                "claude",
+                Some("@anthropic-ai/claude-code"),
+            ),
+        )]);
+        assert_eq!(
+            detect_missing(&claude_prev, &no_fresh, &home),
+            vec![AgentMetaKind::ClaudeCode]
+        );
+
+        // 本轮扫到了同 kind 的条目（独立安装形态活着）→ 不判缺失
+        let fresh = HashMap::from([(
+            "bin:codex:/usr/local/bin".to_string(),
+            mk_entry("bin:codex:/usr/local/bin", "codex", None),
+        )]);
+        assert!(detect_missing(&codex_prev, &fresh, &home).is_empty());
+
+        // 配置被清（空家目录）→ 不判（真卸载语义不变）
+        let empty_home = temp_home("detect-missing-empty");
+        assert!(detect_missing(&codex_prev, &no_fresh, &empty_home).is_empty());
+        let _ = std::fs::remove_dir_all(&empty_home);
+
+        // 无适配器的名录成员：缺席就是缺席，不判缺失
+        let kimi_prev = HashMap::from([(
+            "npm:@moonshot-ai/kimi-code:kimi".to_string(),
+            mk_entry(
+                "npm:@moonshot-ai/kimi-code:kimi",
+                "kimi",
+                Some("@moonshot-ai/kimi-code"),
+            ),
+        )]);
+        assert!(detect_missing(&kimi_prev, &no_fresh, &home).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 配置证据矩阵：各家适配器已知配置点任一在场即算（auth/config、
+    /// settings/credentials 都能单独作证）
+    #[test]
+    fn config_evidence_any_known_path_suffices() {
+        let cases: &[(&str, AgentMetaKind, &str)] = &[
+            ("codex-auth", AgentMetaKind::Codex, ".codex/auth.json"),
+            ("codex-toml", AgentMetaKind::Codex, ".codex/config.toml"),
+            ("claude-json", AgentMetaKind::ClaudeCode, ".claude.json"),
+            (
+                "claude-cred",
+                AgentMetaKind::ClaudeCode,
+                ".claude/.credentials.json",
+            ),
+            (
+                "gemini-settings",
+                AgentMetaKind::GeminiCli,
+                ".gemini/settings.json",
+            ),
+            (
+                "gemini-creds",
+                AgentMetaKind::GeminiCli,
+                ".gemini/oauth_creds.json",
+            ),
+        ];
+        for (tag, kind, rel) in cases {
+            let home = temp_home(tag);
+            assert!(
+                !config_present(*kind, &home),
+                "{tag}: 空家目录不该有配置证据"
+            );
+            write(&home.join(rel), "{}");
+            assert!(config_present(*kind, &home), "{tag}: {rel} 在场应作证");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
     /// 每轮直接覆盖语义的回填侧：已有旧值的条目被新探测结果无条件覆盖
     /// （登录态会变——保旧是撒谎；apply_scan 侧的合并语义另由 mod.rs 测试锁）
     #[tokio::test]
@@ -465,6 +650,7 @@ KEY = "v"
                 license: None,
                 version_history: None,
                 used_by: None,
+                cli_missing: false,
                 attribution: Attribution::unknown(),
                 login_state: None,
                 mcp_servers: None,

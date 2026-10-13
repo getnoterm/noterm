@@ -249,6 +249,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: Attribution::unknown(),
         }
     }
@@ -469,6 +470,7 @@ mod tests {
                     license: None,
                     version_history: None,
                     used_by: None,
+                    cli_missing: false,
                     attribution: Attribution::unknown(),
                 },
                 status,

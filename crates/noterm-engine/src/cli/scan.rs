@@ -369,6 +369,9 @@ pub async fn full_scan(
                     // dep_index 接线挂到 fresh 上
                     version_history: None,
                     used_by: None,
+                    // 缺失标记只在 apply_scan 的缺失支路写入（0.9.1 ④）：
+                    // 管线产物是"盘上事实"，恒为常态
+                    cli_missing: false,
                     attribution,
                 },
             )

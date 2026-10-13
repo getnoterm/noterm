@@ -361,6 +361,7 @@ impl Engine {
                 license: None,
                 version_history: None,
                 used_by: None,
+                cli_missing: false,
                 attribution,
             }
         };
@@ -589,6 +590,16 @@ impl Engine {
             // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
             // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
             crate::cli::agent_meta::enrich(&mut fresh).await;
+            // 名录 Agent 缺失判定（0.9.1 ④）：家目录配置证据在场但本轮一条
+            // 都没扫到的适配器 kind——apply_scan 据此保留上一轮的旧条目并打
+            // cli_missing 标（缺失可见，二进制回来即自愈）。判定读上一轮
+            // 缓存快照（必须赶在 apply_scan 消费 fresh 之前）；纯 fs 存在性
+            // 读（至多 6 个 stat），不值得 spawn_blocking
+            let missing_agents = {
+                let prev = self.cli.tools_snapshot();
+                let home = std::env::var("HOME").unwrap_or_default();
+                crate::cli::agent_meta::detect_missing(&prev, &fresh, std::path::Path::new(&home))
+            };
             // Tools×Projects 依赖索引（P1 循环 B，dep_index.rs）：项目目录的
             // node_modules/.bin 软链 + Cargo.toml 声明 → 包名索引。used_by 挂在
             // fresh 上随 apply_scan 一次性入表（每轮整轮覆盖）；项目侧
@@ -603,7 +614,7 @@ impl Engine {
             crate::cli::dep_index::mount_used_by(&mut fresh, &index);
             let local = crate::cli::dep_index::project_tools(&fresh, &projects, &index);
             self.cli.set_project_tools(local);
-            self.cli.apply_scan(fresh);
+            self.cli.apply_scan_missing(fresh, &missing_agents);
             self.cli.set_scanning(false);
             // 收尾接补跑：扫描期间被挡下的请求在此兑现（无请求则退出）
             if !self.cli.take_scan_redrive() {
@@ -638,8 +649,10 @@ impl Engine {
     /// 执行 CLI 工具动作（更新/卸载/独立工具删除）——**仅 GUI 入口**（无
     /// HTTP/MCP 端点，产品设计 §八权限红线）。命令按来源构造
     /// （action::action_command），注入用户真实 PATH（与 launch_session 同
-    /// 链路）；成功后触发重扫让新版本立即可见。Remove 走废纸篓通道
-    /// （[`Self::run_cli_remove`]）。返回 Err(人话原因) 给前端 toast。
+    /// 链路）；同族动作经 [`Self::run_queued_cli_action`] 串行排队（0.9.1 ①：
+    /// npm 系/brew/cargo 各一条队，防半更新目录交叉竞争）；成功后触发重扫
+    /// 让新版本立即可见。Remove 走废纸篓通道（[`Self::run_cli_remove`]，
+    /// 不入队）。返回 Err(人话原因) 给前端 toast。
     pub async fn run_cli_action(
         self: Arc<Self>,
         key: &str,
@@ -654,6 +667,20 @@ impl Engine {
         };
         if action == crate::cli::action::CliAction::Remove {
             return self.run_cli_remove(key, &tool).await;
+        }
+        // 缺失态条目的动作面（0.9.1 ④）：CLI 已不在本机（家目录配置还在，
+        // 清单保留为缺失态）——没装无可更新/卸载，人话拒绝且不进场（不登记
+        // 动作、不起子进程）。前端隐藏动作按钮是主路径，这里是兜底防线。
+        if tool.cli_missing {
+            let verb = if action == crate::cli::action::CliAction::Uninstall {
+                "卸载"
+            } else {
+                "更新"
+            };
+            return Err(format!(
+                "{} 的程序已不在本机，无法{}；重新安装后此条目会自动恢复",
+                tool.name, verb
+            ));
         }
         let pkg = tool
             .package
@@ -672,25 +699,21 @@ impl Engine {
                 )
             })?;
 
+        // per-key 防重入保持在请求时刻（insert_if_absent）：排队等待发生在
+        // 队内，不在入口——放宽会造成双击重入
         if !self.cli.active_actions.insert_if_absent(key, action) {
             return Err("该工具已有动作在执行".into());
         }
         self.cli.bump_event();
 
-        let path = crate::shellenv::shell_path().await;
         let kind = if action == crate::cli::action::CliAction::Update {
             "update"
         } else {
             "uninstall"
         };
-        self.cli.begin_action_log(key, kind);
-        let cli = &self.cli;
-        let sink_key = key.to_string();
-        let result = Self::spawn_cli_action(&cmd, &path, 180, move |bytes| {
-            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
-        })
-        .await;
-        self.cli.end_action_log(key, result.is_ok());
+        let (path, result) = self
+            .run_queued_cli_action(tool.source, key, kind, &cmd, 180)
+            .await;
         self.cli.active_actions.remove(key);
         // 动作登记清了必须有事件兜底：重扫无变化时 apply_scan 不 bump，
         // 没有这一下 spinner 会永远挂着
@@ -706,6 +729,43 @@ impl Engine {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// 动作执行核心 + 同源串行队列（0.9.1 ①）：acquire（同族排队）→ begin
+    /// 日志 → spawn → end 日志，返回 (PATH, 结果) 供调用方收尾复用。
+    ///
+    /// 队列语义（迭代规划 §二定案）：
+    /// - **持槽区间 = 动作执行生命周期**（spawn 到日志 end 广播完）——即时
+    ///   版本回填与全量重扫刻意留在队外收尾，下一个排队动作不该等一轮
+    ///   数秒到数分钟的全量扫描；
+    /// - **begin 在真正启动时才发**：排队者不发假开始（UI 的 v1 busy 态由
+    ///   active_actions 的请求时刻登记承担，不区分排队/执行）；
+    /// - **失败不堵队**：槽位无论动作成败都在 end 后释放，后续照常执行。
+    ///
+    /// 不入队的来源（action::ActionLane::of 为 None，如 Remove/独立工具）
+    /// 恒直通。
+    async fn run_queued_cli_action(
+        &self,
+        source: crate::cli::CliSource,
+        key: &str,
+        kind: &str,
+        cmd: &crate::cli::action::ActionCommand,
+        timeout_secs: u64,
+    ) -> (String, Result<(), String>) {
+        // 同源串行队列：同族动作在此排队等槽（None = 不入队的来源，直通）。
+        // permit 持有到函数返回（end_action_log 之后）自然释放——即时回填
+        // 与全量重扫在队外收尾，不占着槽让下一个动作等一轮全量扫描
+        let _lane = self.cli.action_lanes.acquire(source).await;
+        let path = crate::shellenv::shell_path().await;
+        self.cli.begin_action_log(key, kind);
+        let cli = &self.cli;
+        let sink_key = key.to_string();
+        let result = Self::spawn_cli_action(cmd, &path, timeout_secs, move |bytes| {
+            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
+        })
+        .await;
+        self.cli.end_action_log(key, result.is_ok());
+        (path, result)
     }
 
     /// 删除独立工具（P1 循环 C，**仅 GUI 入口**——与更新/卸载同一权限红线）：
@@ -822,6 +882,8 @@ impl Engine {
     /// 执行人工层自定义命令（二期）——**仅 GUI 入口**。check：跑用户配置的
     /// 检查命令，从输出解析版本号写入 latest（驱动状态机比对）；解析失败
     /// 返回原始首行供展示，状态不动。update：跑升级命令，成功后重扫取新版本。
+    /// update 分支同样走同源串行队列（0.9.1 ①）——自定义升级命令可能与
+    /// 同族的包管理器动作交叉改写同一全局目录；check 是只读探测，不入队。
     pub async fn run_cli_user_command(
         self: Arc<Self>,
         key: &str,
@@ -843,18 +905,32 @@ impl Engine {
         if is_update {
             self.cli.bump_event();
         }
-        let path = crate::shellenv::shell_path().await;
-        let timeout = if is_update { 300 } else { 30 };
-        // 动作输出留档与广播：check 只跑 30s 也记录（完整输出比 toast 第一行有用）
-        let kind = if is_update { "update" } else { "check" };
-        self.cli.begin_action_log(key, kind);
-        let cli = &self.cli;
-        let sink_key = key.to_string();
-        let result = Self::spawn_shell_command(&cmd, &path, timeout, move |bytes| {
-            cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
-        })
-        .await;
-        self.cli.end_action_log(key, result.is_ok());
+        let (path, result) = {
+            // 同源串行队列（仅 update）：条目已消失（无来源可得）或来源不
+            // 入队（独立工具——自定义命令的常态用户）时恒直通
+            let lane_source = if is_update {
+                self.cli.tools_snapshot().get(key).map(|t| t.source)
+            } else {
+                None
+            };
+            let _lane = match lane_source {
+                Some(s) => self.cli.action_lanes.acquire(s).await,
+                None => None,
+            };
+            let path = crate::shellenv::shell_path().await;
+            let timeout = if is_update { 300 } else { 30 };
+            // 动作输出留档与广播：check 只跑 30s 也记录（完整输出比 toast 第一行有用）
+            let kind = if is_update { "update" } else { "check" };
+            self.cli.begin_action_log(key, kind);
+            let cli = &self.cli;
+            let sink_key = key.to_string();
+            let r = Self::spawn_shell_command(&cmd, &path, timeout, move |bytes| {
+                cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
+            })
+            .await;
+            self.cli.end_action_log(key, r.is_ok());
+            (path, r)
+        };
         if is_update {
             self.cli.active_actions.remove(key);
             // 动作登记清了必须有事件兜底（重扫无变化时不 bump，spinner 会挂）
@@ -2096,6 +2172,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: crate::cli::Attribution::unknown(),
         };
         engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
@@ -2187,6 +2264,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:t:/bin".into();
@@ -2261,6 +2339,315 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("包语义"), "实际：{err}");
+    }
+
+    /// 缺失态条目的动作面（0.9.1 ④）：cli_missing 的条目不提供 Update /
+    /// Uninstall——人话拒绝且不进场（不登记动作、不起子进程）
+    #[tokio::test]
+    async fn cli_action_rejects_missing_flagged_tool() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let mut t = crate::cli::CliTool {
+            key: "npm:@openai/codex:codex".into(),
+            name: "codex".into(),
+            path: "/nonexistent/noterm-missing-action".into(),
+            source: crate::cli::CliSource::Npm,
+            package: Some("@openai/codex".into()),
+            cli_missing: true,
+            ..mk_min_cli_tool()
+        };
+        t.key = "npm:@openai/codex:codex".into();
+        let key = t.key.clone();
+        engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
+
+        for action in [CliAction::Update, CliAction::Uninstall] {
+            let err = engine
+                .clone()
+                .run_cli_action(&key, action)
+                .await
+                .unwrap_err();
+            assert!(err.contains("不在本机"), "实际：{err}");
+        }
+        assert!(
+            engine.cli_active_actions().is_empty(),
+            "拒绝路径不得登记动作"
+        );
+    }
+
+    /// 同源串行队列（0.9.1 ① 行为命题）：npm 系两动作（Npm/Pnpm 同族）必
+    /// 须串行——执行窗口无重叠（start/end 各自成对落 marker），且排队者的
+    /// begin 日志在前者 end 之后才发（排队不发假开始）
+    #[tokio::test]
+    async fn cli_action_same_lane_serializes_execution() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        // 预热 PATH 缓存：shell 首探最多 8s，不能算进时序断言
+        let _ = crate::shellenv::shell_path().await;
+        let dir = std::env::temp_dir().join(format!("nt-lane-ser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("marker");
+        let m = marker.display().to_string();
+        let cmd = |tag: &str| crate::cli::action::ActionCommand {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("echo {tag}-start >> {m}; sleep 0.5; echo {tag}-end >> {m}"),
+            ],
+        };
+
+        let mut rx = engine.subscribe_cli_logs();
+        let (a_engine, b_engine) = (engine.clone(), engine.clone());
+        let (cmd_a, cmd_b) = (cmd("A"), cmd("B"));
+        let started = Instant::now();
+        let (ra, rb) = tokio::join!(
+            a_engine.run_queued_cli_action(
+                crate::cli::CliSource::Npm,
+                "npm:a",
+                "update",
+                &cmd_a,
+                30
+            ),
+            b_engine.run_queued_cli_action(
+                crate::cli::CliSource::Pnpm,
+                "pnpm:b",
+                "update",
+                &cmd_b,
+                30
+            ),
+        );
+        let elapsed = started.elapsed();
+        assert!(ra.1.is_ok(), "A 执行成功：{:?}", ra.1);
+        assert!(rb.1.is_ok(), "B 执行成功：{:?}", rb.1);
+        // 串行下界：两个 0.5s 动作合计 ≥ 1s（留 50ms 调度余量）
+        assert!(
+            elapsed >= Duration::from_millis(950),
+            "同族动作必须串行：{elapsed:?}"
+        );
+        let order: Vec<String> = std::fs::read_to_string(&marker)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            order == vec!["A-start", "A-end", "B-start", "B-end"]
+                || order == vec!["B-start", "B-end", "A-start", "A-end"],
+            "执行窗口无重叠（start/end 成对相邻）：{order:?}"
+        );
+
+        // begin 事件在实际启动时才发：后跑者的 begin 必须晚于先跑者的 end
+        //（chunk 事件 running=true 但带文本，过滤掉）
+        let mut seq: Vec<(String, &str)> = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.key != "npm:a" && ev.key != "pnpm:b" {
+                continue;
+            }
+            if !ev.running {
+                seq.push((ev.key.clone(), "end"));
+            } else if ev.text.is_empty() {
+                seq.push((ev.key.clone(), "begin"));
+            }
+        }
+        assert_eq!(seq.len(), 4, "两个动作各一对 begin/end：{seq:?}");
+        let first = seq[0].0.as_str();
+        let second = if first == "npm:a" { "pnpm:b" } else { "npm:a" };
+        assert_eq!(
+            seq,
+            vec![
+                (first.to_string(), "begin"),
+                (first.to_string(), "end"),
+                (second.to_string(), "begin"),
+                (second.to_string(), "end"),
+            ],
+            "排队者的 begin 在前者 end 之后：{seq:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 同源串行队列（0.9.1 ① 行为命题）：npm 与 brew 不共享目录族——两动作
+    /// 必须能并行（总时长远小于串行下界）
+    #[tokio::test]
+    async fn cli_action_cross_lane_runs_in_parallel() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let _ = crate::shellenv::shell_path().await;
+        let cmd = crate::cli::action::ActionCommand {
+            program: "/bin/sleep".into(),
+            args: vec!["0.8".into()],
+        };
+        let (a_engine, b_engine) = (engine.clone(), engine.clone());
+        let started = Instant::now();
+        let (ra, rb) = tokio::join!(
+            a_engine.run_queued_cli_action(crate::cli::CliSource::Npm, "npm:a", "update", &cmd, 30),
+            b_engine.run_queued_cli_action(
+                crate::cli::CliSource::Homebrew,
+                "brew:b",
+                "update",
+                &cmd,
+                30
+            ),
+        );
+        let elapsed = started.elapsed();
+        assert!(ra.1.is_ok() && rb.1.is_ok());
+        // 并行上界：两个 0.8s 动作并行 ≈ 0.9s；误串行则 ≥ 1.6s
+        assert!(
+            elapsed < Duration::from_millis(1400),
+            "跨族动作不应互相阻塞（串行下界 1.6s）：{elapsed:?}"
+        );
+    }
+
+    /// 同源串行队列（0.9.1 ① 行为命题）：前序动作非零退出不阻塞队列——
+    /// 槽位照常释放，排队动作照常执行且成功
+    #[tokio::test]
+    async fn cli_action_failure_does_not_block_queue() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let _ = crate::shellenv::shell_path().await;
+        let fail_cmd = crate::cli::action::ActionCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 0.6; exit 3".into()],
+        };
+        let ok_cmd = crate::cli::action::ActionCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 0.3; echo done".into()],
+        };
+        let (a_engine, b_engine) = (engine.clone(), engine.clone());
+        let started = Instant::now();
+        let (ra, rb) = tokio::join!(
+            a_engine.run_queued_cli_action(
+                crate::cli::CliSource::Npm,
+                "npm:a",
+                "update",
+                &fail_cmd,
+                30
+            ),
+            b_engine.run_queued_cli_action(
+                crate::cli::CliSource::Bun,
+                "bun:b",
+                "update",
+                &ok_cmd,
+                30
+            ),
+        );
+        let elapsed = started.elapsed();
+        let err = ra.1.expect_err("A 应失败");
+        assert!(err.contains("退出码 3"), "退出码进错误消息：{err}");
+        assert!(rb.1.is_ok(), "B 在 A 失败后照常执行：{:?}", rb.1);
+        // B 排队等 A 的槽（A 持槽 0.6s）再跑 0.3s；不排队则 ≈ 0.6s 就收场
+        assert!(
+            elapsed >= Duration::from_millis(750),
+            "失败释放槽位、后续排队执行：{elapsed:?}"
+        );
+        // 留档结局各自入档：A 失败长驻、B 成功
+        assert_eq!(engine.cli_action_log("npm:a").unwrap().ok, Some(false));
+        assert_eq!(engine.cli_action_log("bun:b").unwrap().ok, Some(true));
+    }
+
+    /// 同源串行队列（0.9.1 ① 行为命题）：排队中的动作仍算"动作在途"——
+    /// 同族前序动作占着队时，已登记（run_cli_action 的请求时刻登记语义）
+    /// 并在排队的动作，其条目不被并发重扫的消失保护清除；队列排干、登记
+    /// 清掉后（run_cli_action 收尾时序）下一轮照常清理
+    #[tokio::test]
+    async fn queued_action_is_kept_by_scan_disappear_guard() {
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let _ = crate::shellenv::shell_path().await;
+        // 两个 npm 族条目，路径都不在盘上（reify 间隙形态——只有"动作在途"
+        // 这条防线能救）
+        engine.cli.apply_scan(HashMap::from([
+            (
+                "npm:@a:a".to_string(),
+                mk_remove_tool(
+                    "npm:@a:a",
+                    crate::cli::CliSource::Npm,
+                    Some("a"),
+                    "/nonexistent/nt-lane-a",
+                ),
+            ),
+            (
+                "npm:@b:b".to_string(),
+                mk_remove_tool(
+                    "npm:@b:b",
+                    crate::cli::CliSource::Npm,
+                    Some("b"),
+                    "/nonexistent/nt-lane-b",
+                ),
+            ),
+        ]));
+        // 请求时刻登记（与 run_cli_action 相同时序：先登记再排队）
+        assert!(
+            engine
+                .cli
+                .active_actions
+                .insert_if_absent("npm:@a:a", CliAction::Update)
+        );
+        assert!(
+            engine
+                .cli
+                .active_actions
+                .insert_if_absent("npm:@b:b", CliAction::Update)
+        );
+        let hold_cmd = crate::cli::action::ActionCommand {
+            program: "/bin/sleep".into(),
+            args: vec!["0.5".into()],
+        };
+        let quick_cmd = crate::cli::action::ActionCommand {
+            program: "/usr/bin/true".into(),
+            args: vec![],
+        };
+        // A 占住 npm 队；B（pnpm 同族）排队等待
+        let a_task = {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                engine
+                    .run_queued_cli_action(
+                        crate::cli::CliSource::Npm,
+                        "npm:@a:a",
+                        "update",
+                        &hold_cmd,
+                        30,
+                    )
+                    .await
+            })
+        };
+        let b_task = {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                engine
+                    .run_queued_cli_action(
+                        crate::cli::CliSource::Pnpm,
+                        "npm:@b:b",
+                        "update",
+                        &quick_cmd,
+                        30,
+                    )
+                    .await
+            })
+        };
+        // A 已占队、B 挂在队列上时来一轮空扫（条目路径都不在盘）
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        engine.cli.apply_scan(HashMap::new());
+        let snap = engine.cli_snapshot();
+        let keys: Vec<&str> = snap.tools.iter().map(|e| e.tool.key.as_str()).collect();
+        assert!(
+            keys.contains(&"npm:@b:b"),
+            "排队中的条目受消失保护：{keys:?}"
+        );
+        assert!(
+            keys.contains(&"npm:@a:a"),
+            "执行中的条目同样受保护：{keys:?}"
+        );
+
+        // 队列排干 + 登记清掉（run_cli_action 收尾时序）→ 下一轮照常清理
+        let (ra, rb) = (a_task.await.unwrap(), b_task.await.unwrap());
+        assert!(
+            ra.1.is_ok() && rb.1.is_ok(),
+            "A/B 都应成功：A={:?} B={:?}",
+            ra.1,
+            rb.1
+        );
+        engine.cli.active_actions.remove("npm:@a:a");
+        engine.cli.active_actions.remove("npm:@b:b");
+        engine.cli.apply_scan(HashMap::new());
+        assert!(
+            engine.cli_snapshot().tools.is_empty(),
+            "动作结束且路径不在盘 → 照常清理"
+        );
     }
 
     /// 删除独立工具（P1 循环 C）资格闸门——纯逻辑，不触 osascript/Finder，
@@ -2472,8 +2859,21 @@ mod tests {
             path: path.into(),
             source,
             package: package.map(str::to_string),
-            bins: None,
             version: Some("1.0.0".into()),
+            ..mk_min_cli_tool()
+        }
+    }
+
+    /// CliTool 测试底板：全空字段的默认形态（个别测试按需覆盖字段）
+    fn mk_min_cli_tool() -> crate::cli::CliTool {
+        crate::cli::CliTool {
+            key: String::new(),
+            name: String::new(),
+            path: String::new(),
+            source: crate::cli::CliSource::Unknown,
+            package: None,
+            bins: None,
+            version: None,
             latest: None,
             checked_at_ms: None,
             repository: None,
@@ -2489,6 +2889,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: crate::cli::Attribution::unknown(),
         }
     }
@@ -2538,6 +2939,7 @@ mod tests {
             license: None,
             version_history: None,
             used_by: None,
+            cli_missing: false,
             attribution: crate::cli::Attribution::unknown(),
         };
         t.key = "demo:bin:fakew:x".into();
