@@ -41,7 +41,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch
 // 此条原是 biome-ignore 抑制，当前 Biome 版本不再对该行报警（抑制注释反成 unused
 // 警告故拆除），但约束依然成立：禁止改回 type 导入
 import CliAttrFixSheet from "@/components/CliAttrFixSheet.vue"
-import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import type { UpdateAllBarModel } from "@/components/UpdateAllBar.vue"
 // UpdateAllBar 同为模板运行时组件引用（值导入纪律见上：<UpdateAllBar> 被优化成
 // type 导入会静默渲染为空）
@@ -235,7 +234,7 @@ function cancelPressState() {
  *  （启停类动词在工具域无对应物），Delete 不绑——卸载/删除按 §3.1 动作归位
  *  只从 ⋯ 菜单/右键菜单进（两步确认入口不旁路） */
 function onToolsKeydown(e: KeyboardEvent) {
-  if (selected.value || attrFixOpen.value || uninstallTarget.value || removeTarget.value) return
+  if (selected.value || attrFixOpen.value) return
   // 键盘到达容器 = 区域持有键盘语境（WebKit 点击非聚焦骨架可能不移走焦点）
   toolsFocused.value = true
   const keys = filtered.value.map((x) => x.tool.key)
@@ -284,7 +283,7 @@ function onToolsKeydown(e: KeyboardEvent) {
  *  产生的容器焦点不动选择（选中交给随后的 click 语义）；Tab 进区无选中时
  *  落到方向键游标残留位置，否则第一项 */
 function onToolsFocusin(e: FocusEvent) {
-  if (selected.value || attrFixOpen.value || uninstallTarget.value || removeTarget.value) return
+  if (selected.value || attrFixOpen.value) return
   const row = (e.target as HTMLElement | null)?.closest("[data-row-id]")
   if (row instanceof HTMLElement) {
     const key = row.dataset.rowId
@@ -902,44 +901,66 @@ async function onToolCtxAction(id: string, entry: CliEntry) {
       await setUserFor(entry.tool.key, { clear_kind: true })
       break
     case "uninstall":
-      uninstallTarget.value = entry
+      confirmUninstallFromMenu(entry)
       break
   }
 }
 
-/** 卸载两步确认：⋯ 菜单（第一步意图）→ 本确认框（第二步）；对齐删除确认交互 */
-const uninstallTarget = ref<CliEntry | null>(null)
-
-function confirmUninstallSelected() {
-  const s = selected.value
-  if (s && actionSupported(s.tool)) uninstallTarget.value = s
+/** 右键菜单入口：对任意条目（不依赖 selected）直接发起原生确认 */
+function confirmUninstallFromMenu(entry: CliEntry) {
+  if (!actionSupported(entry.tool)) return
+  void ask(
+    t("cli.uninstallBody", { name: entry.tool.name, pkg: entry.tool.package ?? entry.tool.name }),
+    {
+      title: t("cli.uninstallTitle", { name: entry.tool.name }),
+      kind: "error",
+      okLabel: t("cli.uninstall"),
+      cancelLabel: t("common.cancel"),
+    },
+  ).then((ok) => {
+    if (ok)
+      store
+        .runAction(entry.tool.key, "uninstall")
+        .catch((e: unknown) => toasts.push(tError(e), "error"))
+  })
 }
 
-function doUninstall() {
-  const target = uninstallTarget.value
-  uninstallTarget.value = null
-  if (!target) return
-  store
-    .runAction(target.tool.key, "uninstall")
-    .catch((e: unknown) => toasts.push(tError(e), "error"))
+/** 卸载两步确认（⋯ 菜单 = 第一步意图）：原生 NSAlert，**error 图标**——
+ *  不可撤销的破坏性语义（2026-10-13 裁定确认框全量切原生、图标按场景区分）；
+ *  取消（false）什么都不发生 */
+function confirmUninstallSelected() {
+  const s = selected.value
+  if (!s || !actionSupported(s.tool)) return
+  void ask(t("cli.uninstallBody", { name: s.tool.name, pkg: s.tool.package ?? s.tool.name }), {
+    title: t("cli.uninstallTitle", { name: s.tool.name }),
+    kind: "error",
+    okLabel: t("cli.uninstall"),
+    cancelLabel: t("common.cancel"),
+  }).then((ok) => {
+    if (ok)
+      store
+        .runAction(s.tool.key, "uninstall")
+        .catch((e: unknown) => toasts.push(tError(e), "error"))
+  })
 }
 
 /** 独立工具删除两步确认（P1 循环 C，§3.1 破坏性动作单入口）：⋯ 菜单
- *  （第一步意图，TitleBar）→ 本确认框（第二步，danger 形制、文案点明废纸篓
- *  可撤销）。执行走 cli_run_action(remove)；进度经事件回流，条目随引擎
- *  收尾即时消失（行消失即结果，成功不 toast）；失败长驻动作输出卡 + toast */
-const removeTarget = ref<CliEntry | null>(null)
-
+ *  （第一步意图，TitleBar）→ 原生 NSAlert，**warning 图标**——移除但废纸篓
+ *  可恢复（与卸载的 error 区分）。执行走 cli_run_action(remove)；进度经事件
+ *  回流，条目随引擎收尾即时消失（行消失即结果，成功不 toast）；失败长驻
+ *  动作输出卡 + toast */
 function confirmRemoveSelected() {
   const s = selected.value
-  if (s && removableStandalone(s.tool)) removeTarget.value = s
-}
-
-function doRemove() {
-  const target = removeTarget.value
-  removeTarget.value = null
-  if (!target) return
-  store.runAction(target.tool.key, "remove").catch((e: unknown) => toasts.push(tError(e), "error"))
+  if (!s || !removableStandalone(s.tool)) return
+  void ask(t("cli.removeBody"), {
+    title: t("cli.removeTitle", { name: s.tool.name }),
+    kind: "warning",
+    okLabel: t("cli.removeConfirm"),
+    cancelLabel: t("common.cancel"),
+  }).then((ok) => {
+    if (ok)
+      store.runAction(s.tool.key, "remove").catch((e: unknown) => toasts.push(tError(e), "error"))
+  })
 }
 
 // ---------- 全部更新（0.9.1 ②）：待命 → 风险确认 → 串行运行 → 结果常驻 ----------
@@ -1064,7 +1085,7 @@ function requestUpdateAll() {
   // 系统蓝）。取消（false）什么都不发生
   void ask(t("cli.updateAllConfirmBody"), {
     title: t("cli.updateAllConfirmTitle", { n: updateAllBatchList.value.length }),
-    kind: "warning",
+    kind: "info",
     okLabel: t("cli.updateAllButton"),
     cancelLabel: t("common.cancel"),
   }).then((ok) => {
@@ -1514,7 +1535,7 @@ async function openAgentDetail(name: string) {
  *  注册在先、先触发，须先放行）；备注编辑中的 Esc 由 input 的 .stop 截留。 */
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key !== "Escape") return
-  if (attrFixOpen.value || uninstallTarget.value || removeTarget.value || noteEditing.value) return
+  if (attrFixOpen.value || noteEditing.value) return
   if (selectedKey.value) {
     e.preventDefault()
     void closeDetail()
@@ -2488,7 +2509,7 @@ defineExpose({
     </div>
 
     <!-- 归因修正 sheet：焦点陷阱/首焦点/Esc/焦点归还由 CliAttrFixSheet 内建
-         （useModalFocus + isTopmost，与 ConfirmDialog 同构） -->
+         （useModalFocus + isTopmost 弹层 a11y 配方） -->
     <CliAttrFixSheet
       v-if="attrFixOpen && selected"
       :tool="selected.tool"
@@ -2496,33 +2517,7 @@ defineExpose({
       @save="onAttrFixSave"
     />
 
-    <!-- 卸载确认（两步确认的第二步；⋯ 菜单点击是第一步意图） -->
-    <ConfirmDialog
-      v-if="uninstallTarget"
-      :title="t('cli.uninstallTitle', { name: uninstallTarget.tool.name })"
-      :body="t('cli.uninstallBody', {
-        name: uninstallTarget.tool.name,
-        pkg: uninstallTarget.tool.package ?? uninstallTarget.tool.name,
-      })"
-      :confirm-text="t('cli.uninstall')"
-      :cancel-text="t('common.cancel')"
-      danger
-      @close="uninstallTarget = null"
-      @confirm="doUninstall"
-    />
 
-    <!-- 独立工具删除确认（两步确认的第二步；⋯ 菜单「删除工具…」是第一步
-         意图。danger 形制；文案点明废纸篓可撤销——与卸载的"不可撤销"区分） -->
-    <ConfirmDialog
-      v-if="removeTarget"
-      :title="t('cli.removeTitle', { name: removeTarget.tool.name })"
-      :body="t('cli.removeBody')"
-      :confirm-text="t('cli.removeConfirm')"
-      :cancel-text="t('common.cancel')"
-      danger
-      @close="removeTarget = null"
-      @confirm="doRemove"
-    />
 
   </div>
 </template>

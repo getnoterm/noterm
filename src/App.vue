@@ -9,7 +9,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
 import AddProjectDialog, { type AddProjectForm } from "@/components/AddProjectDialog.vue"
 // biome-ignore lint/style/useImportType: 模板运行时组件引用——Biome 看不到 .vue 模板用法，改成 type 导入会让 <CliToolsPane> 静默渲染为空（AGENTS.md 已知坑）
 import CliToolsPane from "@/components/CliToolsPane.vue"
-import ConfirmDialog from "@/components/ConfirmDialog.vue"
 import ProjectCard from "@/components/ProjectCard.vue"
 import ProjectListRow from "@/components/ProjectListRow.vue"
 import ProjectSidebar, { type SidebarFilter } from "@/components/ProjectSidebar.vue"
@@ -938,8 +937,7 @@ function restoreRegionFocus() {
     focusBeforeBlur.focus()
     return
   }
-  if (activeSnapshot.value || showAddDialog.value || subPick.value !== null || stopAllPending.value)
-    return
+  if (activeSnapshot.value || showAddDialog.value || subPick.value !== null) return
   // 两域的区域容器互斥挂载（画廊 / 工具清单），选中其一即当前域的键盘落点
   document.querySelector<HTMLElement>("[data-gallery-region], [data-tools-region]")?.focus()
 }
@@ -958,21 +956,23 @@ const batching = ref(false)
 /** 批量执行进度：标题栏逐项播报"正在启动 2/5" */
 const batchProgress = ref<{ done: number; total: number; verb: "start" | "stop" } | null>(null)
 
-/** 批量执行结果弹确认（有运行中即全部停止先经 ConfirmDialog 列出名单） */
-const stopAllPending = ref(false)
-
+/** 批量执行结果弹确认（有运行中即全部停止先经原生确认列出名单） */
 async function requestStopAll() {
   if (projects.runningCount === 0) {
     toasts.push(t("app.noneRunning"))
     return
   }
-  // 只要还有运行中的项目就点名确认——同一危险操作不做两种礼貌
-  stopAllPending.value = true
-}
-
-function confirmStopAll() {
-  stopAllPending.value = false
-  void batchAction("stop")
+  // 只要还有运行中的项目就点名确认——同一危险操作不做两种礼貌。
+  // 原生 NSAlert（2026-10-13 确认框全量切原生）：warning 图标=批量停止可逆
+  const ok = await ask(t("app.stopAllConfirmBody", { names: stopAllNames.value }), {
+    title: t("app.stopAllConfirmTitle", { n: projects.runningCount }),
+    kind: "warning",
+    okLabel: t("app.stopAllConfirm"),
+    cancelLabel: t("common.cancel"),
+  })
+  if (ok) {
+    void batchAction("stop")
+  }
 }
 
 const stopAllNames = computed(() =>
@@ -1043,7 +1043,7 @@ const detailRef = ref<{ focusLogSearch: () => void } | null>(null)
 function onGlobalKeydown(e: KeyboardEvent) {
   // Esc 从详情返回画廊（弹层/菜单各自的 Esc 处理优先，仅在全空时接管）
   if (e.key === "Escape") {
-    const anyOverlay = showAddDialog.value || subPick.value !== null || stopAllPending.value
+    const anyOverlay = showAddDialog.value || subPick.value !== null
     if (!anyOverlay && activeSnapshot.value) {
       e.preventDefault()
       void closeDetail()
@@ -1552,17 +1552,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @select="importSubproject"
     />
 
-    <!-- 全部停止确认：点名将停止的项目，防一键误杀 -->
-    <ConfirmDialog
-      v-if="stopAllPending"
-      danger
-      :title="t('app.stopAllConfirmTitle', { n: projects.runningCount })"
-      :body="t('app.stopAllConfirmBody', { names: stopAllNames })"
-      :confirm-text="t('app.stopAllConfirm')"
-      :cancel-text="t('common.cancel')"
-      @close="stopAllPending = false"
-      @confirm="confirmStopAll"
-    />
 
     <!-- 全局操作结果反馈 -->
     <ToastHost />

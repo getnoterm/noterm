@@ -85,6 +85,9 @@ function entry(partial: EntryFixture = {}): CliEntry {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  // ask 的 Once 实现不受 clearAllMocks 影响：未消费的 Once 会跨用例泄漏
+  //（FIFO 错位把后面的确认全部串味），每个用例从干净队列起步
+  vi.mocked(ask).mockReset()
   eventListeners.length = 0
 })
 
@@ -519,7 +522,7 @@ describe("CliToolsPane 渲染", () => {
   })
 })
 
-it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_action", async () => {
+it("卸载两步确认：expose 触发 → 原生 ask（error 图标=不可撤销）→ 确认走 cli_run_action", async () => {
   vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [entry()], seq: 1 } as CliSnapshot)
   const store = useCliToolsStore()
   await store.init()
@@ -529,18 +532,19 @@ it("卸载两步确认：expose 触发 → ConfirmDialog → 确认走 cli_run_a
   })
   await new Promise((r) => setTimeout(r, 0))
   await wrapper.find("article").trigger("click")
-  // 第一步意图（⋯ 菜单项的等价入口）→ 确认框出现（危险语义）
+  // 第一步意图（⋯ 菜单项的等价入口）→ 原生 ask（参数级断言：error 图标 +
+  // 标题 + ok 按钮）；mock 确认（返回 okLabel 本体，合同见 tauri-mock）
+  vi.mocked(ask).mockResolvedValue(true)
   wrapper.vm.confirmUninstallSelected()
-  await new Promise((r) => setTimeout(r, 0))
-  expect(document.body.textContent).toContain("卸载 demo？")
-  expect(document.body.textContent).toContain("此操作不可撤销")
-  // 第二步：确认 → cli_run_action(key, uninstall)
-  const confirmBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
-    b.textContent?.includes("卸载"),
+  await flushPromises()
+  expect(ask).toHaveBeenLastCalledWith(
+    t("cli.uninstallBody", { name: "demo", pkg: "demo" }),
+    expect.objectContaining({
+      title: t("cli.uninstallTitle", { name: "demo" }),
+      kind: "error",
+      okLabel: t("cli.uninstall"),
+    }),
   )
-  confirmBtn?.dispatchEvent(new Event("click"))
-  await new Promise((r) => setTimeout(r, 0))
-  await Promise.resolve()
   expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "uninstall")
   wrapper.unmount()
 })
@@ -587,14 +591,15 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
   await wrapper.findAll("article")[1].trigger("click")
   ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
   expect(ctx).toMatchObject({ canUninstall: false })
-  // 取消确认：不打 cli_run_action
+  // 取消确认（ask false）：不打 cli_run_action——重新选中（详情开着时画廊
+  // 未挂载；closeDetail 已清 selected，confirm 会早退、ask 根本不发）
+  await wrapper.vm.closeDetail()
+  await new Promise((r) => setTimeout(r, 0))
+  await wrapper.findAll("article")[0].trigger("click")
+  vi.mocked(ask).mockResolvedValueOnce(false)
   wrapper.vm.confirmUninstallSelected()
-  await new Promise((r) => setTimeout(r, 0))
-  const cancel = Array.from(document.body.querySelectorAll("button")).find((b) =>
-    b.textContent?.includes("取消"),
-  )
-  cancel?.dispatchEvent(new Event("click"))
-  await new Promise((r) => setTimeout(r, 0))
+  await flushPromises()
+  expect(ask).toHaveBeenCalledTimes(1)
   expect(api.cliRunAction).not.toHaveBeenCalled()
   wrapper.unmount()
 })
@@ -1588,20 +1593,22 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     withPkg.unmount()
   })
 
-  it("两步确认：expose 触发 → danger 确认框（文案点废纸篓可撤销）→ 确认走 cli_run_action(remove)", async () => {
+  it("两步确认：expose 触发 → 原生 ask（warning 图标=可恢复）→ 确认走 cli_run_action(remove)", async () => {
     const wrapper = await mountWithTools([standaloneEntry()])
     await wrapper.find("article").trigger("click")
+    vi.mocked(ask).mockResolvedValueOnce(true)
     wrapper.vm.confirmRemoveSelected()
-    await new Promise((r) => setTimeout(r, 0))
-    expect(document.body.textContent).toContain("删除 dw2？")
-    expect(document.body.textContent).toContain("废纸篓")
-    // 确认（按钮文案「移到废纸篓」——与卸载的"不可撤销"区分）
-    const confirmBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes(t("cli.removeConfirm")),
-    )
-    confirmBtn?.dispatchEvent(new Event("click"))
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     await Promise.resolve()
+    // 图标区分场景：废纸篓可恢复=warning（卸载是 error）
+    expect(ask).toHaveBeenLastCalledWith(
+      t("cli.removeBody"),
+      expect.objectContaining({
+        title: t("cli.removeTitle", { name: "dw2" }),
+        kind: "warning",
+        okLabel: t("cli.removeConfirm"),
+      }),
+    )
     expect(api.cliRunAction).toHaveBeenCalledWith("bin:dw2:/Users/x/.local/bin", "remove")
     wrapper.unmount()
   })
@@ -1609,22 +1616,19 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
   it("资格不符不弹确认；取消确认不执行", async () => {
     const wrapper = await mountWithTools([entry()]) // brew + package
     await wrapper.find("article").trigger("click")
+    vi.mocked(ask).mockClear()
     wrapper.vm.confirmRemoveSelected()
-    await new Promise((r) => setTimeout(r, 0))
-    expect(document.body.textContent).not.toContain("删除 demo？")
+    await flushPromises()
+    expect(ask).not.toHaveBeenCalled()
     expect(api.cliRunAction).not.toHaveBeenCalled()
     wrapper.unmount()
 
     // 独立工具：取消路径不打命令
     const w2 = await mountWithTools([standaloneEntry()])
     await w2.find("article").trigger("click")
+    vi.mocked(ask).mockResolvedValueOnce(false)
     w2.vm.confirmRemoveSelected()
-    await new Promise((r) => setTimeout(r, 0))
-    const cancel = Array.from(document.body.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("取消"),
-    )
-    cancel?.dispatchEvent(new Event("click"))
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(api.cliRunAction).not.toHaveBeenCalled()
     w2.unmount()
   })
