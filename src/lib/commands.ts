@@ -24,6 +24,23 @@ export interface TerminalList {
   apps: TerminalApp[]
 }
 
+/** 三态代理模式（设置 → 网络）；Rust 侧 ProxyMode 的 serde 形态 */
+export type ProxyMode = { mode: "auto" } | { mode: "direct" } | { mode: "custom"; url: string }
+
+/** get_network_settings 的返回：当前模式 + Auto 档生效来源（地址已抹凭据） */
+export interface NetworkSettings {
+  mode: ProxyMode
+  effective_source: "shell_env" | "system_proxy" | "custom" | "direct"
+  effective_address: string | null
+}
+
+/** test_proxy 的返回 */
+export interface ProxyTestResult {
+  ok: boolean
+  elapsed_ms: number
+  detail: string | null
+}
+
 /**
  * 类型化的 Tauri command 封装。
  * 命令名与 src-tauri/src/lib.rs 的 generate_handler 清单一一对应。
@@ -78,6 +95,17 @@ export const api = {
 
   /** 系统辅助功能「降低透明度」当前值（变化经 reduce-transparency 事件推送） */
   reduceTransparency: () => invoke<boolean>("reduce_transparency"),
+
+  // ---------- 网络（设置 → 网络；0.9.2） ----------
+
+  /** 当前代理模式 + Auto 档生效来源（地址已抹凭据） */
+  networkSettings: () => invoke<NetworkSettings>("get_network_settings"),
+
+  /** 保存代理模式（Rust 侧校验 + 持久化 + 引擎即时生效） */
+  networkSet: (mode: ProxyMode) => invoke<void>("set_network_settings", { mode }),
+
+  /** 测试连接：对候选模式做真实握手（探测 brew 版本数据源） */
+  networkTestProxy: (mode: ProxyMode) => invoke<ProxyTestResult>("test_proxy", { mode }),
 
   // ---------- 终端集成（目录语义；默认终端在设置页选择） ----------
 

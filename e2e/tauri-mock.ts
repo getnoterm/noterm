@@ -222,6 +222,16 @@ export function installTauriMock(state: MockState): void {
         return null
       case "get_locale":
         return "zh"
+      case "get_network_settings":
+        return {
+          mode: { mode: "auto" },
+          effective_source: "shell_env",
+          effective_address: "http://127.0.0.1:20501",
+        }
+      case "set_network_settings":
+        return null
+      case "test_proxy":
+        return { ok: true, elapsed_ms: 42, detail: null }
       case "terminal_list":
         return {
           current: "Terminal",

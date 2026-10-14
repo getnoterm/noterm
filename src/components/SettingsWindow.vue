@@ -23,6 +23,7 @@ import {
   Plug,
   SlidersVertical,
   SquareTerminal,
+  Wifi,
   X,
 } from "@lucide/vue"
 import { getCurrentWindow } from "@tauri-apps/api/window"
@@ -30,11 +31,11 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import InfoTip from "@/components/InfoTip.vue"
 import SegGroup from "@/components/SegGroup.vue"
-import { api, type TerminalApp } from "@/lib/commands"
+import { api, type NetworkSettings, type ProxyTestResult, type TerminalApp } from "@/lib/commands"
 import { type Locale, locale, setLocale, t, tError } from "@/lib/i18n"
 import type { McpInfo } from "@/lib/types"
 
-type Pane = "general" | "terminal" | "ai"
+type Pane = "general" | "terminal" | "network" | "ai"
 
 // pane 图标按语义对位（2026-10-05 用户参考图：General=滑杆 / Terminal=终端框 /
 // MCP & Integration=插头）——通用调参=SlidersVertical、终端=SquareTerminal、
@@ -44,6 +45,7 @@ type Pane = "general" | "terminal" | "ai"
 const PANES: { id: Pane; icon: typeof SlidersVertical; label: () => string }[] = [
   { id: "general", icon: SlidersVertical, label: () => t("settings.paneGeneral") },
   { id: "terminal", icon: SquareTerminal, label: () => t("settings.paneTerminal") },
+  { id: "network", icon: Wifi, label: () => t("settings.paneNetwork") },
   { id: "ai", icon: Plug, label: () => t("settings.paneAi") },
 ]
 
@@ -103,6 +105,120 @@ async function onTerminalChange() {
     console.error("默认终端设置失败", e)
   }
 }
+
+// ---------- 网络：代理（0.9.2；懒加载——pane 激活才拉设置） ----------
+type ProxyKind = "auto" | "direct" | "custom"
+
+const network = ref<NetworkSettings | null>(null)
+const proxyKind = ref<ProxyKind>("auto")
+const customUrl = ref("")
+const urlError = ref(false)
+const testBusy = ref(false)
+const testResult = ref<ProxyTestResult | null>(null)
+
+const PROXY_KINDS = computed(() => [
+  { value: "auto" as const, label: t("settings.proxyAuto") },
+  { value: "direct" as const, label: t("settings.proxyDirect") },
+  { value: "custom" as const, label: t("settings.proxyCustom") },
+])
+
+async function loadNetwork() {
+  try {
+    const s = await api.networkSettings()
+    network.value = s
+    proxyKind.value = s.mode.mode
+    if (s.mode.mode === "custom") customUrl.value = s.mode.url
+  } catch (e) {
+    console.error("网络设置读取失败", e)
+  }
+}
+
+// pane 激活即加载（不进 onMounted：通用/AI 页用不到，e2e 与单测的 mock
+// 也就不必先备这条命令）
+watch(activePane, (pane) => {
+  if (pane === "network") void loadNetwork()
+})
+
+/** 当前生效行：Auto 档的解析结果由 Rust 侧给（含来源与抹凭据地址） */
+const effectiveText = computed(() => {
+  const s = network.value
+  if (!s?.effective_address || s.effective_source === "direct") {
+    return t("settings.proxyDirectNow")
+  }
+  if (s.effective_source === "shell_env") {
+    return t("settings.proxyViaShell", { address: s.effective_address })
+  }
+  if (s.effective_source === "system_proxy") {
+    return t("settings.proxyViaSystem", { address: s.effective_address })
+  }
+  return t("settings.proxyViaCustom", { address: s.effective_address })
+})
+
+function isValidProxyUrl(v: string): boolean {
+  return /^(https?|socks4|socks5h?):\/\//.test(v.trim())
+}
+
+/** 模式切换即保存（custom 空地址除外——等输入提交再存，不写半截配置） */
+async function onProxyKindChange(next: ProxyKind) {
+  proxyKind.value = next
+  testResult.value = null
+  if (next === "custom") {
+    if (isValidProxyUrl(customUrl.value)) await persistCustom()
+    return
+  }
+  urlError.value = false
+  try {
+    await api.networkSet({ mode: next })
+    await loadNetwork()
+  } catch (e) {
+    console.error("代理模式保存失败", e)
+  }
+}
+
+/** 自定义地址提交（回车/失焦）：形状合法才落盘 */
+async function persistCustom() {
+  if (!isValidProxyUrl(customUrl.value)) {
+    urlError.value = true
+    return
+  }
+  urlError.value = false
+  try {
+    await api.networkSet({ mode: "custom", url: customUrl.value.trim() })
+    await loadNetwork()
+  } catch (e) {
+    console.error("代理地址保存失败", e)
+  }
+}
+
+/** 测试连接：对当前候选（含未保存的自定义地址）做真实握手 */
+async function runTest() {
+  if (testBusy.value) return
+  const candidate =
+    proxyKind.value === "custom"
+      ? { mode: "custom" as const, url: customUrl.value.trim() }
+      : { mode: proxyKind.value }
+  if (candidate.mode === "custom" && !isValidProxyUrl(candidate.url)) {
+    urlError.value = true
+    return
+  }
+  testBusy.value = true
+  testResult.value = null
+  try {
+    testResult.value = await api.networkTestProxy(candidate)
+  } catch (e) {
+    testResult.value = { ok: false, elapsed_ms: 0, detail: tError(e) }
+  } finally {
+    testBusy.value = false
+  }
+}
+
+const testText = computed(() => {
+  const r = testResult.value
+  if (!r) return ""
+  return r.ok
+    ? t("settings.proxyTestOk", { ms: r.elapsed_ms })
+    : t("settings.proxyTestFail", { detail: r.detail ?? "" })
+})
 
 // ---------- AI 接入：MCP 信息 + 接入配置 ----------
 const info = ref<McpInfo | null>(null)
@@ -276,6 +392,70 @@ onBeforeUnmount(() => {
               </select>
               <span class="nt-select-pill" aria-hidden="true">
                 <ChevronsUpDown class="h-3.5 w-3.5 text-ink-secondary" />
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 网络 -->
+        <section v-else-if="activePane === 'network'" class="mx-auto max-w-[520px]">
+          <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneNetwork") }}</h1>
+          <div class="rounded-[10px] bg-panel-bg p-4">
+            <div class="mb-3 flex items-center gap-2">
+              <span
+                class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
+              >
+                <Wifi class="h-[13px] w-[13px]" />
+              </span>
+              <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.proxy") }}</p>
+              <InfoTip :text="t('settings.proxyTip')" />
+            </div>
+            <SegGroup
+              :model-value="proxyKind"
+              :options="PROXY_KINDS"
+              fill
+              item-class="px-3 py-1.5"
+              :aria-label="t('settings.proxy')"
+              @update:model-value="onProxyKindChange"
+            />
+            <!-- 当前生效行（Rust 侧解析，地址已抹凭据）：让"代理有没有被认出来"
+                 一眼可见，比任何报错文案都减少困惑 -->
+            <p class="mt-3 text-[12px] text-ink-muted">
+              {{ t("settings.proxyEffective", { value: effectiveText }) }}
+            </p>
+            <div v-if="proxyKind === 'custom'" class="mt-3">
+              <input
+                v-model="customUrl"
+                type="text"
+                class="focus-ring min-w-0 flex-1 rounded-[6px] border-[0.5px] border-hairline bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink transition-colors placeholder:text-ink-muted focus:border-hairline-strong focus:outline-none"
+                :placeholder="t('settings.proxyUrlPlaceholder')"
+                :aria-label="t('settings.proxyUrlLabel')"
+                @keydown.enter.prevent="persistCustom"
+                @blur="persistCustom"
+              />
+              <p
+                class="mt-1.5 text-[12px]"
+                :class="urlError ? 'text-status-error-deep' : 'text-ink-muted'"
+              >
+                {{ urlError ? t("settings.proxyUrlInvalid") : t("settings.proxySaveHint") }}
+              </p>
+            </div>
+            <!-- 测试连接（就地反馈：成功绿字带耗时；失败红字带原因） -->
+            <div class="mt-3 flex items-center gap-2.5">
+              <button
+                type="button"
+                class="focus-ring shrink-0 rounded-[6px] border-[0.5px] border-hairline px-3 py-[5px] text-[12px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                :disabled="testBusy"
+                @click="runTest"
+              >
+                {{ testBusy ? t("settings.proxyTesting") : t("settings.proxyTest") }}
+              </button>
+              <span
+                v-if="testResult"
+                class="min-w-0 flex-1 truncate text-[12px]"
+                :class="testResult.ok ? 'text-status-running-deep' : 'text-status-error-deep'"
+              >
+                {{ testText }}
               </span>
             </div>
           </div>

@@ -56,6 +56,11 @@ async fn git_tags_latest(url: &str) -> Option<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    // 代理环境注入（0.9.2）：git 走 libcurl，认 http_proxy/https_proxy——
+    // GitHub 直连在国内网络上常不可达，终端里能 ls-remote 正是代理在场
+    for (k, v) in noterm_engine::proxy::child_env_vars().await {
+        cmd.env(k, v);
+    }
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     // 读上限 +1 字节：能读到 MAX+1 即证明输出超限。超时仍然兜底（子进程

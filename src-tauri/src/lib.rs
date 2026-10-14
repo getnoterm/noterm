@@ -396,6 +396,81 @@ fn get_locale(state: tauri::State<'_, Mutex<AppState>>) -> String {
         .clone()
 }
 
+// ---------- 网络代理（设置 → 网络；0.9.2） ----------
+
+/// 设置页网络分区的视图：当前模式 + Auto 档的生效来源/地址（已抹凭据）。
+/// 展示地址只做诊断参考，不回传凭据（铁律：token 只进进程环境）
+#[derive(serde::Serialize)]
+struct NetworkSettingsView {
+    mode: noterm_engine::ProxyMode,
+    effective_source: noterm_engine::ProxySource,
+    effective_address: Option<String>,
+}
+
+#[tauri::command]
+async fn get_network_settings() -> CmdResult<NetworkSettingsView> {
+    let mode = noterm_engine::proxy::current_mode();
+    let resolved = noterm_engine::proxy::resolve(&mode).await;
+    Ok(NetworkSettingsView {
+        mode,
+        effective_source: resolved.source,
+        effective_address: resolved.display_address(),
+    })
+}
+
+/// 保存代理模式：校验 → 持久化 network.json → 引擎全局即时生效（后续
+/// spawn 与版本检测即用新值，registry 客户端按签名热重建）→ 广播事件。
+/// 事件当前无接收者消费，为多窗口/主窗口未来展示预留
+#[tauri::command]
+async fn set_network_settings(
+    app: tauri::AppHandle,
+    mode: noterm_engine::ProxyMode,
+) -> CmdResult<()> {
+    if let noterm_engine::ProxyMode::Custom { url } = &mode
+        && !noterm_engine::proxy::looks_like_proxy_url(url)
+    {
+        return Err(CmdError::raw(
+            "代理地址需以 http://、https:// 或 socks5:// 开头",
+        ));
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::raw(e.to_string()))?;
+    let json = serde_json::to_string(&mode).map_err(|e| CmdError::raw(e.to_string()))?;
+    std::fs::write(data_dir.join("network.json"), json)
+        .map_err(|e| CmdError::raw(e.to_string()))?;
+    noterm_engine::proxy::set_mode(mode.clone());
+    let _ = app.emit("network-changed", &mode);
+    Ok(())
+}
+
+/// 测试连接：对候选模式（未保存也行）做一次真实握手，返回耗时/失败原因。
+/// 失败原因经引擎侧抹凭据；探测目标 = brew 版本数据源（直连最疼的路线）
+#[derive(serde::Serialize)]
+struct ProxyTestResult {
+    ok: bool,
+    elapsed_ms: u64,
+    detail: Option<String>,
+}
+
+#[tauri::command]
+async fn test_proxy(mode: noterm_engine::ProxyMode) -> CmdResult<ProxyTestResult> {
+    let resolved = noterm_engine::proxy::resolve(&mode).await;
+    match noterm_engine::proxy::probe_connectivity(&resolved).await {
+        Ok(d) => Ok(ProxyTestResult {
+            ok: true,
+            elapsed_ms: d.as_millis() as u64,
+            detail: None,
+        }),
+        Err(e) => Ok(ProxyTestResult {
+            ok: false,
+            elapsed_ms: 0,
+            detail: Some(e),
+        }),
+    }
+}
+
 /// 某工具最近一次动作的输出留档（详情页「动作输出」卡冷开时补齐）
 #[tauri::command]
 fn cli_action_log(
@@ -633,6 +708,16 @@ pub fn run() {
             let terminal = std::fs::read_to_string(data_dir.join("terminal"))
                 .map(|t| terminal::normalize(t.trim()))
                 .unwrap_or_else(|_| "Terminal".to_string());
+
+            // 网络代理模式（设置 → 网络）：恢复到引擎全局——后台扫描/版本
+            // 检测/CLI 动作都读它；缺省 Auto（终端环境语义）。畸形存档
+            // （手改 network.json）serde 失败回落默认，不阻断启动
+            if let Some(mode) = std::fs::read_to_string(data_dir.join("network.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<noterm_engine::ProxyMode>(&text).ok())
+            {
+                noterm_engine::proxy::set_mode(mode);
+            }
 
             // 退出清理与托盘事件循环仍需引用引擎：manage 前先克隆 Arc
             let engine_state = Arc::clone(&engine);
@@ -1041,6 +1126,9 @@ pub fn run() {
             open_settings,
             set_locale,
             get_locale,
+            get_network_settings,
+            set_network_settings,
+            test_proxy,
             terminal_list,
             terminal_open,
             terminal_set_default,

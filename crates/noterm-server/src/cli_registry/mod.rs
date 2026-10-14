@@ -85,12 +85,24 @@ pub(crate) type FetchOutcome = Option<Option<PackageMeta>>;
 
 /// HTTP client 构造：builder 失败（如系统代理环境解析异常）回落默认 client，
 /// 绝不 panic——构造点在 GUI 启动与异步命令路径上，panic 会带走整个壳。
+/// 直连形态（初始化与测试桩钉死用）；带代理的构造走 [`build_http_with`]
 fn build_http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_default()
+}
+
+/// 带生效代理的构造（0.9.2）：版本检测请求与终端同通道。no_proxy 例外表
+/// 由引擎侧恒补 localhost 三件套——本地桩与回环不受代理影响
+fn build_http_with(resolved: &noterm_engine::proxy::ResolvedProxy) -> reqwest::Client {
+    let builder = noterm_engine::proxy::apply_to_builder(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)),
+        resolved,
+    )
+    .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")));
+    builder.build().unwrap_or_default()
 }
 
 /// 有界读取的失败两分（[`read_body_capped`]）：**超限**（body 本身应答正常，
@@ -125,7 +137,12 @@ pub(crate) async fn read_body_capped(
 }
 
 pub struct Registry {
-    http: reqwest::Client,
+    /// 代理感知的 HTTP 客户端缓存（0.9.2）：签名 = 当前生效代理的
+    /// [`noterm_engine::proxy::ResolvedProxy::signature`]，签名变了就地重建
+    /// ——设置 → 网络改代理热生效，不必重启或换 Registry。测试构造
+    /// （[`Registry::with_bases`]）以 [`PINNED`] 签名钉死直连客户端：本地
+    /// 桩绝不能被机器上的代理环境劫走
+    http_cache: std::sync::Mutex<(String, reqwest::Client)>,
     npm_base: String,
     crates_base: String,
     brew_base: String,
@@ -133,6 +150,10 @@ pub struct Registry {
     github_api: String,
     github_token: Option<String>,
 }
+
+/// 测试构造的钉死签名前缀：真签名以来源枚举 Debug（`ShellEnv` 等）开头，
+/// 撞不上这个前缀 → with_bases 的客户端永不因环境变化重建
+const PINNED: &str = "\u{0}pinned";
 
 impl Default for Registry {
     fn default() -> Self {
@@ -146,7 +167,7 @@ impl Registry {
         let env_or =
             |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_string());
         Self {
-            http: build_http(),
+            http_cache: std::sync::Mutex::new((String::new(), build_http())),
             npm_base: env_or("NOTERM_NPM_REGISTRY", "https://registry.npmjs.org"),
             crates_base: env_or("NOTERM_CRATES_API", "https://crates.io/api/v1/crates"),
             brew_base: env_or("NOTERM_BREW_API", "https://formulae.brew.sh/api/formula"),
@@ -164,7 +185,7 @@ impl Registry {
     ) -> Self {
         let brew_base = brew_base.into();
         Self {
-            http: build_http(),
+            http_cache: std::sync::Mutex::new((PINNED.to_string(), build_http())),
             npm_base: npm_base.into(),
             crates_base: crates_base.into(),
             brew_cask_base: format!("{}/cask", brew_base.trim_end_matches("/formula")),
@@ -172,6 +193,20 @@ impl Registry {
             github_api: "https://api.github.com".into(),
             github_token: None,
         }
+    }
+
+    /// 当前该用的 HTTP 客户端：按生效代理签名缓存，签名变化（设置改了
+    /// 代理/环境代理翻转）就地重建。reqwest::Client 内部是 Arc，clone 廉价
+    pub(crate) async fn http(&self) -> reqwest::Client {
+        let resolved = noterm_engine::proxy::resolve_current().await;
+        let sig = resolved.signature();
+        let mut guard = self.http_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 == sig || guard.0 == PINNED {
+            return guard.1.clone();
+        }
+        let client = build_http_with(&resolved);
+        *guard = (sig, client.clone());
+        client
     }
 
     /// 测试构造的链式补充：GitHub API base 也指向本地桩（默认真连
@@ -192,16 +227,18 @@ impl Registry {
         target: &VersionSource,
         idents: &[String],
     ) -> HashMap<String, Option<PackageMeta>> {
+        // 每批解析一次当前代理（签名缓存内部消化，shell dump 走 TTL）
+        let http = self.http().await;
         match target {
-            VersionSource::NpmRegistry => npm::fetch(&self.http, &self.npm_base, idents).await,
-            VersionSource::CratesIo => cratesio::fetch(&self.http, &self.crates_base, idents).await,
-            VersionSource::BrewApi => brew::fetch(&self.http, &self.brew_base, idents).await,
+            VersionSource::NpmRegistry => npm::fetch(&http, &self.npm_base, idents).await,
+            VersionSource::CratesIo => cratesio::fetch(&http, &self.crates_base, idents).await,
+            VersionSource::BrewApi => brew::fetch(&http, &self.brew_base, idents).await,
             VersionSource::BrewCaskApi => {
-                brew::fetch_cask(&self.http, &self.brew_cask_base, idents).await
+                brew::fetch_cask(&http, &self.brew_cask_base, idents).await
             }
             VersionSource::GitRepo { host, repo } => {
                 match githost::fetch_latest(
-                    &self.http,
+                    &http,
                     host,
                     repo,
                     &self.github_api,

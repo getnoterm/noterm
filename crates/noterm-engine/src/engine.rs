@@ -1025,6 +1025,12 @@ impl Engine {
     ) -> Result<(), String> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
+        // 代理环境注入（0.9.2）：npm/brew/cargo 只认环境变量，GUI 干净环境
+        // 直连在代理用户的网络上必死（终端 3s、应用 180s 超时的根因）；
+        // 注入值 = 设置 → 网络三态的当前解析（Auto 复刻终端环境）
+        for (k, v) in crate::proxy::child_env_vars().await {
+            proc.env(k, v);
+        }
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
@@ -1919,12 +1925,14 @@ fn network_failure_hint(text: &str) -> Option<&'static str> {
     // IP 的未认证配额 60 次/时常年被陌生人耗尽；认证后 5000 次/时）
     if lower.contains("api.github.com") && (lower.contains("403") || lower.contains("rate limit")) {
         return Some(
-            "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，检查网络或开启代理",
+            "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，可在 设置 → 网络 中配置代理",
         );
     }
     // 连接被拒且目标是本机：域名被 DNS 污染解析到 127.0.0.1 的典型形状
     if lower.contains("127.0.0.1") && lower.contains("connection refused") {
-        return Some("网络疑似被劫持（目标网站地址被指向了本机）——开启代理后重试");
+        return Some(
+            "网络疑似被劫持（目标网站地址被指向了本机）——可在 设置 → 网络 中配置代理后重试",
+        );
     }
     // 域名解析失败（curl / Go / Rust 三种客户端的措辞）
     if lower.contains("could not resolve host")
@@ -1932,7 +1940,7 @@ fn network_failure_hint(text: &str) -> Option<&'static str> {
         || lower.contains("nodename nor servname")
         || lower.contains("temporary failure in name resolution")
     {
-        return Some("网址解析失败——检查网络是否连通，或开启代理后重试");
+        return Some("网址解析失败——检查网络是否连通，或到 设置 → 网络 配置代理后重试");
     }
     None
 }

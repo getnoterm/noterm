@@ -706,4 +706,53 @@ test.describe("设置：独立窗口", () => {
       .poll(() => app.invoked().then((xs) => xs.filter((x) => x.cmd === "open_settings")))
       .toHaveLength(1)
   })
+
+  // 网络 pane（0.9.2 代理设置）：懒加载契约 + 三态分段 + 生效来源行 +
+  // 测试连接就地反馈；mock 的 invoked 记录在本页 context
+  test("网络 pane：三态代理分段 + 生效来源行 + 测试连接反馈", async ({ app }) => {
+    const settings = await app.page.context().newPage()
+    settings.on("pageerror", (err) => console.error(`[settings pageerror] ${err.message}`))
+    await settings.setViewportSize({ width: 680, height: 560 })
+    await settings.goto("/settings.html")
+
+    const invoked = () =>
+      settings.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __notermMock: { invoked: Array<{ cmd: string }> }
+            }
+          ).__notermMock.invoked,
+      )
+
+    // 懒加载：默认通用 pane 不拉网络设置
+    await settings.getByText("语言 / Language").waitFor()
+    expect((await invoked()).filter((x) => x.cmd === "get_network_settings")).toHaveLength(0)
+
+    const nav = settings.locator('[data-parity="settings-sidebar"]')
+    await nav.getByRole("button", { name: "网络", exact: true }).click()
+    // 激活即拉设置；生效来源行渲染（mock：shell 环境 + 抹凭据地址）
+    await expect
+      .poll(() => invoked().then((xs) => xs.filter((x) => x.cmd === "get_network_settings").length))
+      .toBe(1)
+    await expect(settings.getByText("当前：", { exact: false })).toBeVisible()
+    await expect(settings.getByText("经终端环境代理 http://127.0.0.1:20501")).toBeVisible()
+    // ⓘ 说明在场；三态分段在场（默认自动）
+    await expect(settings.locator(".nt-tip")).toHaveCount(1)
+    await expect(settings.getByRole("button", { name: "自动", exact: true })).toBeVisible()
+
+    // 测试连接：结果就地反馈（mock 42ms）
+    await settings.getByRole("button", { name: "测试连接" }).click()
+    await expect(settings.getByText("连通 · 42 毫秒")).toBeVisible()
+
+    // 切直接连接即保存
+    await settings.getByRole("button", { name: "直接连接", exact: true }).click()
+    await expect
+      .poll(() => invoked().then((xs) => xs.filter((x) => x.cmd === "set_network_settings").length))
+      .toBe(1)
+
+    // 网络态截图基准（§7 清单：新分区截图锚定视觉）
+    await expect(settings).toHaveScreenshot("settings-network.png")
+    await settings.close()
+  })
 })

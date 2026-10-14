@@ -3,6 +3,18 @@
 本文件记录 NoTerm 的对外可见变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [0.9.2] — 待发布
+
+### 新增
+
+- **代理设置（设置 → 网络）**：三态网络通道——**自动**（默认，复刻终端环境：先取 shell
+  代理变量，其次 macOS 系统代理并翻译为子进程可用的环境变量，都没有则直连）/ **直接连接** /
+  **自定义**（手填 http(s)/socks5 地址，附测试连接）。生效范围：CLI 工具的更新/卸载动作
+  （npm/brew/cargo/pnpm/bun/npx 与 git ls-remote 版本兜底）及版本检测请求（npm registry /
+  crates.io / formulae.brew.sh / GitHub）。修复 GUI 进程继承 launchd 干净环境导致代理用户
+  「终端 3 秒完成、应用 3 分钟超时」的割裂（2026-10-15 apifox/gh 排查定案）；环境探测带
+  30 秒缓存，代理工具中途开关可跟上；代理地址含凭据时展示与错误文案自动抹除。
+
 ## [0.9.1] — 待发布
 
 ### 新增

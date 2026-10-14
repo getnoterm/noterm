@@ -36,25 +36,36 @@ static RESOLVED_PATH: OnceCell<String> = OnceCell::const_new();
 pub async fn shell_path() -> String {
     RESOLVED_PATH
         .get_or_init(|| async {
-            resolve_via_shell()
+            env_dump()
                 .await
+                .and_then(|d| extract_path(&d))
                 .unwrap_or_else(|| fallback_path(&std::env::var("PATH").unwrap_or_default()))
         })
         .await
         .clone()
 }
 
+/// 用户 shell 的完整 env 转储（登录+交互式档优先）。代理三件套等 PATH 之外
+/// 的变量从这里取——**不缓存**：代理工具（星际之门/Clash）中途开关后，
+/// PATH 不变而代理变量变了，终身缓存会把开关前的世界永久定格。
+/// PATH 本身仍走 RESOLVED_PATH 缓存（路径不会中途变）。
+pub(crate) async fn env_dump() -> Option<String> {
+    resolve_via_shell().await
+}
+
 async fn resolve_via_shell() -> Option<String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
     // 登录 + 交互式：.zprofile（brew）与 .zshrc（nvm）的 PATH 注入都生效。
     // 个别 rc 在无 tty 环境报错退出时，退纯登录 shell 再试一档。
-    if let Some(p) = probe_shell(&shell, ["-l", "-i", "-c"]).await {
-        return Some(p);
+    if let Some(dump) = dump_shell(&shell, ["-l", "-i", "-c"]).await {
+        return Some(dump);
     }
-    probe_shell(&shell, ["-l", "-c"]).await
+    dump_shell(&shell, ["-l", "-c"]).await
 }
 
-async fn probe_shell<const N: usize>(shell: &str, flags: [&str; N]) -> Option<String> {
+/// 跑一档 shell 拿完整 env 转储（`/usr/bin/env` 输出原文）：PATH 之外的
+/// 环境变量（代理三件套，见 proxy 模块）也从同一份转储里取
+async fn dump_shell<const N: usize>(shell: &str, flags: [&str; N]) -> Option<String> {
     let mut args: Vec<&str> = flags.to_vec();
     args.push("/usr/bin/env");
     let mut probe = tokio::process::Command::new(shell);
@@ -70,7 +81,23 @@ async fn probe_shell<const N: usize>(shell: &str, flags: [&str; N]) -> Option<St
     if !out.status.success() {
         return None;
     }
-    extract_path(&String::from_utf8_lossy(&out.stdout))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// 取 env 转储中某变量的终值：倒序取最后一个非空赋值行（rc 杂音输出在
+/// env 之前、shell 内多次覆盖 export 后最后一个才是最终值）；键按
+/// 小写/大写两档各试一次，小写优先（http_proxy 的主流形态）
+pub(crate) fn extract_var(env_dump: &str, lower: &str, upper: &str) -> Option<String> {
+    let last = |key: &str| {
+        env_dump
+            .lines()
+            .rev()
+            .filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    last(lower).or_else(|| last(upper))
 }
 
 /// 取 env 转储中最后一个 `PATH=` 行：rc 文件的杂音输出出现在 env 之前，
@@ -116,6 +143,29 @@ mod tests {
         assert_eq!(extract_path("PATH=no-colon\n"), None);
         assert_eq!(extract_path("HOME=/Users/x\n"), None);
         assert_eq!(extract_path(""), None);
+    }
+
+    #[test]
+    fn extract_var_takes_last_prefers_lowercase() {
+        let dump = "loading...\nhttp_proxy=http://a:1\nHTTP_PROXY=http://old:1\nhttp_proxy=http://b:2\nHOME=/Users/x\n";
+        // 小写存在时忽略大写档；多次赋值取最后一个
+        assert_eq!(
+            extract_var(dump, "http_proxy", "HTTP_PROXY").as_deref(),
+            Some("http://b:2")
+        );
+        // 只剩大写档时用大写
+        let upper_only = "HTTPS_PROXY=http://u:3\n";
+        assert_eq!(
+            extract_var(upper_only, "https_proxy", "HTTPS_PROXY").as_deref(),
+            Some("http://u:3")
+        );
+        // 键只做行首整词匹配（前缀撞名不误收）
+        assert_eq!(extract_var("no_proxy_x=1\n", "no_proxy", "NO_PROXY"), None);
+        // 空值不算
+        assert_eq!(
+            extract_var("all_proxy=\nALL_PROXY=\n", "all_proxy", "ALL_PROXY"),
+            None
+        );
     }
 
     #[test]
