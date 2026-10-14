@@ -377,14 +377,14 @@
     transition: opacity 0.15s var(--ease-smooth);
     z-index: 40;
   }
-  @media (prefers-color-scheme: dark) { .confirm-backdrop { background: rgba(0,0,0,0.4); } }
+  @media (prefers-color-scheme: dark) { .confirm-backdrop { background: rgba(0,0,0,0.4); } .confirm-panel { background: #2c2c2e; } .confirm-footer .btn-secondary { background: rgba(255,255,255,0.16); } }
   .confirm-backdrop.open { opacity: 1; pointer-events: auto; }
   .confirm-panel {
     width: 320px;
     max-width: 86%;
-    background: var(--bg-card);
+    background: var(--bg-alert, #ececec);
     border: 0.5px solid var(--border);
-    border-radius: 12px;
+    border-radius: 10px;
     box-shadow: 0 16px 40px rgba(0,0,0,0.25);
     padding: 16px;
   }
@@ -395,7 +395,8 @@
   }
   .confirm-body p:last-child { margin-bottom: 0; }
   .confirm-footer { display: flex; align-items: stretch; gap: 8px; margin-top: 16px; }
-  .confirm-footer button { flex: 1; }
+  .confirm-footer button { flex: 1; border-radius: 6px; }
+  .confirm-footer .btn-secondary { background: #e0e0e2; }
   .btn-secondary, .btn-primary {
     font-size: 12.5px;
     font-weight: 500;

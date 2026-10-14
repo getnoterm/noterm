@@ -21,6 +21,10 @@
   --nt-bg-content: #fbfbfc;
   --nt-bg-card: #ffffff;
   --nt-bg-panel: #f6f6f7;
+  /* 确认弹窗面板（对齐原生 NSAlert 的窗口灰，非纯白 card——2026-10-13 用户
+     贴原生参照定案）；其上的取消键灰 = control-hover 同族深一档 */
+  --nt-bg-alert: #ececec;
+  --nt-control-alert: #e0e0e2;
   --nt-accent-soft: rgba(0, 0, 0, 0.08);
 
   /* 中性填充：凹陷轨道（搜索/页签/日志底）与 hover 底 */
@@ -101,6 +105,8 @@
     --nt-bg-content: #1e1e1e;
     --nt-bg-card: #2c2c2e;
     --nt-bg-panel: #262628;
+    --nt-bg-alert: #2c2c2e;
+    --nt-control-alert: rgba(255, 255, 255, 0.16);
     --nt-accent-soft: rgba(255, 255, 255, 0.12);
 
     --nt-fill: rgba(120, 120, 128, 0.32);
@@ -182,6 +188,7 @@
   --color-content-bg: var(--nt-bg-content);
   --color-card-bg: var(--nt-bg-card);
   --color-panel-bg: var(--nt-bg-panel);
+  --color-alert-bg: var(--nt-bg-alert);
 
   /* 中性填充 */
   --color-fill: var(--nt-fill);
@@ -201,6 +208,7 @@
   /* 强调与控件 */
   --color-accent: var(--nt-accent);
   --color-control: var(--nt-control);
+  --color-control-alert: var(--nt-control-alert);
   --color-control-hover: var(--nt-control-hover);
   --color-control-active: var(--nt-control-active);
 

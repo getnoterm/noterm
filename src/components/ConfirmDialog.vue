@@ -41,12 +41,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
         class="fixed inset-0 z-[60] flex items-center justify-center bg-overlay backdrop-blur-[2px]"
         @click.self="emit('close')"
       >
-        <!-- 几何对齐原生 NSAlert（项目删除的 ask() 同款参照）：紧凑面板、
-             无图标、标题加粗左对齐、两颗等宽撑满的按钮（取消=灰底胶囊，
-             确认=accent/danger 实底） -->
+        <!-- 几何与表面对齐原生 NSAlert（项目删除的 ask() 同款参照）：紧凑
+             灰面板（bg-alert，非纯白 card）、10px 圆角、无图标、标题加粗
+             左对齐、两颗等宽撑满的按钮（取消=alert 面板上的深灰胶囊，
+             确认=accent/danger 实底）、按钮 6px 小圆角 -->
         <div
           ref="panelRef"
-          class="modal-panel w-[320px] rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-4 shadow-[var(--nt-shadow-float)]"
+          class="modal-panel w-[320px] rounded-[10px] border-[0.5px] border-hairline bg-alert-bg p-4 shadow-[var(--nt-shadow-float)]"
           role="dialog"
           aria-modal="true"
           :aria-label="title"
@@ -68,14 +69,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
             <button
               ref="cancelRef"
               type="button"
-              class="btn-secondary flex-1"
+              class="flex-1 rounded-[6px] bg-control-alert text-[13px] font-medium text-ink transition-colors hover:bg-control-hover"
               @click="emit('close')"
             >
               {{ cancelText }}
             </button>
             <button
               type="button"
-              class="flex flex-1 items-center justify-center gap-1.5 rounded-[8px] px-4 text-[13px] font-semibold text-white transition-colors"
+              class="flex flex-1 items-center justify-center gap-1.5 rounded-[6px] px-4 text-[13px] font-semibold text-white transition-colors"
               :class="
                 danger
                   ? 'bg-status-error-deep text-white hover:opacity-90'
