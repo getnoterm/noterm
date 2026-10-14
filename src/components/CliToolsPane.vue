@@ -34,6 +34,7 @@ import {
   X,
 } from "@lucide/vue"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
+import { ask } from "@tauri-apps/plugin-dialog"
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue"
 // 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成
 // type 导入，<CliAttrFixSheet> 会静默渲染为空（AGENTS.md 已知坑，App.vue 同款）。
@@ -957,7 +958,6 @@ const updateAllQueue = ref<UpdateAllItem[]>([])
 /** 当前推进到的批内下标（0 起始；运行文案里 +1） */
 const updateAllIndex = ref(0)
 const updateAllResults = ref<UpdateAllOutcome[]>([])
-const updateAllConfirmOpen = ref(false)
 
 /** 条的出场视图（2026-10-13 裁定）：仅 updatable / agents 两个侧栏视图 */
 const updateBarScoped = computed(() => props.filter === "updatable" || props.filter === "agents")
@@ -1059,14 +1059,23 @@ watch(updateAllBatchList, (batch) => {
 
 function requestUpdateAll() {
   if (updateAllBatchList.value.length < 2) return
-  updateAllConfirmOpen.value = true
+  // 原生 NSAlert 确认（2026-10-13 裁定：webview 里画不像原生弹窗，切 ask()
+  // 通道——与项目删除同款；正文精简为单段，kind=warning 只管图标，按钮永远
+  // 系统蓝）。取消（false）什么都不发生
+  void ask(t("cli.updateAllConfirmBody"), {
+    title: t("cli.updateAllConfirmTitle", { n: updateAllBatchList.value.length }),
+    kind: "warning",
+    okLabel: t("cli.updateAllButton"),
+    cancelLabel: t("common.cancel"),
+  }).then((ok) => {
+    if (ok) confirmUpdateAll()
+  })
 }
 
 /** 确认后的串行推进：runOne 与行内更新同一动作通道（自配升级命令走
  *  run_user_command，其余走包管理器动作）；引擎在动作返回前已回填版本
  *  （重扫随后），刷新本地镜像读 from→to 的 to。失败不 toast——聚进结果行 */
 function confirmUpdateAll() {
-  updateAllConfirmOpen.value = false
   const items = updateAllBatchList.value.map(toUpdateAllItem)
   if (items.length === 0) return
   updateAllQueue.value = items
@@ -1096,12 +1105,6 @@ async function runUpdateAll(items: UpdateAllItem[]) {
   // 下一轮新可更新集出现时由上方 watch 让位重置）
   await store.refresh().catch(() => {})
 }
-
-const updateAllConfirmLines = computed(() => [
-  t("cli.updateAllConfirmBody1"),
-  t("cli.updateAllConfirmBody2"),
-  t("cli.updateAllConfirmBody3"),
-])
 
 // ---------- 右栏「常用指令」行 ----------
 // 注册表工具由来源矩阵生成（展示镜像——执行的真源在 engine action.rs）；
@@ -1511,14 +1514,7 @@ async function openAgentDetail(name: string) {
  *  注册在先、先触发，须先放行）；备注编辑中的 Esc 由 input 的 .stop 截留。 */
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key !== "Escape") return
-  if (
-    attrFixOpen.value ||
-    uninstallTarget.value ||
-    removeTarget.value ||
-    updateAllConfirmOpen.value ||
-    noteEditing.value
-  )
-    return
+  if (attrFixOpen.value || uninstallTarget.value || removeTarget.value || noteEditing.value) return
   if (selectedKey.value) {
     e.preventDefault()
     void closeDetail()
@@ -2528,18 +2524,5 @@ defineExpose({
       @confirm="doRemove"
     />
 
-    <!-- 全部更新风险确认（0.9.1 ②）：「全部更新」点击后的闸门——三句人话
-         说明风险（替换工具本体/个别可能失败/失败保持原版本可重试），确认才
-         进入串行运行；accent 形制（批量更新不是破坏性动作，不出 danger 红）。
-         取消 / 确认，Escape 与遮罩点击同取消（ConfirmDialog 内建） -->
-    <ConfirmDialog
-      v-if="updateAllConfirmOpen"
-      :title="t('cli.updateAllConfirmTitle', { n: updateAllBatchList.length })"
-      :body-lines="updateAllConfirmLines"
-      :confirm-text="t('cli.updateAllButton')"
-      :cancel-text="t('common.cancel')"
-      @close="updateAllConfirmOpen = false"
-      @confirm="confirmUpdateAll"
-    />
   </div>
 </template>

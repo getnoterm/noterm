@@ -1,4 +1,5 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
+import { ask } from "@tauri-apps/plugin-dialog"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -21,6 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     return () => {}
   }),
 }))
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }))
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
 }))
@@ -1980,13 +1982,6 @@ describe("Update all 条（0.9.1 ②）", () => {
       .findAll("button")
       .find((b) => b.text().includes(t("cli.updateAllButton")))
 
-  /** 确认 sheet 里的按钮（scope 到 [role="dialog"]——待命条的「全部更新」同名，
-   *  按 document 顺序找会命中条上的那颗） */
-  const dialogButton = (text: string) =>
-    Array.from(document.body.querySelectorAll('[role="dialog"] button')).find((b) =>
-      b.textContent?.includes(text),
-    )
-
   /** 挂载（默认「可更新」视图——2026-10-13 作用域裁定后条只在此类视图出场） */
   async function mountCard(filter = "updatable") {
     const store = useCliToolsStore()
@@ -2046,12 +2041,14 @@ describe("Update all 条（0.9.1 ②）", () => {
     expect(bar(wrapper).exists()).toBe(true)
     expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 2 }))
     expect(wrapper.text()).toContain("demo, aa")
-    // 确认弹窗标题随视图内集合（N=2，不含视图外的 bb）
+    // 确认标题随视图内集合（N=2，不含视图外的 bb）——原生 ask 的参数断言
+    vi.mocked(ask).mockResolvedValueOnce(false)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    expect(document.body.textContent).toContain(t("cli.updateAllConfirmTitle", { n: 2 }))
-    dialogButton("取消")?.dispatchEvent(new Event("click"))
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
+    expect(ask).toHaveBeenLastCalledWith(
+      t("cli.updateAllConfirmBody"),
+      expect.objectContaining({ title: t("cli.updateAllConfirmTitle", { n: 2 }) }),
+    )
     wrapper.unmount()
   })
 
@@ -2068,7 +2065,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("风险确认：三句人话；取消不执行；确认后串行推进（前一个落地才发下一个），批内行内按钮同步 busy", async () => {
+  it("原生风险确认（精简单段正文）：取消不执行；确认后串行推进（前一个落地才发下一个），批内行内按钮同步 busy", async () => {
     const snap = updatableSnap()
     const toasts = useToastsStore()
     const order: string[] = []
@@ -2079,23 +2076,24 @@ describe("Update all 条（0.9.1 ②）", () => {
     })
     const wrapper = await mountCard()
 
-    // 待命 → 「全部更新」→ 确认 sheet（三句风险人话 + 取消/全部更新双钮）
+    // 待命 → 「全部更新」→ 原生 ask（精简单段正文 + 标题带视图内 N）
+    vi.mocked(ask).mockResolvedValueOnce(false)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    expect(document.body.textContent).toContain(t("cli.updateAllConfirmTitle", { n: 3 }))
-    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody1"))
-    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody2"))
-    expect(document.body.textContent).toContain(t("cli.updateAllConfirmBody3"))
+    await flushPromises()
+    expect(ask).toHaveBeenLastCalledWith(
+      t("cli.updateAllConfirmBody"),
+      expect.objectContaining({
+        title: t("cli.updateAllConfirmTitle", { n: 3 }),
+        okLabel: t("cli.updateAllButton"),
+        cancelLabel: t("common.cancel"),
+      }),
+    )
     // 取消：不发起任何动作
-    dialogButton("取消")?.dispatchEvent(new Event("click"))
-    await new Promise((r) => setTimeout(r, 0))
     expect(api.cliRunAction).not.toHaveBeenCalled()
-    expect(document.body.textContent).not.toContain(t("cli.updateAllConfirmTitle", { n: 3 }))
 
-    // 再开、确认 → 运行态；demo 在途时只发过第一个（串行），aa/bb 行内按钮 busy
+    // 再开、确认（ask true）→ 运行态；demo 在途时只发过第一个（串行），aa/bb 行内按钮 busy
+    vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
     await flushPromises()
     expect(order).toEqual(["npm:demo:demo"])
     expect(wrapper.text()).toContain(t("cli.updateAllRunning", { name: "demo", i: 1, n: 3 }))
@@ -2140,9 +2138,8 @@ describe("Update all 条（0.9.1 ②）", () => {
       }
     })
     const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
     expect(wrapper.text()).toContain(
@@ -2172,9 +2169,8 @@ describe("Update all 条（0.9.1 ②）", () => {
       snap.seq += 1
     })
     const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
     // 下一轮：aa 又有新版本 + 清单来了新工具 cc（上一批没处理过的集 ≥2）
@@ -2212,9 +2208,8 @@ describe("Update all 条（0.9.1 ②）", () => {
       snap.seq += 1
     })
     const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
     await flushPromises()
     // 批后剩余可更新集 = aa/bb 两只失败遗留（≥2 但全是失败者）→ 待命条不出
     expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
@@ -2233,9 +2228,8 @@ describe("Update all 条（0.9.1 ②）", () => {
       snap.seq += 1
     })
     const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
-    await new Promise((r) => setTimeout(r, 0))
-    dialogButton(t("cli.updateAllButton"))?.dispatchEvent(new Event("click"))
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
     // 切到 all 视图：条隐藏（all 不出场）但状态保留

@@ -535,9 +535,8 @@ const zh = {
     updateAllButton: "全部更新",
     updateAllFailGeneric: "更新失败",
     updateAllConfirmTitle: "全部更新 {n} 个工具？",
-    updateAllConfirmBody1: "更新会替换工具本体；正在运行它们的会话不受影响，新开的会话用新版本。",
-    updateAllConfirmBody2: "个别工具可能更新失败（网络或安装脚本问题）。",
-    updateAllConfirmBody3: "失败的工具保持原版本，之后可单独重试。",
+    updateAllConfirmBody:
+      "更新会替换工具本体，正在运行的会话不受影响；个别工具可能失败，失败的保持原版本，可单独重试。",
     // 0.9.1 ④ 缺失态（cli_missing）：配置在、命令行程序不在
     missingBadge: "CLI 未找到",
     missingNote: "设置与登录态还在，命令行程序不在了；重装后自动恢复",
@@ -1031,11 +1030,8 @@ const en: Record<MessageKey, string> = {
   "cli.updateAllButton": "Update All",
   "cli.updateAllFailGeneric": "update failed",
   "cli.updateAllConfirmTitle": "Update all {n} tools?",
-  "cli.updateAllConfirmBody1":
-    "Updating replaces the tool binaries. Sessions already running them are not affected; new sessions will use the new version.",
-  "cli.updateAllConfirmBody2": "Some tools may fail to update (network or install-script issues).",
-  "cli.updateAllConfirmBody3":
-    "Failed tools keep their current version and can be retried individually later.",
+  "cli.updateAllConfirmBody":
+    "Updating replaces the tool binaries; running sessions are not affected. Tools that fail keep their version and can be retried individually.",
   "cli.missingBadge": "CLI not found",
   "cli.missingNote":
     "Settings and sign-in state are still in place, but the command-line program is gone; reinstalling will restore it.",

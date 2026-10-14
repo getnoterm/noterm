@@ -368,20 +368,14 @@ test.describe("CLI 工具域", () => {
     // 切「可更新」视图：待命条出现（批量 = 视图内全部可更新）
     await page.locator('[data-nav-key="tool:updatable"]').click()
     await expect(page.getByText("2 个工具有更新：gh, chrome-devtools-mcp")).toBeVisible()
-    // 风险确认 sheet：三句人话；取消不发起任何动作
+    // 原生风险确认（2026-10-13 裁定：ask() 通道，mock 恒确认；文案断言在
+    // vitest 层）——e2e 断言 ask 参数与精简正文，确认后直接进串行更新
     await page.getByRole("button", { name: "全部更新", exact: true }).click()
-    const dialog = page.getByRole("dialog")
-    await expect(dialog).toBeVisible()
-    await expect(dialog.getByText("全部更新 2 个工具？")).toBeVisible()
-    await expect(dialog.getByText(/更新会替换工具本体/)).toBeVisible()
-    await expect(dialog.getByText(/个别工具可能更新失败/)).toBeVisible()
-    await expect(dialog.getByText(/失败的工具保持原版本/)).toBeVisible()
-    await dialog.getByRole("button", { name: "取消" }).click()
-    await expect(dialog).toBeHidden()
-    expect((await app.invoked()).find((c) => c.cmd === "cli_run_action")).toBeUndefined()
-    // 确认 → 逐个串行调用（清单顺序）→ mock 镜像版本回填 → 结果行聚合 from → to
-    await page.getByRole("button", { name: "全部更新", exact: true }).click()
-    await page.getByRole("dialog").getByRole("button", { name: "全部更新" }).click()
+    const askCall = (await app.invoked()).find((c) => c.cmd === "plugin:dialog|message")
+    expect(askCall).toBeDefined()
+    const askArgs = askCall?.args as { title: string; message: string }
+    expect(askArgs?.title).toBe("全部更新 2 个工具？")
+    expect(askArgs?.message).toContain("更新会替换工具本体")
     // 结果行出现 = 批内两个动作都已落地（串行推进完结），此刻 invoke 记录已齐。
     // 可更新集被批清空后视图虽空，结果行仍常驻（成功零 toast，条是唯一反馈通道）
     await expect(page.getByText(/已更新 2 个/)).toBeVisible()

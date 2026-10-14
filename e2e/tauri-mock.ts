@@ -183,8 +183,14 @@ export function installTauriMock(state: MockState): void {
       case "plugin:opener|open_url":
         // opener 插件（Finder 显示 / 打开访问入口）：e2e 无系统可弹，记调用即成功
         return null
-      case "plugin:dialog|ask":
-        return true
+      case "plugin:dialog|message": {
+        // ask()/message() 的真实 wire 命令（plugin-dialog 2.8.1：JS 侧 ask
+        // 组装 OkCancelCustom 按钮后走 message；2.x 早期文档的
+        // plugin:dialog|ask 从未存在于 wire 上）。合同：Rust 返回被点按钮的
+        // **标签字符串**，JS 侧按 `=== okLabel` 判真——返回 true 会被判为取消
+        const buttons = args.buttons as { OkCancelCustom?: [string, string] } | undefined
+        return buttons?.OkCancelCustom?.[0] ?? true
+      }
       case "window:set_focus":
       // 设置独立窗口打开/改标题：e2e 无 OS 窗口，记调用即成功
       case "open_settings":
