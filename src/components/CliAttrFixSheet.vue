@@ -11,8 +11,8 @@ import { useModalFocus } from "@/lib/modalA11y"
 
 /**
  * 归因修正 sheet（Teleport 浮层）：焦点陷阱/首焦点/Esc/焦点归还全部走
- * useModalFocus + window 级 keydown + isTopmost 闸门，与 ConfirmDialog
- * 同构。此前它内联在 CliToolsPane 里、Esc 挂在 pane 根 div 的 keydown
+ * useModalFocus + window 级 keydown + isTopmost 闸门（弹层 a11y 配方）。
+ * 此前它内联在 CliToolsPane 里、Esc 挂在 pane 根 div 的 keydown
  * 上——Teleport 到 body 的子树不经过 pane 根，焦点落在 sheet 内时
  * Esc 根本收不到（2026-09-27 评审修复）。
  * 表单状态自持（从 props.tool 初始化）；保存语义（IPC patch 换算）
@@ -59,7 +59,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
 
 <template>
   <Teleport to="body">
-    <!-- 遮罩配方对齐 ConfirmDialog：bg-overlay + 2px 背景模糊——vibrancy 体系里
+    <!-- 遮罩配方（bg-overlay + 2px 背景模糊）——vibrancy 体系里
          bg-card-bg(0.78) 面板靠模糊背衬才读作实心，缺 blur 会透出下层文字叠字 -->
     <div
       class="fixed inset-0 z-[60] flex items-start justify-center bg-overlay pt-[76px] backdrop-blur-[2px]"

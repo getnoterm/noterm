@@ -212,10 +212,15 @@ export function cliToolFixtures(): CliEntry[] {
       tool: {
         key: "npm:@google/gemini-cli:gemini",
         name: "gemini",
-        path: "",
+        // 引擎缺失支路 = 保留上一轮扫描条目原样（不是清空形状）：path/version
+        // 等旧事实原样（path 已不在盘上，但字符串还在——消失保护的判定依据），
+        // 只打 cli_missing 标
+        path: "/opt/homebrew/bin/gemini",
         source: "npm",
         package: "@google/gemini-cli",
         version: "0.14.0",
+        latest: "0.14.0",
+        checked_at_ms: now - 2 * HOUR,
         installed_at_ms: now - 60 * 24 * HOUR,
         agent_confidence: "known",
         login_state: true,
@@ -224,8 +229,10 @@ export function cliToolFixtures(): CliEntry[] {
         cli_missing: true,
         attribution: { kind: "unknown" },
       },
-      status: null,
-      checkable: false,
+      // 旧事实照常计算：version=latest → 已是最新（缺失行不参与批量与更新箭头，
+      // 由 cli_missing 单字段把守，与 status 形状无关）
+      status: "up_to_date",
+      checkable: true,
       note: undefined,
       pinned: false,
     },
