@@ -90,6 +90,10 @@ fn build_http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
+        // 真·直连：reqwest 不加显式代理时会自动回落进程环境的
+        // http_proxy 系——开发机从带代理变量的终端跑测试时，钉死的
+        // 直连桩会被环境代理劫走（发往 127.0.0.1 桩的请求改道代理）
+        .no_proxy()
         .build()
         .unwrap_or_default()
 }
@@ -198,10 +202,18 @@ impl Registry {
     /// 当前该用的 HTTP 客户端：按生效代理签名缓存，签名变化（设置改了
     /// 代理/环境代理翻转）就地重建。reqwest::Client 内部是 Arc，clone 廉价
     pub(crate) async fn http(&self) -> reqwest::Client {
+        // 测试桩（PINNED）在解析前短路：不碰全局代理状态、不起真 shell——
+        // 钉死直连正是本地桩要的客户端
+        {
+            let guard = self.http_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.0 == PINNED {
+                return guard.1.clone();
+            }
+        }
         let resolved = noterm_engine::proxy::resolve_current().await;
         let sig = resolved.signature();
         let mut guard = self.http_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.0 == sig || guard.0 == PINNED {
+        if guard.0 == sig {
             return guard.1.clone();
         }
         let client = build_http_with(&resolved);

@@ -206,6 +206,14 @@ async fn auto_probe() -> ResolvedProxy {
     if let Some(vars) = shell_proxy_vars_from_dump(&env_snapshot()) {
         return vars;
     }
+    // 第二级（打包版主路径）：GUI 从 Finder 启动继承 launchd 干净环境，
+    // 用户 shell 里的代理变量只有起「登录+交互式」shell 抓 env dump 才
+    // 拿得到（与 shellenv 的 PATH 注入同一链路）
+    if let Some(dump) = crate::shellenv::env_dump().await
+        && let Some(vars) = shell_proxy_vars_from_dump(&dump)
+    {
+        return vars;
+    }
     system_proxy().await
 }
 
@@ -312,9 +320,14 @@ fn parse_scutil_proxy(text: &str) -> Option<ResolvedProxy> {
 
 /// 注入子进程的代理环境变量（大小写双写，覆盖 npm/brew/git/cargo 各家
 /// 的读取习惯）。Custom/Direct 模式同样生效——自定义代理的意图正是让
-/// 动作走它；Direct 返回空表（等价不注入）。
+/// 动作走它；无任何通道在场（Direct）返回空表（等价不注入）。
+/// no_proxy 恒含 localhost 三件套：代理工具劫持回环请求是实测踩过的坑
+/// （stargate 407），子进程访问本机服务绝不改道代理
 pub async fn child_env_vars() -> Vec<(String, String)> {
     let r = resolve_current().await;
+    if !r.has_channel() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut push = |k: &str, v: &str| {
         out.push((k.to_string(), v.to_string()));
@@ -329,10 +342,23 @@ pub async fn child_env_vars() -> Vec<(String, String)> {
     if let Some(v) = &r.all {
         push("all_proxy", v);
     }
-    if let Some(v) = &r.no_proxy {
-        push("no_proxy", v);
-    }
+    push("no_proxy", &merged_no_proxy(r.no_proxy.as_deref()));
     out
+}
+
+/// 用户 no_proxy 例外表 ∪ localhost 三件套（客户端构造与子进程注入共用：
+/// 回环流量绝不走代理）
+fn merged_no_proxy(user: Option<&str>) -> String {
+    let mut np = user.unwrap_or_default().to_string();
+    for must in ["localhost", "127.0.0.1", "::1"] {
+        if !np.split(',').any(|p| p.trim() == must) {
+            if !np.is_empty() {
+                np.push(',');
+            }
+            np.push_str(must);
+        }
+    }
+    np
 }
 
 /// 给 reqwest ClientBuilder 套上生效代理。例外表 = 用户 no_proxy ∪
@@ -343,16 +369,7 @@ pub fn apply_to_builder(
     mut builder: reqwest::ClientBuilder,
     r: &ResolvedProxy,
 ) -> reqwest::ClientBuilder {
-    let mut np = r.no_proxy.clone().unwrap_or_default();
-    for must in ["localhost", "127.0.0.1", "::1"] {
-        if !np.split(',').any(|p| p.trim() == must) {
-            if !np.is_empty() {
-                np.push(',');
-            }
-            np.push_str(must);
-        }
-    }
-    let no_proxy = reqwest::NoProxy::from_string(&np);
+    let no_proxy = reqwest::NoProxy::from_string(&merged_no_proxy(r.no_proxy.as_deref()));
     let http_url = r.http.as_deref().filter(|u| u.starts_with("http"));
     let https_url = r.https.as_deref().filter(|u| u.starts_with("http"));
     let mut any = false;
@@ -375,6 +392,14 @@ pub fn apply_to_builder(
             .and_then(|u| reqwest::Proxy::all(u).ok())
     {
         builder = builder.proxy(p.no_proxy(no_proxy));
+        any = true;
+    }
+    if !any {
+        // 直连（或 socks 等引擎侧暂不认的通道）必须显式掐掉 reqwest 的
+        // 自动环境变量代理：不加任何显式代理时 reqwest 默认回落读进程
+        // 环境的 http_proxy 系——应用若从带代理变量的终端/启动器拉起，
+        // Direct 排障兜底会被静默绕过，测试连接也测了个寂寞
+        return builder.no_proxy();
     }
     builder
 }
@@ -622,6 +647,8 @@ mod tests {
         assert_eq!(get("https_proxy"), "http://127.0.0.1:7890");
         assert_eq!(get("HTTPS_PROXY"), "http://127.0.0.1:7890");
         assert_eq!(get("all_proxy"), "");
+        // no_proxy 恒补 localhost 三件套（防代理劫持回环）
+        assert_eq!(get("no_proxy"), "localhost,127.0.0.1,::1");
         set_mode(ProxyMode::Auto);
     }
 
@@ -634,6 +661,22 @@ mod tests {
         });
         assert!(child_env_vars().await.is_empty());
         set_mode(ProxyMode::Auto);
+    }
+
+    /// 例外表合并：用户表在场则去重补齐，缺省则纯 localhost 三件套
+    #[test]
+    fn merged_no_proxy_appends_missing_localhost_entries() {
+        assert_eq!(merged_no_proxy(None), "localhost,127.0.0.1,::1");
+        assert_eq!(
+            merged_no_proxy(Some(" corp.local,localhost ")),
+            // 用户条目原样保留（含空格，识别时 trim），只追加缺失项
+            " corp.local,localhost ,127.0.0.1,::1",
+        );
+        // 已含的条目不重复（trim 后比较）
+        assert_eq!(
+            merged_no_proxy(Some("localhost,127.0.0.1,::1")),
+            "localhost,127.0.0.1,::1",
+        );
     }
 
     /// 客户端构建：带凭据代理可构建成功（运行时链路冒烟；不出网）

@@ -760,7 +760,7 @@ impl Engine {
         self.cli.begin_action_log(key, kind);
         let cli = &self.cli;
         let sink_key = key.to_string();
-        let result = Self::spawn_cli_action(cmd, &path, timeout_secs, move |bytes| {
+        let result = Self::spawn_cli_action(cmd, &path, timeout_secs, true, move |bytes| {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await;
@@ -809,7 +809,10 @@ impl Engine {
         self.cli.begin_action_log(key, "remove");
         let cli = &self.cli;
         let sink_key = key.to_string();
-        let result = Self::spawn_cli_action(&cmd, &path, 10, move |bytes| {
+        // inject_proxy=false：废纸篓是纯本地 Finder 动作，不做代理注入——
+        // 代理解析的 shell dump 首次可达数秒（SHELL_PROBE_TIMEOUT 兜底 8s），
+        // 会吃死 10s 删除预算
+        let result = Self::spawn_cli_action(&cmd, &path, 10, false, move |bytes| {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await
@@ -970,6 +973,12 @@ impl Engine {
     ) -> Result<String, String> {
         let mut proc = tokio::process::Command::new("/bin/sh");
         proc.arg("-c").arg(cmd).env("PATH", path_env);
+        // 代理环境注入（0.9.2 评审补）：用户自定义的 check/update 命令走
+        // /bin/sh（非登录 shell，不吃 rc 注入），与包管理器动作同病——
+        // 终端里能跑通的命令在应用里直连失败；同款注入对齐终端语义
+        for (k, v) in crate::proxy::child_env_vars().await {
+            proc.env(k, v);
+        }
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
@@ -1021,15 +1030,20 @@ impl Engine {
         cmd: &crate::cli::action::ActionCommand,
         path_env: &str,
         timeout_secs: u64,
+        inject_proxy: bool,
         on_chunk: impl FnMut(Vec<u8>) + Send,
     ) -> Result<(), String> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
         // 代理环境注入（0.9.2）：npm/brew/cargo 只认环境变量，GUI 干净环境
         // 直连在代理用户的网络上必死（终端 3s、应用 180s 超时的根因）；
-        // 注入值 = 设置 → 网络三态的当前解析（Auto 复刻终端环境）
-        for (k, v) in crate::proxy::child_env_vars().await {
-            proc.env(k, v);
+        // 注入值 = 设置 → 网络三态的当前解析（Auto 复刻终端环境）。
+        // inject_proxy=false 供纯本地命令（废纸篓 osascript）跳过——
+        // 代理解析的 shell dump 有秒级延迟，别花在不上网的命令上
+        if inject_proxy {
+            for (k, v) in crate::proxy::child_env_vars().await {
+                proc.env(k, v);
+            }
         }
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
