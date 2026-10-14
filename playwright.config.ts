@@ -32,7 +32,9 @@ export default defineConfig({
     colorScheme: "light",
   },
   webServer: {
-    command: "pnpm build && pnpm preview --port 5179 --strictPort",
+    // dist 在场直接复用（CI 的 build 步骤刚产出；本地增量跑免重编译），
+    // 缺了才现场构建
+    command: "sh -c '[ -d dist ] || pnpm build' && pnpm preview --port 5179 --strictPort",
     url: "http://localhost:5179",
     reuseExistingServer: false,
     timeout: 120_000,
