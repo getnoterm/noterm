@@ -120,22 +120,62 @@ impl ResolvedProxy {
     }
 }
 
-static MODE: OnceLock<StdMutex<ProxyMode>> = OnceLock::new();
-static AUTO_CACHE: OnceLock<StdMutex<Option<(Instant, ResolvedProxy)>>> = OnceLock::new();
+static CONFIG: OnceLock<StdMutex<NetworkConfig>> = OnceLock::new();
+static AUTO_CACHE: OnceLock<StdMutex<Option<(Instant, AutoProbe)>>> = OnceLock::new();
 
-fn mode_slot() -> &'static StdMutex<ProxyMode> {
-    MODE.get_or_init(|| StdMutex::new(ProxyMode::Auto))
+/// 网络 pane 的完整持久化配置（network.json）。`mode` 扁平展开（serde
+/// flatten）：存档/命令载荷形如 `{"mode":"custom","url":…,"bypass":[…],
+/// "pass_to_services":false}`——首版存档（仅 mode 一个字段）因此天然兼容，
+/// 新字段全部带 serde 默认值
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    #[serde(flatten)]
+    pub mode: ProxyMode,
+    /// 用户自定义的绕过列表（Bypass 分区）：并入 no_proxy；localhost 三件套
+    /// 由引擎恒定保证，不需要用户维护
+    #[serde(default)]
+    pub bypass: Vec<String>,
+    /// 「将代理传递给服务」：launch_session 注入代理环境变量（服务自配
+    /// env 在其后、可覆盖）；改动在服务下次启动生效
+    #[serde(default)]
+    pub pass_to_services: bool,
 }
 
-/// 写入当前模式（设置页保存时；进程启动时从存档恢复）
+impl NetworkConfig {
+    /// 旧调用面兼容：只改模式时保留其余字段
+    pub fn with_mode(mut self, mode: ProxyMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
+fn config_slot() -> &'static StdMutex<NetworkConfig> {
+    CONFIG.get_or_init(|| StdMutex::new(NetworkConfig::default()))
+}
+
+/// 写入完整配置（设置页保存时；进程启动时从存档恢复）
+pub fn set_config(config: NetworkConfig) {
+    *config_slot().lock().unwrap_or_else(|e| e.into_inner()) = config;
+}
+
+pub fn current_config() -> NetworkConfig {
+    config_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 写入当前模式（保留 bypass / 服务开关；启动恢复与单点改模式共用）
 pub fn set_mode(mode: ProxyMode) {
-    *mode_slot().lock().unwrap_or_else(|e| e.into_inner()) = mode;
+    let mut g = config_slot().lock().unwrap_or_else(|e| e.into_inner());
+    g.mode = mode;
 }
 
 pub fn current_mode() -> ProxyMode {
-    mode_slot()
+    config_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .mode
         .clone()
 }
 
@@ -145,8 +185,16 @@ pub async fn resolve_current() -> ResolvedProxy {
 }
 
 /// 解析指定模式的生效代理（设置页「测试连接」对未保存的候选模式探测用）。
-/// Auto 的环境探测走 TTL 缓存；Custom/Direct 即时。
+/// Auto 的环境探测走 TTL 缓存；Custom/Direct 即时。绕过列表取当前存档值，
+/// 与注入子进程/客户端时的语义一致
 pub async fn resolve(mode: &ProxyMode) -> ResolvedProxy {
+    let bypass = current_config().bypass;
+    let mut resolved = resolve_raw(mode).await;
+    apply_bypass(&mut resolved, &bypass);
+    resolved
+}
+
+async fn resolve_raw(mode: &ProxyMode) -> ResolvedProxy {
     match mode {
         ProxyMode::Direct => ResolvedProxy::direct(),
         ProxyMode::Custom { url } => {
@@ -164,8 +212,34 @@ pub async fn resolve(mode: &ProxyMode) -> ResolvedProxy {
                 ResolvedProxy::direct()
             }
         }
-        ProxyMode::Auto => cached_auto_probe().await,
+        ProxyMode::Auto => cached_auto_probe().await.proxy,
     }
+}
+
+/// 绕过列表并入 no_proxy 头部（用户可见顺序：shell 原值 → 自定义绕过 →
+/// localhost 三件套由 merged_no_proxy 兜底）。直连（无通道）不掺和——
+/// 不注入代理时例外表没有意义
+fn apply_bypass(r: &mut ResolvedProxy, bypass: &[String]) {
+    if bypass.is_empty() || !r.has_channel() {
+        return;
+    }
+    let mut parts: Vec<String> = r
+        .no_proxy
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| {
+            let t = p.trim();
+            (!t.is_empty()).then_some(t.to_string())
+        })
+        .collect();
+    for b in bypass {
+        let b = b.trim();
+        if !b.is_empty() && !parts.iter().any(|p| p == b) {
+            parts.push(b.to_string());
+        }
+    }
+    r.no_proxy = Some(parts.join(","));
 }
 
 impl ResolvedProxy {
@@ -184,7 +258,25 @@ impl ResolvedProxy {
     }
 }
 
-async fn cached_auto_probe() -> ResolvedProxy {
+/// Auto 档一次探测的完整产出：生效解析 + 两个来源各自的检出结果
+/// （设置页「终端环境变量 / macOS 系统代理」两行的透明化数据）
+#[derive(Debug, Clone)]
+pub struct AutoProbe {
+    pub proxy: ResolvedProxy,
+    /// shell 环境里检出的代理地址（进程环境或 env dump；已抹凭据）
+    pub shell_source: Option<String>,
+    /// macOS 系统代理检出的地址（已抹凭据）
+    pub system_source: Option<String>,
+}
+
+/// Auto 来源透明化查询（设置页专用）：走与 resolve 同一份 TTL 缓存，
+/// 返回两个来源各自的检出地址（None = 未设置，行显示置灰的「未设置」）
+pub async fn auto_sources() -> (Option<String>, Option<String>) {
+    let probe = cached_auto_probe().await;
+    (probe.shell_source, probe.system_source)
+}
+
+async fn cached_auto_probe() -> AutoProbe {
     let slot = AUTO_CACHE.get_or_init(|| StdMutex::new(None));
     if let Some((_, cached)) = slot
         .lock()
@@ -202,9 +294,15 @@ async fn cached_auto_probe() -> ResolvedProxy {
 /// Auto 的三级探测：本进程环境 → shell env dump → macOS 系统代理。
 /// 前两级是「终端语义」（星际之门式注入只到 shell）；第三级补 Clash 式
 /// 系统代理用户——npm/brew 不读系统代理层，所以必须翻译成 URL。
-async fn auto_probe() -> ResolvedProxy {
+/// 来源透明化：前两级任一命中即 shell_source 有值；系统代理独立探测
+/// （UI 两行各自陈述，即便生效的是 shell、系统代理行也如实显示检出值）
+async fn auto_probe() -> AutoProbe {
     if let Some(vars) = shell_proxy_vars_from_dump(&env_snapshot()) {
-        return vars;
+        return AutoProbe {
+            shell_source: vars.display_address(),
+            system_source: system_proxy_raw().await.display_address(),
+            proxy: vars,
+        };
     }
     // 第二级（打包版主路径）：GUI 从 Finder 启动继承 launchd 干净环境，
     // 用户 shell 里的代理变量只有起「登录+交互式」shell 抓 env dump 才
@@ -212,9 +310,18 @@ async fn auto_probe() -> ResolvedProxy {
     if let Some(dump) = crate::shellenv::env_dump().await
         && let Some(vars) = shell_proxy_vars_from_dump(&dump)
     {
-        return vars;
+        return AutoProbe {
+            shell_source: vars.display_address(),
+            system_source: system_proxy_raw().await.display_address(),
+            proxy: vars,
+        };
     }
-    system_proxy().await
+    let system = system_proxy_raw().await;
+    AutoProbe {
+        shell_source: None,
+        system_source: system.display_address(),
+        proxy: system,
+    }
 }
 
 /// 本进程环境快照（dev 从终端启动时代理变量直接在场，免去起 shell）
@@ -262,7 +369,8 @@ fn shell_proxy_vars_from_dump(dump: &str) -> Option<ResolvedProxy> {
 /// macOS 系统代理（`scutil --proxy`）→ [`ResolvedProxy`]。HTTP/HTTPS 代理
 /// 翻译成 http:// URL（子进程可用的形态）；SOCKS 只进 all（同自定义分流
 /// 理由）。PAC（ProxyAutoConfig）无法静态翻译，视同没查到——回落直连。
-async fn system_proxy() -> ResolvedProxy {
+/// 未检出时返回的是 source=Direct 的空解析（display_address 即 None）
+async fn system_proxy_raw() -> ResolvedProxy {
     let out = tokio::process::Command::new("/usr/sbin/scutil")
         .arg("--proxy")
         .stdin(std::process::Stdio::null())
@@ -688,5 +796,40 @@ mod tests {
         let builder = reqwest::Client::builder();
         let builder = apply_to_builder(builder, &r);
         assert!(builder.build().is_ok());
+    }
+
+    /// 存档向后兼容：0.9.2 之前的 network.json 只有 mode 一个字段——新字段
+    /// 靠 serde 默认值兜住，升级用户的存档不作废
+    #[test]
+    fn network_config_deserializes_legacy_mode_only_archive() {
+        let legacy = r#"{"mode":"custom","url":"http://127.0.0.1:7890"}"#;
+        let cfg: NetworkConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            cfg.mode,
+            ProxyMode::Custom {
+                url: "http://127.0.0.1:7890".into()
+            }
+        );
+        assert!(cfg.bypass.is_empty());
+        assert!(!cfg.pass_to_services);
+
+        // 绕过列表并入 no_proxy（resolve 的 post-processing 单测锚点）
+        let mut r = ResolvedProxy {
+            source: ProxySource::ShellEnv,
+            http: Some("http://a:1".into()),
+            https: None,
+            all: None,
+            no_proxy: Some("corp.internal".into()),
+        };
+        apply_bypass(
+            &mut r,
+            &["*.corp.com".into(), "corp.internal".into(), " ".into()],
+        );
+        // 原值在前、追加去重、空条目丢弃
+        assert_eq!(r.no_proxy.as_deref(), Some("corp.internal,*.corp.com"));
+        // 无通道（直连）时例外表不掺和
+        let mut direct = ResolvedProxy::direct();
+        apply_bypass(&mut direct, &["x.com".into()]);
+        assert_eq!(direct.no_proxy, None);
     }
 }

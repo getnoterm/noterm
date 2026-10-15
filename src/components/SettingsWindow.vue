@@ -1,25 +1,28 @@
 <script setup lang="ts">
 /**
  * 设置独立窗口（settings.html 的根组件，2026-10-05 自主窗口模态迁移）。
- * 形制参照 macOS 系统设置：左侧 pane 导航（图标芯片 + 标签）+ 右侧内容列；
+ * 形制参照 macOS 系统设置（2026-10-15 定稿 docs/design/settings-native.html）：
+ * 左侧栏（彩色圆角方块图标 + 系统强调色选中态）+ 右侧内容列（52px 标题
+ * 工具栏，滚动后出现分隔线）+ 原生 grouped form（白色圆角分组、行内
+ * 「标签在左、控件在右」、组外节标题、组下说明文字）。
  * 数据全部经 Tauri 命令自取（与主窗口零共享——独立 webview 是隔离的 JS
  * 上下文，语言切换经 locale-changed 事件互相跟随）。
  *
  * **平台扩展性（用户约束：当前只做 macOS 样式，但不得焊死）**：平台差异
  * 全部收敛在根元素 `data-os` 属性 + 组件内少量 CSS——macOS 走 Overlay
- * 标题栏（透明的 44px 拖拽工具条让位红绿灯，tauri.conf 配 trafficLight
+ * 标题栏（侧栏顶部 48px 让位红绿灯，tauri.conf 配 trafficLight
  * Position y=24）；Windows 将来只需：tauri.conf 去掉 overlay 三件套（原生
  * 标题栏）+ `[data-os="win"]` 分支调间距，组件结构与语义零改动。禁止在
  * 模板里写死 macOS 专属元素（如固定 80px 让位）。
  */
 import {
-  Blocks,
   Check,
   ChevronsUpDown,
+  CircleCheck,
+  CircleX,
   Copy,
   Eye,
   EyeOff,
-  Globe,
   Plug,
   SlidersVertical,
   SquareTerminal,
@@ -29,7 +32,6 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import InfoTip from "@/components/InfoTip.vue"
 import SegGroup from "@/components/SegGroup.vue"
 import { api, type NetworkSettings, type ProxyTestResult, type TerminalApp } from "@/lib/commands"
 import { type Locale, locale, setLocale, t, tError } from "@/lib/i18n"
@@ -37,23 +39,50 @@ import type { McpInfo } from "@/lib/types"
 
 type Pane = "general" | "terminal" | "network" | "ai"
 
-// pane 图标按语义对位（2026-10-05 用户参考图：General=滑杆 / Terminal=终端框 /
-// MCP & Integration=插头）——通用调参=SlidersVertical、终端=SquareTerminal、
-// AI 接入（接入语义）=Plug。icon 类型锚在 SlidersVertical 而非 Globe：Globe
-// 只在模板里用（脚本不可见），锚它会被 Biome 判成"仅类型使用"催促改
-// type 导入——照改就踩"模板组件静默渲染为空"的坑（AGENTS.md 已知坑）
-const PANES: { id: Pane; icon: typeof SlidersVertical; label: () => string }[] = [
-  { id: "general", icon: SlidersVertical, label: () => t("settings.paneGeneral") },
-  { id: "terminal", icon: SquareTerminal, label: () => t("settings.paneTerminal") },
-  { id: "network", icon: Wifi, label: () => t("settings.paneNetwork") },
-  { id: "ai", icon: Plug, label: () => t("settings.paneAi") },
+// pane 图标按语义对位（系统设置式彩色圆角方块）：通用=滑杆（灰）、终端=
+// 终端框（石墨）、网络=Wi-Fi（蓝）、MCP 接入=插头（橙）——渐变值取自
+// settings-native.html 原型；icon 类型锚在 SlidersVertical（其余图标只在
+// 模板/PANES 数据里用，锚它即可避免"仅类型使用"的误判）
+const PANES: {
+  id: Pane
+  icon: typeof SlidersVertical
+  tile: string
+  label: () => string
+}[] = [
+  {
+    id: "general",
+    icon: SlidersVertical,
+    label: () => t("settings.paneGeneral"),
+    tile: "linear-gradient(#a0a0a6,#85858b)",
+  },
+  {
+    id: "terminal",
+    icon: SquareTerminal,
+    label: () => t("settings.paneTerminal"),
+    tile: "linear-gradient(#4a4a4d,#2c2c2e)",
+  },
+  {
+    id: "network",
+    icon: Wifi,
+    label: () => t("settings.paneNetwork"),
+    tile: "linear-gradient(#3b9bff,#0a6cff)",
+  },
+  {
+    id: "ai",
+    icon: Plug,
+    label: () => t("settings.paneAi"),
+    tile: "linear-gradient(#ffad33,#ff8a00)",
+  },
 ]
 
 const activePane = ref<Pane>("general")
 
+/** pane 标题（工具栏 h1 与 main 的 aria-label 共用） */
+const paneTitle = computed(() => PANES.find((p) => p.id === activePane.value)?.label() ?? "")
+
 /** 平台标记（Windows 扩展点）：唯一事实源，CSS 按 [data-os] 分支。
  *  WKWebView 的 UA 恒带平台字样（Macintosh/Windows），platform 字段兜底
- *  未知环境（单测的 happy-dom）——归 win 分支只是少了 44px 让位条，
+ *  未知环境（单测的 happy-dom）——归 win 分支只是少了侧栏顶部让位条，
  *  不影响任何功能语义 */
 const os = /mac/i.test(navigator.userAgent) || /mac/i.test(navigator.platform) ? "mac" : "win"
 
@@ -73,6 +102,18 @@ watch(
   () => syncWindowTitle(),
   { immediate: true },
 )
+
+// 内容区滚动：标题工具栏出现底部分隔线（原生 scroll-edge 行为）
+const scrollEl = ref<HTMLElement | null>(null)
+const scrolled = ref(false)
+function onScroll(): void {
+  scrolled.value = (scrollEl.value?.scrollTop ?? 0) > 4
+}
+watch(activePane, () => {
+  // 切 pane 回顶：分隔线状态随之一并复位（下一帧 scroll 事件自然校正）
+  if (scrollEl.value) scrollEl.value.scrollTop = 0
+  scrolled.value = false
+})
 
 // ---------- 通用：语言 ----------
 const LOCALE_OPTIONS: { value: Locale; label: string }[] = [
@@ -106,15 +147,22 @@ async function onTerminalChange() {
   }
 }
 
-// ---------- 网络：代理（0.9.2；懒加载——pane 激活才拉设置） ----------
+// ---------- 网络：代理 / 绕过 / 服务（0.9.2；懒加载——pane 激活才拉设置） ----------
 type ProxyKind = "auto" | "direct" | "custom"
 
 const network = ref<NetworkSettings | null>(null)
 const proxyKind = ref<ProxyKind>("auto")
 const customUrl = ref("")
-const urlError = ref(false)
-const testBusy = ref(false)
-const testResult = ref<ProxyTestResult | null>(null)
+const urlBad = ref(false)
+const bypassModel = ref<string[]>([])
+const bypassInput = ref("")
+const svcModel = ref(false)
+const runningCount = ref(0)
+/** 变更后的重启提示：null=无；need=需要重启应用新配置；keep=关闭开关，
+ *  运行中的服务重启前仍带旧代理环境 */
+const noteKind = ref<"need" | "keep" | null>(null)
+const testing = ref(false)
+const testRes = ref<ProxyTestResult | null>(null)
 
 const PROXY_KINDS = computed(() => [
   { value: "auto" as const, label: t("settings.proxyAuto") },
@@ -126,99 +174,204 @@ async function loadNetwork() {
   try {
     const s = await api.networkSettings()
     network.value = s
-    proxyKind.value = s.mode.mode
-    if (s.mode.mode === "custom") customUrl.value = s.mode.url
+    proxyKind.value = s.config.mode
+    if (s.config.mode === "custom") customUrl.value = s.config.url
+    bypassModel.value = [...s.config.bypass]
+    svcModel.value = s.config.pass_to_services
+    noteKind.value = null
   } catch (e) {
     console.error("网络设置读取失败", e)
   }
+  // 运行中服务数（重启提示与按钮文案）；读失败按 0 处理（提示不出现）
+  try {
+    const projects = await api.listProjects()
+    runningCount.value = projects.filter((p) => p.state.status === "running").length
+  } catch {
+    runningCount.value = 0
+  }
 }
 
-// pane 激活即加载（不进 onMounted：通用/AI 页用不到，e2e 与单测的 mock
-// 也就不必先备这条命令）
+// pane 激活即加载（不进 onMounted：其它 pane 的访客不付这条命令的钱）
 watch(activePane, (pane) => {
   if (pane === "network") void loadNetwork()
 })
 
-/** 当前生效行：Auto 档的解析结果由 Rust 侧给（含来源与抹凭据地址） */
-const effectiveText = computed(() => {
-  const s = network.value
-  if (!s?.effective_address || s.effective_source === "direct") {
-    return t("settings.proxyDirectNow")
+/** URL → 展示用 host:port（去协议与尾斜杠） */
+function hostOf(url: string): string {
+  return url.replace(/^[a-z0-9]+:\/\//i, "").replace(/\/$/, "")
+}
+const isValidProxyUrl = (v: string) => /^(https?|socks4|socks5h?):\/\//.test(v.trim())
+
+/** 本地推导的状态行（不回查服务端：模式切换即时反映，不等解析）。
+ *  dot 语义：蓝=代理生效、灰=直连、琥珀=自定义未落地址 */
+const statusInfo = computed(() => {
+  const kind = proxyKind.value
+  if (kind === "direct") {
+    return { dot: "", main: t("settings.noProxy"), small: t("settings.directConn") }
   }
-  if (s.effective_source === "shell_env") {
-    return t("settings.proxyViaShell", { address: s.effective_address })
+  if (kind === "custom") {
+    if (isValidProxyUrl(customUrl.value)) {
+      return {
+        dot: "g",
+        main: t("settings.statusUsing", { host: hostOf(customUrl.value.trim()) }),
+        small: t("settings.fromCustom"),
+      }
+    }
+    return { dot: "a", main: t("settings.noProxyYet"), small: t("settings.directUntilSave") }
   }
-  if (s.effective_source === "system_proxy") {
-    return t("settings.proxyViaSystem", { address: s.effective_address })
+  const host = network.value?.auto_shell ?? network.value?.auto_system
+  if (host) {
+    const from = network.value?.auto_shell ? t("settings.fromShell") : t("settings.fromSystem")
+    return { dot: "g", main: t("settings.statusUsing", { host: hostOf(host) }), small: from }
   }
-  return t("settings.proxyViaCustom", { address: s.effective_address })
+  return { dot: "", main: t("settings.noProxy"), small: t("settings.directConn") }
 })
 
-function isValidProxyUrl(v: string): boolean {
-  return /^(https?|socks4|socks5h?):\/\//.test(v.trim())
+/** 组下说明文字：随模式/输入态切换（原型语义） */
+const proxyFooter = computed(() => {
+  if (proxyKind.value === "auto") return { err: false, text: t("settings.proxyFtAuto") }
+  if (proxyKind.value === "direct") return { err: false, text: t("settings.proxyFtDirect") }
+  if (urlBad.value) return { err: true, text: t("settings.addrIncomplete") }
+  return { err: false, text: t("settings.proxyFtHelp") }
+})
+
+/** 保存当前本地态（模式/绕过/服务开关一并落盘；扁平形态见 NetworkConfig） */
+async function persistNetwork() {
+  const mode =
+    proxyKind.value === "custom"
+      ? { mode: "custom" as const, url: customUrl.value.trim() }
+      : { mode: proxyKind.value }
+  const config = {
+    ...mode,
+    bypass: [...bypassModel.value],
+    pass_to_services: svcModel.value,
+  }
+  try {
+    await api.networkSet(config)
+  } catch (e) {
+    showToast(tError(e))
+  }
 }
 
-/** 模式切换即保存（custom 空地址除外——等输入提交再存，不写半截配置） */
+/** 变更后的重启提示：服务开关开着（变更会传给下次启动）→「需要重启」 */
+function markProxyChanged() {
+  testRes.value = null
+  noteKind.value = svcModel.value && runningCount.value > 0 ? "need" : null
+}
+
 async function onProxyKindChange(next: ProxyKind) {
+  if (proxyKind.value === next) return
   proxyKind.value = next
-  testResult.value = null
-  if (next === "custom") {
-    if (isValidProxyUrl(customUrl.value)) await persistCustom()
-    return
+  urlBad.value = false
+  // custom 空地址先不落盘（Rust 校验会拒），等地址提交一起存
+  if (next !== "custom" || isValidProxyUrl(customUrl.value)) {
+    await persistNetwork()
   }
-  urlError.value = false
-  try {
-    await api.networkSet({ mode: next })
-    await loadNetwork()
-  } catch (e) {
-    console.error("代理模式保存失败", e)
-  }
+  markProxyChanged()
 }
 
-/** 自定义地址提交（回车/失焦）：形状合法才落盘 */
-async function persistCustom() {
-  if (!isValidProxyUrl(customUrl.value)) {
-    urlError.value = true
+/** 自定义地址提交（回车/失焦）：空=清本地态不落盘；畸形=红框+错误说明 */
+async function saveCustomUrl() {
+  const v = customUrl.value.trim()
+  if (!v) {
+    urlBad.value = false
     return
   }
-  urlError.value = false
-  try {
-    await api.networkSet({ mode: "custom", url: customUrl.value.trim() })
-    await loadNetwork()
-  } catch (e) {
-    console.error("代理地址保存失败", e)
+  if (!isValidProxyUrl(v)) {
+    urlBad.value = true
+    return
   }
+  urlBad.value = false
+  await persistNetwork()
+  markProxyChanged()
 }
 
-/** 测试连接：对当前候选（含未保存的自定义地址）做真实握手 */
+const testDisabled = computed(
+  () => testing.value || (proxyKind.value === "custom" && !isValidProxyUrl(customUrl.value)),
+)
+
 async function runTest() {
-  if (testBusy.value) return
+  if (testDisabled.value) return
   const candidate =
     proxyKind.value === "custom"
       ? { mode: "custom" as const, url: customUrl.value.trim() }
       : { mode: proxyKind.value }
-  if (candidate.mode === "custom" && !isValidProxyUrl(candidate.url)) {
-    urlError.value = true
-    return
-  }
-  testBusy.value = true
-  testResult.value = null
+  testing.value = true
+  testRes.value = null
   try {
-    testResult.value = await api.networkTestProxy(candidate)
+    testRes.value = await api.networkTestProxy(candidate)
   } catch (e) {
-    testResult.value = { ok: false, elapsed_ms: 0, detail: tError(e) }
+    testRes.value = { ok: false, elapsed_ms: 0, detail: tError(e) }
   } finally {
-    testBusy.value = false
+    testing.value = false
   }
 }
 
-const testText = computed(() => {
-  const r = testResult.value
-  if (!r) return ""
-  return r.ok
-    ? t("settings.proxyTestOk", { ms: r.elapsed_ms })
-    : t("settings.proxyTestFail", { detail: r.detail ?? "" })
+const testHost = computed(() => {
+  if (proxyKind.value === "custom") return hostOf(customUrl.value.trim())
+  return hostOf(network.value?.auto_shell ?? network.value?.auto_system ?? "")
 })
+
+// ---------- 绕过列表（tag 编辑器；localhost 三件套引擎恒补，只读展示） ----------
+const LOCKED_BYPASS = ["localhost", "127.0.0.1", "::1"]
+
+async function addBypass() {
+  const v = bypassInput.value.trim().replace(/,$/, "")
+  if (!v || /\s/.test(v)) return
+  if (bypassModel.value.includes(v) || LOCKED_BYPASS.includes(v)) {
+    bypassInput.value = ""
+    return
+  }
+  bypassModel.value.push(v)
+  bypassInput.value = ""
+  await persistNetwork()
+  markProxyChanged()
+}
+
+async function removeBypass(i: number) {
+  bypassModel.value.splice(i, 1)
+  await persistNetwork()
+  markProxyChanged()
+}
+
+async function onBypassBackspace() {
+  if (bypassInput.value === "" && bypassModel.value.length > 0) {
+    bypassModel.value.pop()
+    await persistNetwork()
+    markProxyChanged()
+  }
+}
+
+// ---------- 服务开关 + 批量重启 ----------
+async function onSvcToggle() {
+  svcModel.value = !svcModel.value
+  await persistNetwork()
+  // 开关本身的语义：开着=下次启动带上（需重启应用）；关掉=运行中的仍带
+  // 旧代理环境直到重启——两种提示都在有运行中服务时才有意义
+  noteKind.value = runningCount.value > 0 ? (svcModel.value ? "need" : "keep") : null
+}
+
+async function restartRunning() {
+  const n = runningCount.value
+  noteKind.value = null
+  showToast(t("settings.restartingN", { n }))
+  try {
+    await api.networkRestartRunning()
+  } catch (e) {
+    showToast(tError(e))
+  }
+}
+
+// ---------- 就地 toast（设置窗无全局 toast 通道；原型同款底部胶囊） ----------
+const toastText = ref("")
+const toastOn = ref(false)
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+function showToast(text: string) {
+  toastText.value = text
+  toastOn.value = true
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toastOn.value = false), 1800)
+}
 
 // ---------- AI 接入：MCP 信息 + 接入配置 ----------
 const info = ref<McpInfo | null>(null)
@@ -270,6 +423,13 @@ const snippet = computed(() => {
   }
 })
 
+/** 各客户端的接入后说明（原型：片段组下随客户端切换） */
+const snippetFooter = computed(() => {
+  if (snippetApp.value === "claude") return t("settings.snipFtClaude")
+  if (snippetApp.value === "codex") return t("settings.snipFtCodex")
+  return t("settings.snipFtCursor")
+})
+
 // 复制反馈就地在按钮图标上：成功变对勾 1.5s；失败变红叉 2.5s（窗口内无
 // toast 通道——按钮本身就在视线里，原地变化即反馈）
 const copiedKey = ref<string | null>(null)
@@ -296,309 +456,772 @@ async function copyText(text: string, key: string) {
 onBeforeUnmount(() => {
   if (copiedTimer) clearTimeout(copiedTimer)
   if (failedTimer) clearTimeout(failedTimer)
+  if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
 
 <template>
-  <div :data-os="os" class="flex h-screen w-screen flex-col overflow-hidden bg-app-bg text-ink">
-    <!-- macOS：透明拖拽工具条（44px，红绿灯悬左上 16/24；数据-os 分支显示）。
-         Windows：原生标题栏，此条不渲染（将来 [data-os="win"] 如需自绘
-         标题条也在此槽位扩展） -->
-    <div data-tauri-drag-region class="settings-toolbar shrink-0" aria-hidden="true" />
+  <div
+    :data-os="os"
+    class="settings-root flex h-screen w-screen flex-col overflow-hidden bg-app-bg text-ink"
+  >
     <div class="flex min-h-0 flex-1">
-      <!-- pane 导航（macOS 系统设置的左列）：图标芯片沿用主窗口设置节的
-           22px 形制；选中态遵循侧栏裁定（弱底 + accent 文字，永不实心） -->
+      <!-- 侧栏（系统设置式）：彩色圆角方块图标 + 选中项系统强调色填充白字 -->
       <nav
         data-parity="settings-sidebar"
-        class="flex w-[204px] shrink-0 flex-col gap-px border-r-[0.5px] border-hairline bg-sidebar-bg p-2"
+        class="flex w-[200px] shrink-0 flex-col gap-px border-r-[0.5px] border-hairline bg-sidebar-bg p-[10px]"
         :aria-label="t('settings.title')"
       >
+        <!-- macOS：红绿灯让位条（Overlay 标题栏，灯位在 tauri.conf）；Windows
+             原生标题栏不渲染（[data-os="win"] 分支） -->
+        <div data-tauri-drag-region class="settings-traffic" aria-hidden="true" />
         <button
           v-for="pane in PANES"
           :key="pane.id"
           type="button"
-          class="focus-ring flex items-center gap-2.5 rounded-[8px] px-2.5 py-[7px] text-left text-[13px] transition-colors"
-          :class="
-            activePane === pane.id
-              ? 'bg-[var(--nt-selected)] font-medium text-accent'
-              : 'text-ink-secondary hover:bg-fill-hover hover:text-ink'
-          "
+          class="set-nav focus-ring"
+          :class="activePane === pane.id ? 'on' : ''"
           :aria-current="activePane === pane.id ? 'true' : undefined"
           @click="activePane = pane.id"
         >
-          <span
-            class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px]"
-            :class="activePane === pane.id ? 'bg-accent-wash' : 'bg-fill-active'"
-          >
+          <span class="set-nav-tile" :style="{ background: pane.tile }">
             <component :is="pane.icon" class="h-[13px] w-[13px]" aria-hidden="true" />
           </span>
           {{ pane.label() }}
         </button>
       </nav>
 
-      <!-- 内容列：pane 标题 + 分组卡（bg-panel 卡形沿用主窗口设置节语言） -->
-      <main
+      <!-- 内容列：52px 标题工具栏（滚动后出分隔线）+ 分组表单滚动区 -->
+      <section
         data-parity="settings-content"
-        class="min-w-0 flex-1 overflow-y-auto px-6 py-5"
-        :aria-label="PANES.find((p) => p.id === activePane)?.label()"
+        class="flex min-w-0 flex-1 flex-col"
+        :aria-label="paneTitle"
       >
-        <!-- 通用 -->
-        <section v-if="activePane === 'general'" class="mx-auto max-w-[520px]">
-          <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneGeneral") }}</h1>
-          <div class="rounded-[10px] bg-panel-bg p-4">
-            <div class="mb-3 flex items-center gap-2">
-              <span
-                class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
-              >
-                <Globe class="h-[13px] w-[13px]" />
-              </span>
-              <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.language") }}</p>
-            </div>
-            <SegGroup
-              v-model="localeModel"
-              :options="LOCALE_OPTIONS"
-              item-class="px-3.5 py-1.5"
-              :aria-label="t('settings.language')"
-            />
-          </div>
-        </section>
-
-        <!-- 终端 -->
-        <section v-else-if="activePane === 'terminal'" class="mx-auto max-w-[520px]">
-          <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneTerminal") }}</h1>
-          <div class="rounded-[10px] bg-panel-bg p-4">
-            <div class="mb-3 flex items-center gap-2">
-              <span
-                class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
-              >
-                <SquareTerminal class="h-[13px] w-[13px]" />
-              </span>
-              <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.terminal") }}</p>
-              <InfoTip :text="t('settings.terminalTip')" />
-            </div>
-            <div class="relative">
-              <!-- 系统设置风格下拉（.nt-select，2026-10-12 用户基准图定案，
-                   与详情页自动重启同形制）：常态无框、箭头坐灰药丸、hover
-                   整体灰底；菜单系统接管 -->
-              <select
-                v-model="terminalModel"
-                class="nt-select w-full text-[13px]"
-                :aria-label="t('settings.terminal')"
-                @change="onTerminalChange"
-              >
-                <option v-for="opt in terminals" :key="opt.id" :value="opt.id">
-                  {{ opt.name }}
-                </option>
-              </select>
-              <span class="nt-select-pill" aria-hidden="true">
-                <ChevronsUpDown class="h-3.5 w-3.5 text-ink-secondary" />
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <!-- 网络 -->
-        <section v-else-if="activePane === 'network'" class="mx-auto max-w-[520px]">
-          <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneNetwork") }}</h1>
-          <div class="rounded-[10px] bg-panel-bg p-4">
-            <div class="mb-3 flex items-center gap-2">
-              <span
-                class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
-              >
-                <Wifi class="h-[13px] w-[13px]" />
-              </span>
-              <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.proxy") }}</p>
-              <InfoTip :text="t('settings.proxyTip')" />
-            </div>
-            <SegGroup
-              :model-value="proxyKind"
-              :options="PROXY_KINDS"
-              fill
-              item-class="px-3 py-1.5"
-              :aria-label="t('settings.proxy')"
-              @update:model-value="onProxyKindChange"
-            />
-            <!-- 当前生效行（Rust 侧解析，地址已抹凭据）：让"代理有没有被认出来"
-                 一眼可见，比任何报错文案都减少困惑 -->
-            <p class="mt-3 text-[12px] text-ink-muted">
-              {{ t("settings.proxyEffective", { value: effectiveText }) }}
-            </p>
-            <div v-if="proxyKind === 'custom'" class="mt-3">
-              <input
-                v-model="customUrl"
-                type="text"
-                class="focus-ring min-w-0 flex-1 rounded-[6px] border-[0.5px] border-hairline bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink transition-colors placeholder:text-ink-muted focus:border-hairline-strong focus:outline-none"
-                :placeholder="t('settings.proxyUrlPlaceholder')"
-                :aria-label="t('settings.proxyUrlLabel')"
-                @keydown.enter.prevent="persistCustom"
-                @blur="persistCustom"
-              />
-              <p
-                class="mt-1.5 text-[12px]"
-                :class="urlError ? 'text-status-error-deep' : 'text-ink-muted'"
-              >
-                {{ urlError ? t("settings.proxyUrlInvalid") : t("settings.proxySaveHint") }}
-              </p>
-            </div>
-            <!-- 测试连接（就地反馈：成功绿字带耗时；失败红字带原因） -->
-            <div class="mt-3 flex items-center gap-2.5">
-              <button
-                type="button"
-                class="focus-ring shrink-0 rounded-[6px] border-[0.5px] border-hairline px-3 py-[5px] text-[12px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                :disabled="testBusy"
-                @click="runTest"
-              >
-                {{ testBusy ? t("settings.proxyTesting") : t("settings.proxyTest") }}
-              </button>
-              <span
-                v-if="testResult"
-                class="min-w-0 flex-1 truncate text-[12px]"
-                :class="testResult.ok ? 'text-status-running-deep' : 'text-status-error-deep'"
-              >
-                {{ testText }}
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <!-- AI 接入 -->
-        <section v-else class="mx-auto max-w-[520px]">
-          <h1 class="mb-4 text-[15px] font-semibold text-ink">{{ t("settings.paneAi") }}</h1>
-          <div class="flex flex-col gap-3.5">
-            <!-- MCP 信息：kv 行（白底值容器，灰卡内浮起——常用指令卡同款语言）；芯片=Plug
-                 与 pane 导航同形（接入语义），Cpu 已让位 -->
-            <div class="rounded-[10px] bg-panel-bg p-4">
-              <div class="mb-3 flex items-center gap-2">
-                <span
-                  class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
-                >
-                  <Plug class="h-[13px] w-[13px]" />
-                </span>
-                <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.mcpInfo") }}</p>
-                <InfoTip :text="t('settings.mcpExplain')" />
+        <header
+          data-tauri-drag-region
+          class="set-tb flex h-[52px] shrink-0 items-center px-[22px]"
+          :class="scrolled ? 'scrolled' : ''"
+          aria-hidden="true"
+        >
+          <h1 class="text-[15px] font-semibold text-ink">{{ paneTitle }}</h1>
+        </header>
+        <div ref="scrollEl" class="min-h-0 flex-1 overflow-y-auto pb-6" @scroll="onScroll">
+          <!-- 通用 -->
+          <div v-if="activePane === 'general'" class="pt-1">
+            <div class="set-grp">
+              <div class="set-row">
+                <span class="set-k" id="locale-label">{{ t("settings.language") }}</span>
+                <SegGroup
+                  v-model="localeModel"
+                  :options="LOCALE_OPTIONS"
+                  item-class="h-[22px] px-[14px] text-[13px]"
+                  style="width: 200px"
+                  :aria-label="t('settings.language')"
+                />
               </div>
-              <p v-if="loadError" class="text-[12px] text-status-error-deep">
+            </div>
+            <p class="set-ft">{{ t("settings.languageFt") }}</p>
+          </div>
+
+          <!-- 终端 -->
+          <div v-else-if="activePane === 'terminal'" class="pt-1">
+            <div class="set-grp">
+              <div class="set-row">
+                <label class="set-k" for="terminal-select">{{ t("settings.terminal") }}</label>
+                <div class="set-pu relative">
+                  <select
+                    id="terminal-select"
+                    v-model="terminalModel"
+                    class="focus-ring"
+                    :aria-label="t('settings.terminal')"
+                    @change="onTerminalChange"
+                  >
+                    <option v-for="opt in terminals" :key="opt.id" :value="opt.id">
+                      {{ opt.name }}
+                    </option>
+                  </select>
+                  <span class="pointer-events-none absolute right-[8px]" aria-hidden="true">
+                    <ChevronsUpDown class="h-3.5 w-3.5 text-ink-secondary" />
+                  </span>
+                </div>
+              </div>
+            </div>
+            <p class="set-ft">{{ t("settings.terminalFt") }}</p>
+          </div>
+
+          <!-- 网络 -->
+          <div v-else-if="activePane === 'network'" class="pt-1">
+            <!-- 变更提示：有运行中服务时的「重启 N 个」就地行动条 -->
+            <div v-if="noteKind" class="set-grp set-note mb-3">
+              <div class="set-row">
+                <span class="set-k">
+                  <span class="set-dot a" aria-hidden="true" />
+                  {{
+                    t(
+                      noteKind === "need"
+                        ? "settings.noteNeedRestart"
+                        : "settings.noteKeepOld",
+                      { n: runningCount },
+                    )
+                  }}
+                </span>
+                <button type="button" class="set-pb pri focus-ring" @click="restartRunning">
+                  {{ t("settings.restartN", { n: runningCount }) }}
+                </button>
+              </div>
+            </div>
+
+            <div class="set-sh">{{ t("settings.proxy") }}</div>
+            <div class="set-grp">
+              <div class="set-row">
+                <span class="set-k" id="proxy-mode-label">{{ t("settings.mode") }}</span>
+                <SegGroup
+                  :model-value="proxyKind"
+                  :options="PROXY_KINDS"
+                  style="width: 230px"
+                  item-class="h-[22px] px-[14px] text-[13px]"
+                  :aria-label="t('settings.mode')"
+                  @update:model-value="onProxyKindChange"
+                />
+              </div>
+
+              <!-- Auto 来源透明化：两行各自陈述检出结果，未设置置灰 -->
+              <template v-if="proxyKind === 'auto'">
+                <div class="set-row" :class="network?.auto_shell ? '' : 'off'">
+                  <span class="set-k">{{ t("settings.autoShellRow") }}</span>
+                  <span class="set-v">{{
+                    network?.auto_shell ? hostOf(network.auto_shell) : t("settings.notSet")
+                  }}</span>
+                </div>
+                <div class="set-row" :class="network?.auto_system ? '' : 'off'">
+                  <span class="set-k">{{ t("settings.autoSystemRow") }}</span>
+                  <span class="set-v">{{
+                    network?.auto_system ? hostOf(network.auto_system) : t("settings.notSet")
+                  }}</span>
+                </div>
+              </template>
+
+              <div v-if="proxyKind === 'custom'" class="set-row">
+                <label class="set-k" for="proxy-url">{{ t("settings.address") }}</label>
+                <input
+                  id="proxy-url"
+                  v-model="customUrl"
+                  type="text"
+                  class="set-fld"
+                  :class="urlBad ? 'bad' : ''"
+                  :placeholder="t('settings.proxyUrlPlaceholder')"
+                  autocomplete="off"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveCustomUrl"
+                  @blur="saveCustomUrl"
+                />
+              </div>
+
+              <!-- 状态行：色点 + 主陈述 + 来源小字 + 测试连接 -->
+              <div class="set-row">
+                <span class="set-k">{{ t("settings.status") }}</span>
+                <span class="set-v">
+                  <span class="set-dot" :class="statusInfo.dot" aria-hidden="true" />
+                  {{ statusInfo.main }}
+                  <small>{{ statusInfo.small }}</small>
+                </span>
+                <button
+                  type="button"
+                  class="set-pb focus-ring"
+                  :disabled="testDisabled"
+                  :title="testDisabled ? t('settings.enterAddrFirst') : ''"
+                  @click="runTest"
+                >
+                  <span v-if="testing" class="set-spin" aria-hidden="true" />
+                  {{ testing ? t("settings.testing") : t("settings.testConn") }}
+                </button>
+              </div>
+
+              <!-- 测试结果：组内就近展开；任何改动即清除 -->
+              <div v-if="testRes" class="set-row rs" :class="testRes.ok ? 'ok' : 'no'" role="status">
+                <CircleCheck v-if="testRes.ok" class="h-3.5 w-3.5" aria-hidden="true" />
+                <CircleX v-else class="h-3.5 w-3.5" aria-hidden="true" />
+                <span class="set-k">
+                  {{
+                    testRes.ok
+                      ? proxyKind === "direct"
+                        ? t("settings.reachDirect")
+                        : t("settings.connVia", { host: testHost })
+                      : t("settings.cantReach")
+                  }}
+                  <small v-if="testRes.ok">{{ t("settings.msAgo", { ms: testRes.elapsed_ms }) }}</small>
+                  <small v-else>{{ testRes.detail }}</small>
+                </span>
+              </div>
+            </div>
+            <p class="set-ft" :class="proxyFooter.err ? 'err' : ''">{{ proxyFooter.text }}</p>
+
+            <div class="set-sh">{{ t("settings.bypass") }}</div>
+            <div class="set-grp">
+              <div class="set-row set-tg">
+                <span v-for="lock in LOCKED_BYPASS" :key="lock" class="set-tok lock">
+                  {{ lock }}
+                </span>
+                <span v-for="(b, i) in bypassModel" :key="b" class="set-tok">
+                  {{ b }}
+                  <button
+                    type="button"
+                    :aria-label="t('settings.bypassRemove', { host: b })"
+                    @click="removeBypass(i)"
+                  >
+                    <X class="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                </span>
+                <input
+                  v-model="bypassInput"
+                  type="text"
+                  class="focus-ring rounded-[6px]"
+                  :placeholder="t('settings.bypassAdd')"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :aria-label="t('settings.bypassAdd')"
+                  @keydown.enter.prevent="addBypass"
+                  @keydown.backspace="onBypassBackspace"
+                />
+              </div>
+            </div>
+            <p class="set-ft">{{ t("settings.bypassFt") }}</p>
+
+            <div class="set-sh">{{ t("settings.services") }}</div>
+            <div class="set-grp">
+              <div class="set-row">
+                <span class="set-k" id="svc-label">{{ t("settings.passToServices") }}</span>
+                <button
+                  type="button"
+                  class="set-sw focus-ring"
+                  role="switch"
+                  :aria-checked="svcModel"
+                  aria-labelledby="svc-label"
+                  @click="onSvcToggle"
+                />
+              </div>
+            </div>
+            <p class="set-ft">{{ t("settings.passFt") }}</p>
+          </div>
+
+          <!-- AI 接入 -->
+          <div v-else class="pt-1">
+            <div class="set-sh">{{ t("settings.mcpInfo") }}</div>
+            <div class="set-grp">
+              <p v-if="loadError" class="set-row text-[12px] text-status-error-deep">
                 {{ t("settings.loadFailed", { error: loadError }) }}
               </p>
-              <div v-else class="flex flex-col gap-2.5">
-                <div class="flex items-center gap-2.5">
-                  <span class="w-[90px] shrink-0 text-[12.5px] text-ink-secondary">{{
-                    t("settings.port")
-                  }}</span>
-                  <div
-                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink"
+              <template v-else>
+                <div class="set-row">
+                  <span class="set-k">{{ t("settings.port") }}</span>
+                  <span class="set-mv">{{ info ? `127.0.0.1:${info.port}` : "—" }}</span>
+                  <button
+                    type="button"
+                    class="set-ic focus-ring"
+                    :disabled="!info"
+                    :aria-label="t('settings.copyPort')"
+                    @click="copyText(`127.0.0.1:${info?.port}`, 'port')"
                   >
-                    <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap select-text">
-                      {{ info ? `127.0.0.1:${info.port}` : "—" }}
-                    </span>
-                    <button
-                      type="button"
-                      class="shrink-0 text-ink-muted transition-colors hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                      :disabled="!info"
-                      :title="t('settings.copyPort')"
-                      :aria-label="t('settings.copyPort')"
-                      @click="copyText(`127.0.0.1:${info?.port}`, 'port')"
-                    >
-                      <Check v-if="copiedKey === 'port'" class="h-3.5 w-3.5 text-status-running" />
-                      <X v-else-if="failedKey === 'port'" class="h-3.5 w-3.5 text-status-error" />
-                      <Copy v-else class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                    <Check v-if="copiedKey === 'port'" class="h-3.5 w-3.5 text-status-running" />
+                    <X v-else-if="failedKey === 'port'" class="h-3.5 w-3.5 text-status-error" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <div class="flex items-center gap-2.5">
-                  <span class="w-[90px] shrink-0 text-[12.5px] text-ink-secondary">{{
-                    t("settings.token")
-                  }}</span>
-                  <div
-                    class="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] bg-card-bg px-2.5 py-[7px] font-mono text-[12px] text-ink"
+                <div class="set-row">
+                  <span class="set-k">{{ t("settings.accessToken") }}</span>
+                  <span class="set-mv select-text">{{ tokenDisplay }}</span>
+                  <button
+                    type="button"
+                    class="set-ic focus-ring"
+                    :title="tokenVisible ? t('settings.hide') : t('settings.show')"
+                    :aria-label="tokenVisible ? t('settings.hide') : t('settings.show')"
+                    @click="tokenVisible = !tokenVisible"
                   >
-                    <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap select-text">
-                      {{ tokenVisible ? (info?.token ?? "") : tokenDisplay }}
-                    </span>
-                    <button
-                      type="button"
-                      class="shrink-0 text-ink-muted transition-colors hover:text-ink"
-                      :title="tokenVisible ? t('settings.hide') : t('settings.show')"
-                      :aria-label="tokenVisible ? t('settings.hide') : t('settings.show')"
-                      @click="tokenVisible = !tokenVisible"
-                    >
-                      <Eye v-if="tokenVisible" class="h-3.5 w-3.5" />
-                      <EyeOff v-else class="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      class="shrink-0 text-ink-muted transition-colors hover:text-ink"
-                      :title="t('settings.copyToken')"
-                      :aria-label="t('settings.copyToken')"
-                      @click="copyText(info?.token ?? '', 'token')"
-                    >
-                      <Check v-if="copiedKey === 'token'" class="h-3.5 w-3.5 text-status-running" />
-                      <X v-else-if="failedKey === 'token'" class="h-3.5 w-3.5 text-status-error" />
-                      <Copy v-else class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                    <Eye v-if="tokenVisible" class="h-3.5 w-3.5" />
+                    <EyeOff v-else class="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="set-ic focus-ring"
+                    :aria-label="t('settings.copyToken')"
+                    @click="copyText(info?.token ?? '', 'token')"
+                  >
+                    <Check v-if="copiedKey === 'token'" class="h-3.5 w-3.5 text-status-running" />
+                    <X v-else-if="failedKey === 'token'" class="h-3.5 w-3.5 text-status-error" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              </div>
+              </template>
             </div>
+            <p class="set-ft">{{ t("settings.mcpFt") }}</p>
 
-            <!-- 接入配置：分段 + 代码块（白底值容器 + 右上复制）。
-                 bin_ready=false（staging 未落位，如 dev 未构建 mcp）时不给
-                 假路径——人话提示替代片段区（2026-10-09 分发定稿） -->
-            <div class="rounded-[10px] bg-panel-bg p-4">
-              <div class="mb-3 flex items-center gap-2">
-                <span
-                  class="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-fill-active text-ink-secondary"
-                >
-                  <Blocks class="h-[13px] w-[13px]" />
-                </span>
-                <p class="text-[12.5px] font-semibold text-ink">{{ t("settings.snippets") }}</p>
-              </div>
-              <p v-if="info && !info.bin_ready" class="text-[12px] leading-relaxed text-ink-muted">
+            <div class="set-sh">{{ t("settings.integration") }}</div>
+            <div class="set-grp">
+              <!-- bin_ready=false（staging 未落位，如 dev 未构建 mcp）时不给
+                   假路径——人话提示替代片段区（2026-10-09 分发定稿） -->
+              <p v-if="info && !info.bin_ready" class="set-row text-[12px] leading-relaxed text-ink-muted">
                 {{ t("settings.mcpBinPending") }}
               </p>
               <template v-else>
-              <SegGroup
-                v-model="snippetApp"
-                fill
-                item-class="px-2.5 py-1.5 text-[11px] whitespace-nowrap"
-                :options="SNIPPET_APPS"
-              />
-              <div class="relative mt-3">
-                <!-- 固定高度：切换应用 tab 时面板不跳动 -->
-                <pre
-                  class="h-36 overflow-y-auto rounded-[6px] bg-card-bg p-3 pr-12 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text"
-                  >{{ snippet }}</pre>
-                <button
-                  type="button"
-                  class="focus-ring absolute top-2.5 right-2.5 text-ink-muted transition-colors hover:text-ink"
-                  :title="t('settings.copySnippet')"
-                  :aria-label="t('settings.copySnippet')"
-                  @click="copyText(snippet ?? '', 'snippet')"
-                >
-                  <Check v-if="copiedKey === 'snippet'" class="h-3.5 w-3.5 text-status-running" />
-                  <X v-else-if="failedKey === 'snippet'" class="h-3.5 w-3.5 text-status-error" />
-                  <Copy v-else class="h-3.5 w-3.5" />
-                </button>
-              </div>
+                <div class="set-row">
+                  <span class="set-k" id="snippet-client-label">{{ t("settings.client") }}</span>
+                  <SegGroup
+                    v-model="snippetApp"
+                    :options="SNIPPET_APPS"
+                    item-class="h-[22px] px-[14px] text-[13px] whitespace-nowrap"
+                    :aria-label="t('settings.client')"
+                  />
+                </div>
+                <div class="set-row set-code relative">
+                  <pre class="flex-1 whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-ink select-text">{{ snippet }}</pre>
+                  <button
+                    type="button"
+                    class="set-ic focus-ring absolute top-2.5 right-2.5"
+                    :aria-label="t('settings.copySnippet')"
+                    @click="copyText(snippet ?? '', 'snippet')"
+                  >
+                    <Check v-if="copiedKey === 'snippet'" class="h-3.5 w-3.5 text-status-running" />
+                    <X v-else-if="failedKey === 'snippet'" class="h-3.5 w-3.5 text-status-error" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </template>
             </div>
+            <p class="set-ft">{{ snippetFooter }}</p>
           </div>
-        </section>
-      </main>
+        </div>
+      </section>
     </div>
+
+    <!-- 就地 toast（原型同款底部胶囊） -->
+    <div class="set-toast" :class="toastOn ? 'on' : ''" role="status">{{ toastText }}</div>
   </div>
 </template>
 
 <style scoped>
-/* 平台分支唯一落点：macOS 的 Overlay 标题栏需要 44px 透明拖拽条让位红绿灯
-   （位置在 tauri.conf：trafficLightPosition y=24 = 44/2+2，改高度须同步重算，
-   见 AGENTS.md 红绿灯漂移坑）；Windows 走原生标题栏，此条不占位——
-   将来 Windows 自绘标题条也在这一处分支扩展，不动模板结构 */
-.settings-toolbar {
+/* ===== 主题相关的原生质感变量（分组环/分隔线/焦点环/按钮底） ===== */
+.settings-root {
+  --set-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --set-btn-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.08);
+  --set-sep: rgba(0, 0, 0, 0.07);
+  --set-hover: rgba(0, 0, 0, 0.05);
+  --set-focus-ring: rgba(0, 122, 255, 0.4);
+  --set-fld-border: rgba(0, 0, 0, 0.14);
+  --set-press: #ececec;
+  --set-token: rgba(0, 0, 0, 0.06);
+  --set-switch-track: rgba(0, 0, 0, 0.16);
+}
+@media (prefers-color-scheme: dark) {
+  .settings-root {
+    --set-ring: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3);
+    --set-btn-ring: 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 1px 1px rgba(0, 0, 0, 0.3);
+    --set-sep: rgba(255, 255, 255, 0.09);
+    --set-hover: rgba(255, 255, 255, 0.06);
+    --set-focus-ring: rgba(10, 132, 255, 0.45);
+    --set-fld-border: rgba(255, 255, 255, 0.18);
+    --set-press: #3a3a3c;
+    --set-token: rgba(255, 255, 255, 0.1);
+    --set-switch-track: rgba(255, 255, 255, 0.22);
+  }
+}
+
+/* ===== 侧栏导航：系统设置式彩色方块图标 + 强调色选中 ===== */
+.settings-traffic {
   display: none;
 }
-[data-os="mac"] .settings-toolbar {
+[data-os="mac"] .settings-traffic {
   display: block;
-  height: 44px;
+  height: 48px;
+}
+.set-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  font-size: 13px;
+  color: inherit;
+  transition: background-color 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-nav:hover {
+  background: var(--set-hover);
+}
+.set-nav.on {
+  background: var(--nt-accent);
+  color: #fff;
+  font-weight: 500;
+}
+.set-nav-tile {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+}
+
+/* ===== 内容列：标题工具栏（滚动后出分隔线） ===== */
+.set-tb {
+  transition: box-shadow 0.2s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-tb.scrolled {
+  box-shadow: 0 1px 0 var(--set-sep);
+}
+
+/* ===== 分组表单：白色圆角分组、行内左标签右控件、行间分隔线 ===== */
+.set-sh {
+  margin: 20px 14px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nt-ink-secondary);
+}
+.set-grp {
+  position: relative;
+  border-radius: 12px;
+  background: var(--nt-bg-card);
+  box-shadow: var(--set-ring);
+}
+.set-row {
+  position: relative;
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+}
+.set-row + .set-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 14px;
+  height: 1px;
+  background: var(--set-sep);
+}
+.set-k {
+  flex: 1;
+  font-size: 13px;
+}
+.set-v {
+  color: var(--nt-ink-secondary);
+  text-align: right;
+  font-size: 13px;
+}
+.set-v small {
+  display: block;
+  font-size: 11px;
+  color: var(--nt-ink-muted);
+}
+.set-row.off .set-k,
+.set-row.off .set-v {
+  color: rgba(0, 0, 0, 0.4);
+}
+@media (prefers-color-scheme: dark) {
+  .set-row.off .set-k,
+  .set-row.off .set-v {
+    color: rgba(255, 255, 255, 0.4);
+  }
+}
+.set-ft {
+  margin: 6px 14px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--nt-ink-secondary);
+}
+.set-ft.err {
+  color: var(--nt-status-error-deep);
+}
+.set-note {
+  margin-bottom: 4px;
+  box-shadow:
+    var(--set-ring),
+    0 0 0 2px rgba(255, 149, 0, 0.18);
+}
+
+/* ===== 状态点 ===== */
+.set-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.3);
+}
+@media (prefers-color-scheme: dark) {
+  .set-dot {
+    background: rgba(255, 255, 255, 0.3);
+  }
+}
+.set-dot.g {
+  background: var(--nt-accent);
+}
+.set-dot.a {
+  background: #ff9500;
+}
+
+/* ===== 原生 pop-up button（终端选择） ===== */
+.set-pu select {
+  height: 22px;
+  min-width: 180px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--nt-bg-card);
+  padding: 0 26px 0 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--nt-ink);
+  box-shadow: var(--set-btn-ring);
+}
+
+/* ===== 分组内文本框（自定义代理地址）：无边框右对齐，聚焦浮起 ===== */
+.set-fld {
+  width: 270px;
+  height: 26px;
+  margin-right: -8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0 8px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--nt-ink);
+  transition:
+    background-color 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    border-color 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    box-shadow 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-fld::placeholder {
+  color: rgba(0, 0, 0, 0.3);
+}
+@media (prefers-color-scheme: dark) {
+  .set-fld::placeholder {
+    color: rgba(255, 255, 255, 0.3);
+  }
+}
+.set-fld:focus {
+  outline: none;
+  background: var(--nt-bg-card);
+  border-color: var(--set-fld-border);
+  box-shadow: 0 0 0 3.5px var(--set-focus-ring);
+}
+.set-fld.bad {
+  border-color: var(--nt-status-error);
+  color: var(--nt-status-error-deep);
+}
+
+/* ===== 原生 push button（测试连接 / 重启 N 个服务） ===== */
+.set-pb {
+  display: inline-flex;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--nt-bg-card);
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--nt-ink);
+  box-shadow: var(--set-btn-ring);
+  transition: background-color 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-pb:active {
+  background: var(--set-press);
+}
+.set-pb:disabled {
+  opacity: 0.4;
+}
+.set-pb.pri {
+  background: var(--nt-accent);
+  color: #fff;
+}
+.set-spin {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--set-switch-track);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: set-spin 0.7s linear infinite;
+}
+@keyframes set-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ===== 测试结果行 ===== */
+.set-row.rs {
+  align-items: flex-start;
+}
+.set-row.rs svg {
+  margin-top: 3px;
+}
+.set-row.rs.ok {
+  color: var(--nt-status-running-deep);
+}
+.set-row.rs.no {
+  color: var(--nt-status-error-deep);
+}
+.set-row.rs .set-k small {
+  display: block;
+  font-size: 12px;
+  color: var(--nt-ink-secondary);
+}
+
+/* ===== 绕过列表 tag 编辑器 ===== */
+.set-tg {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.set-tok {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  background: var(--set-token);
+  padding: 0 8px;
+  font-size: 12px;
+}
+.set-tok.lock {
+  background: transparent;
+  color: rgba(0, 0, 0, 0.4);
+  padding-right: 4px;
+}
+@media (prefers-color-scheme: dark) {
+  .set-tok.lock {
+    color: rgba(255, 255, 255, 0.4);
+  }
+}
+.set-tok button {
+  display: flex;
+  width: 16px;
+  height: 16px;
+  margin-right: -4px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: rgba(0, 0, 0, 0.4);
+}
+@media (prefers-color-scheme: dark) {
+  .set-tok button {
+    color: rgba(255, 255, 255, 0.4);
+  }
+}
+.set-tok button:hover {
+  background: var(--set-hover);
+  color: var(--nt-ink);
+}
+.set-tg input {
+  flex: 1;
+  min-width: 150px;
+  height: 22px;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  color: var(--nt-ink);
+  outline: none;
+}
+.set-tg input::placeholder {
+  color: rgba(0, 0, 0, 0.3);
+}
+@media (prefers-color-scheme: dark) {
+  .set-tg input::placeholder {
+    color: rgba(255, 255, 255, 0.3);
+  }
+}
+
+/* ===== 开关（将代理传递给服务） ===== */
+.set-sw {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 99px;
+  background: var(--set-switch-track);
+  transition: background-color 0.2s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-sw::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-sw[aria-checked="true"] {
+  background: var(--nt-accent);
+}
+.set-sw[aria-checked="true"]::after {
+  transform: translateX(16px);
+}
+
+/* ===== MCP 行：等宽值 + 图标按钮 ===== */
+.set-mv {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+  font-family: var(--nt-mono, "SF Mono", ui-monospace, Menlo, monospace);
+  font-size: 12px;
+  color: var(--nt-ink-secondary);
+  text-align: right;
+}
+.set-ic {
+  display: flex;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--nt-ink-secondary);
+  transition: background-color 0.15s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-ic:hover {
+  background: var(--set-hover);
+  color: var(--nt-ink);
+}
+.set-code {
+  align-items: flex-start;
+  padding: 12px 14px;
+}
+
+/* ===== 就地 toast（底部胶囊） ===== */
+.set-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  padding: 8px 16px;
+  border-radius: 99px;
+  background: rgba(40, 40, 42, 0.9);
+  color: #fff;
+  font-size: 12.5px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 12px);
+  transition:
+    opacity 0.25s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    transform 0.25s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.set-toast.on {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 </style>

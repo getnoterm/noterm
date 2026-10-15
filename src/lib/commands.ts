@@ -27,11 +27,20 @@ export interface TerminalList {
 /** 三态代理模式（设置 → 网络）；Rust 侧 ProxyMode 的 serde 形态 */
 export type ProxyMode = { mode: "auto" } | { mode: "direct" } | { mode: "custom"; url: string }
 
-/** get_network_settings 的返回：当前模式 + Auto 档生效来源（地址已抹凭据） */
+/** 网络 pane 完整配置（Rust 侧 NetworkConfig 扁平 serde 形态：模式字段
+ *  与绕过/服务开关同层）；旧档缺省字段由 Rust 兜底 */
+export type NetworkConfig = ProxyMode & {
+  bypass: string[]
+  pass_to_services: boolean
+}
+
+/** get_network_settings 的返回：配置 + 生效来源 + Auto 两来源透明化数据（地址已抹凭据） */
 export interface NetworkSettings {
-  mode: ProxyMode
+  config: NetworkConfig
   effective_source: "shell_env" | "system_proxy" | "custom" | "direct"
   effective_address: string | null
+  auto_shell: string | null
+  auto_system: string | null
 }
 
 /** test_proxy 的返回 */
@@ -39,6 +48,12 @@ export interface ProxyTestResult {
   ok: boolean
   elapsed_ms: number
   detail: string | null
+}
+
+/** restart_running_services 的返回：成功数 + 失败的 (名称, 错误) 对 */
+export interface RestartRunningResult {
+  ok_count: number
+  failed: [string, string][]
 }
 
 /**
@@ -98,14 +113,17 @@ export const api = {
 
   // ---------- 网络（设置 → 网络；0.9.2） ----------
 
-  /** 当前代理模式 + Auto 档生效来源（地址已抹凭据） */
+  /** 完整网络配置 + 生效来源 + Auto 两来源透明化数据（地址已抹凭据） */
   networkSettings: () => invoke<NetworkSettings>("get_network_settings"),
 
-  /** 保存代理模式（Rust 侧校验 + 持久化 + 引擎即时生效） */
-  networkSet: (mode: ProxyMode) => invoke<void>("set_network_settings", { mode }),
+  /** 保存网络配置（模式/绕过列表/服务开关；Rust 校验 + 持久化 + 即时生效） */
+  networkSet: (config: NetworkConfig) => invoke<void>("set_network_settings", { config }),
 
   /** 测试连接：对候选模式做真实握手（探测 brew 版本数据源） */
   networkTestProxy: (mode: ProxyMode) => invoke<ProxyTestResult>("test_proxy", { mode }),
+
+  /** 批量重启运行中的服务（网络设置变更后的「重启 N 个服务」） */
+  networkRestartRunning: () => invoke<RestartRunningResult>("restart_running_services"),
 
   // ---------- 终端集成（目录语义；默认终端在设置页选择） ----------
 

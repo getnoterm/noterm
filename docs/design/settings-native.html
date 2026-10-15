@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoTerm — Settings</title>
+<style>
+:root{
+  --ink:#1d1d1f; --b50:rgba(0,0,0,.5); --b40:rgba(0,0,0,.4); --b30:rgba(0,0,0,.3);
+  --sep:rgba(0,0,0,.07); --track:rgba(0,0,0,.06);
+  --blue:#007aff; --green:#34c759; --red:#ff3b30; --amber:#ff9500;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:13px/1.4 var(--sans);color:var(--ink);display:flex;align-items:center;justify-content:center;padding:20px;-webkit-font-smoothing:antialiased;
+  background:radial-gradient(900px 600px at 20% 15%,#9db8e8 0,transparent 60%),radial-gradient(800px 600px at 85% 85%,#c4a8e0 0,transparent 60%),#b8c4d8}
+button,input{font:inherit;color:inherit}
+[hidden]{display:none!important}
+svg.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+:focus-visible{outline:0}
+
+/* 【建议｜原生窗口】窗口本身透明，侧栏用半透明材质(vibrancy)透出桌面，右侧内容区是 #f5f5f5 的不透明面 */
+.win{width:min(720px,100%);height:min(560px,calc(100vh - 40px));border-radius:20px;display:flex;overflow:hidden;box-shadow:0 0 0 .5px rgba(0,0,0,.28),0 30px 80px -20px rgba(0,0,0,.45)}
+.side{width:200px;flex-shrink:0;background:rgba(240,240,243,.72);backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.traffic{display:flex;gap:8px;padding:0 8px 22px}.traffic i{width:12px;height:12px;border-radius:50%;display:block}
+.traffic i:nth-child(1){background:#ff5f57}.traffic i:nth-child(2){background:#febc2e}.traffic i:nth-child(3){background:#28c840}
+/* 【建议｜侧栏】系统设置式：彩色圆角方块图标 + 白色符号；选中项用系统强调色填充、白字（而非灰底蓝字） */
+.nav{display:flex;align-items:center;gap:8px;border:0;background:none;padding:4px 8px;border-radius:8px;cursor:default;text-align:left;height:30px}
+.nav:hover{background:rgba(0,0,0,.05)}
+.nav .t{width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+.nav .t svg{width:13px;height:13px}
+.nav.on{background:var(--blue);color:#fff;font-weight:500}
+.nav:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+
+.pane{flex:1;min-width:0;background:#f5f5f5;display:flex;flex-direction:column}
+/* 【建议｜标题栏】标题放进内容区工具栏；滚动后才出现分隔线（原生 scroll-edge 行为） */
+.tb{height:52px;flex-shrink:0;display:flex;align-items:center;padding:0 22px;transition:box-shadow .2s var(--ease)}
+.tb.s{box-shadow:0 1px 0 var(--sep)}
+h1{font-size:15px;font-weight:600}
+.scroll{flex:1;overflow-y:auto;padding:0 20px 24px}
+
+/* 【建议｜分组表单】原生 grouped form：白色圆角分组，行内"标签在左、控件/值在右"，分隔线从左内边距起；分组标题在组外，说明文字(footer)在组下 */
+.sh{font-size:12px;font-weight:600;color:var(--b50);margin:20px 14px 6px}
+.sh:first-child{margin-top:4px}
+.grp{background:#fff;border-radius:12px;box-shadow:0 0 0 .5px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.03)}
+.row{position:relative;display:flex;align-items:center;gap:12px;min-height:40px;padding:8px 14px}
+.row+.row:before{content:"";position:absolute;top:0;left:14px;right:0;height:1px;background:var(--sep)}
+.k{flex:1}
+.v{color:var(--b50);text-align:right}
+.v small{display:block;font-size:11px;color:var(--b40)}
+.ft{font-size:12px;color:var(--b50);margin:6px 14px 0;line-height:1.4}
+.ft.err{color:#d70015}
+
+.seg{display:flex;background:var(--track);border-radius:8px;padding:2px;width:230px}
+.seg button{flex:1;border:0;background:none;font-size:13px;color:var(--ink);height:22px;white-space:nowrap;border-radius:6px;cursor:default;transition:all .2s var(--ease)}
+.seg{flex-shrink:0}
+/* 【建议｜Client 分段控件】宽度随内容自适应（原先固定 230px，Claude Code 被挤成两行并压住分隔线）；分段文字一律不换行 */
+#cli{width:auto}
+#cli button{flex:none;padding:0 14px}
+.seg button.on{background:#fff;box-shadow:0 .5px 2px rgba(0,0,0,.18),0 0 0 .5px rgba(0,0,0,.04)}
+.seg button:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+
+/* 【建议｜文本框】分组内的文本框无边框、右对齐，聚焦时才浮起(白底+系统焦点环)；地址用系统字体而非等宽 */
+.fld{width:270px;height:26px;border:1px solid transparent;border-radius:6px;background:transparent;text-align:right;padding:0 8px;margin-right:-8px;color:var(--ink);transition:all .15s var(--ease)}
+.fld::placeholder{color:var(--b30)}
+.fld:focus{background:#fff;border-color:rgba(0,0,0,.14);box-shadow:0 0 0 3.5px rgba(0,122,255,.4)}
+.fld.bad{border-color:var(--red);color:#d70015}
+
+/* 【建议｜按钮】原生 push button：白底、0.5px 描边、6px 圆角、高 22px、Title Case */
+.pb{height:22px;padding:0 10px;border:0;border-radius:6px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.18),0 1px 1px rgba(0,0,0,.08);cursor:default;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:all .15s var(--ease)}
+.pb:active{background:#ececec}
+.pb:disabled{opacity:.4}
+.pb.pri{background:var(--blue);color:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.1),0 1px 1px rgba(0,0,0,.1)}
+.pb:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+.spin{width:11px;height:11px;border-radius:50%;border:1.5px solid rgba(0,0,0,.18);border-top-color:rgba(0,0,0,.6);animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--b30);margin-right:6px;vertical-align:1px}
+.dot.g{background:var(--blue)}.dot.a{background:var(--amber)}
+.use{font-size:11px;font-weight:500;color:#1f8f3a;margin-left:8px}
+.off .k,.off .v{color:var(--b40)}
+.rs{align-items:flex-start}
+.rs svg{margin-top:2px}.rs.ok{color:#1f8f3a}.rs.no{color:#d70015}
+.rs .k small{display:block;color:var(--b50);font-size:12px}
+
+.tg{flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px}
+.tok{display:inline-flex;align-items:center;gap:4px;background:var(--track);border-radius:6px;padding:0 8px;height:22px;font-size:12px}
+.tok.lock{background:transparent;color:var(--b40);padding:0 4px 0 0}
+.tok button{border:0;background:none;color:var(--b40);width:16px;height:16px;margin-right:-4px;border-radius:4px;display:flex;align-items:center;justify-content:center}
+.tok button:hover{color:#000;background:rgba(0,0,0,.08)}
+.tok svg{width:9px;height:9px}
+.tg input{flex:1;min-width:150px;border:0;background:none;height:22px;outline:0}
+.tg input::placeholder{color:var(--b30)}
+
+.sw{width:38px;height:22px;border-radius:99px;border:0;background:rgba(0,0,0,.16);position:relative;cursor:default;transition:background .2s var(--ease);flex-shrink:0}
+.sw:after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s var(--ease)}
+.sw[aria-checked=true]{background:var(--blue)}.sw[aria-checked=true]:after{transform:translateX(16px)}
+.sw:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+
+.page{padding-top:4px}
+/* 【建议｜弹出按钮】枚举选择用原生 pop-up button（带上下双箭头），不用下拉列表框 */
+.pu{position:relative}
+.pu select{appearance:none;-webkit-appearance:none;height:22px;min-width:150px;padding:0 26px 0 10px;border:0;border-radius:6px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.18),0 1px 1px rgba(0,0,0,.08);font:inherit;color:var(--ink)}
+.pu select:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+.pu:after{content:"";position:absolute;right:8px;top:50%;width:7px;height:10px;transform:translateY(-50%);pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 10'%3E%3Cpath d='M1 4l2.5-2.5L6 4M1 6l2.5 2.5L6 6' fill='none' stroke='%23555' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+/* 【建议｜MCP 信息行】值用等宽字体靠右，行尾放图标按钮（显示/复制）；复制后图标变对勾 1.5s */
+.mv{font:12px ui-monospace,"SF Mono",Menlo,monospace;color:var(--b50);overflow-wrap:anywhere;text-align:right}
+.ic{width:24px;height:24px;border:0;border-radius:6px;background:none;color:var(--b50);display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .15s var(--ease)}
+.ic:hover{background:rgba(0,0,0,.06);color:#000}
+.ic:focus-visible{box-shadow:0 0 0 3px rgba(0,122,255,.4)}
+/* 【建议｜代码块】高度随内容自适应（原型图里固定高度，下方留出一大片空白）；复制按钮固定在右上 */
+.code{align-items:flex-start;padding:12px 14px}
+.code pre{flex:1;margin:0;font:12px/1.6 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.note{margin-bottom:6px}
+.note .dot{background:var(--amber)}
+.toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,12px);background:rgba(40,40,42,.9);color:#fff;padding:8px 16px;border-radius:99px;font-size:12.5px;opacity:0;pointer-events:none;transition:all .25s var(--ease);backdrop-filter:blur(10px)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (max-width:640px){.side{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="s1" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+<symbol id="s2" viewBox="0 0 24 24"><path d="M5 8l5 4-5 4M12 17h7"/></symbol>
+<symbol id="s3" viewBox="0 0 24 24"><path d="M3 9a14 14 0 0118 0M6 12.5a9.5 9.5 0 0112 0M9 16a5 5 0 016 0"/><circle cx="12" cy="19.2" r=".9"/></symbol>
+<symbol id="s4" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 01-10 0zM12 16v5"/></symbol>
+<symbol id="cp" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 017.5 4H15"/></symbol>
+<symbol id="ey" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="eo" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></symbol>
+<symbol id="cm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="ck" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></symbol>
+<symbol id="xx" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="no" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+</defs></svg>
+
+<div class="win">
+  <aside class="side" aria-label="Settings">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <button class="nav" data-p="general"><span class="t" style="background:linear-gradient(#a0a0a6,#85858b)"><svg class="i"><use href="#s1"/></svg></span>General</button>
+    <button class="nav" data-p="terminal"><span class="t" style="background:linear-gradient(#4a4a4d,#2c2c2e)"><svg class="i"><use href="#s2"/></svg></span>Terminal</button>
+    <button class="nav" data-p="network"><span class="t" style="background:linear-gradient(#3b9bff,#0a6cff)"><svg class="i"><use href="#s3"/></svg></span>Network</button>
+    <button class="nav" data-p="mcp"><span class="t" style="background:linear-gradient(#ffad33,#ff8a00)"><svg class="i"><use href="#s4"/></svg></span>MCP &amp; Integration</button>
+  </aside>
+
+  <section class="pane">
+    <header class="tb" id="tb"><h1 id="ttl"></h1></header>
+    <div class="scroll" id="sc">
+      <div class="page" id="pg-general">
+        <div class="grp"><div class="row"><span class="k" id="ll">Language</span>
+          <div class="seg" id="lang" role="group" aria-labelledby="ll" style="width:200px"><button class="on" data-l="en" type="button" aria-pressed="true">English</button><button data-l="zh" type="button" aria-pressed="false">简体中文</button></div></div></div>
+        <div class="ft">NoTerm uses this language in its windows and menus.</div>
+      </div>
+
+      <div class="page" id="pg-terminal" hidden>
+        <div class="grp"><div class="row"><label class="k" for="term">Terminal</label>
+          <div class="pu"><select id="term"><option>Terminal</option><option>iTerm2</option><option>Warp</option><option>Ghostty</option></select></div></div></div>
+        <div class="ft">Used when you open a service in a terminal. Installed terminals are detected automatically.</div>
+      </div>
+
+      <div class="page" id="pg-network" hidden>
+
+      <div class="grp note" id="note" hidden><div class="row"><span class="k"><span class="dot"></span><span id="notet"></span></span><button class="pb pri" id="rs" type="button">Restart 3 Services</button></div></div>
+
+      <div class="sh">Proxy</div>
+      <div class="grp">
+        <div class="row"><span class="k" id="ml">Mode</span>
+          <div class="seg" id="mode" role="group" aria-labelledby="ml"><button class="on" data-m="auto" type="button" aria-pressed="true">Auto</button><button data-m="direct" type="button" aria-pressed="false">Direct</button><button data-m="custom" type="button" aria-pressed="false">Custom</button></div></div>
+
+        <!-- 【建议｜Auto 来源透明化】列出检测到的来源与优先级，正在用的标 In use -->
+        <div id="p-auto">
+          <div class="row"><span class="k">Terminal environment</span><span class="v">http://127.0.0.1:20501</span></div>
+          <div class="row off"><span class="k">macOS system proxy</span><span class="v">Not set</span></div>
+        </div>
+        <div class="row" id="p-custom" hidden><label class="k" for="url">Address</label><input class="fld" id="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"></div>
+
+        <!-- 【建议｜状态与测试】状态反映当前实际生效的配置；测试结果在组内就近展开，改动后清除 -->
+        <div class="row"><span class="k">Status</span><span class="v" id="now"></span><button class="pb" id="test" type="button">Test Connection</button></div>
+        <div class="row rs" id="res" role="status" hidden></div>
+      </div>
+      <div class="ft" id="ft"></div>
+
+      <div class="sh">Bypass</div>
+      <div class="grp"><div class="row tg" id="tg">
+        <span class="tok lock">localhost</span><span class="tok lock">127.0.0.1</span><span class="tok lock">::1</span>
+        <input id="tagin" placeholder="Add a host or domain" autocomplete="off" spellcheck="false" aria-label="Add bypass address"></div></div>
+      <div class="ft">Requests to these addresses skip the proxy. Local addresses always do, so access checks keep working. Wildcards like *.corp.com are fine.</div>
+
+      <div class="sh">Services</div>
+      <div class="grp"><div class="row"><span class="k" id="swl">Pass proxy to services</span><button class="sw" id="sw" role="switch" aria-checked="true" aria-labelledby="swl" type="button"></button></div></div>
+      <div class="ft">Adds HTTP_PROXY, HTTPS_PROXY and NO_PROXY to every service you start. A service’s own environment variables take priority. Changes apply the next time a service starts.</div>
+    </div>
+      <div class="page" id="pg-mcp" hidden>
+        <div class="sh">MCP info</div>
+        <div class="grp">
+          <div class="row"><span class="k">Port</span><span class="mv" id="port">127.0.0.1:19858</span><button class="ic" data-c="port" type="button" aria-label="Copy port"><svg class="i"><use href="#cp"/></svg></button></div>
+          <div class="row"><span class="k">Access token</span><span class="mv" id="tok"></span><button class="ic" id="eye" type="button" aria-label="Show token"></button><button class="ic" data-c="tok" type="button" aria-label="Copy token"><svg class="i"><use href="#cp"/></svg></button></div>
+        </div>
+        <div class="ft">The MCP server only listens on this computer. Keep the token private.</div>
+
+        <div class="sh">Integration</div>
+        <div class="grp">
+          <div class="row"><span class="k" id="icl">Client</span>
+            <div class="seg" id="cli" role="group" aria-labelledby="icl"><button class="on" data-c="claude" type="button" aria-pressed="true">Claude Code</button><button data-c="codex" type="button" aria-pressed="false">Codex</button><button data-c="cursor" type="button" aria-pressed="false">Cursor</button></div></div>
+          <div class="row code"><pre id="code"></pre><button class="ic" data-c="code" type="button" aria-label="Copy"><svg class="i"><use href="#cp"/></svg></button></div>
+        </div>
+        <div class="ft" id="cft"></div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+var $=function(i){return document.getElementById(i)};
+var mode='auto',custom='',svc=true,tid=0;
+var XI='<svg class="i"><use href="#xx"/></svg>';
+var URLOK=/^(https?|socks5h?):\/\/[^\s\/:]+(:\d{1,5})?\/?$/i;
+var H='Use http://, https:// or socks5://. Press Return or click away to save.';
+
+function toast(t){var e=$('toast');e.textContent=t;e.classList.add('on');setTimeout(function(){e.classList.remove('on')},1800)}
+function host(u){return u.replace(/^[a-z0-9]+:\/\//i,'').replace(/\/$/,'')}
+function changed(force){if(svc||force){$('note').hidden=false;$('notet').textContent=T(svc?'3 running services need a restart to use these changes.':'3 running services keep the old proxy settings until they restart.')}}
+$('sc').addEventListener('scroll',function(){$('tb').classList.toggle('s',this.scrollTop>4)});
+
+function render(){
+  $('p-auto').hidden=mode!=='auto';$('p-custom').hidden=mode!=='custom';
+  var d,t,f;
+  var S=function(a,b){return T('Using {}',a)+'<small>'+T(b)+'</small>'};
+  if(mode==='auto'){d='g';t=S('127.0.0.1:20501','From the terminal environment');f=T('Auto uses the first source it finds, from top to bottom.')}
+  else if(mode==='direct'){d='';t=T('No proxy')+'<small>'+T('Direct connection')+'</small>';f=T('Connections go straight out without a proxy. Choose this if you don’t need one.')}
+  else if(custom){d='g';t=S(host(custom),'Custom');f=T(H)}
+  else{d='a';t=T('No proxy yet')+'<small>'+T('Direct until you save an address')+'</small>';f=T(H)}
+  $('now').innerHTML='<span class="dot '+d+'"></span>'+t;
+  if(!($('url').classList.contains('bad')&&mode==='custom')){$('ft').textContent=f;$('ft').classList.remove('err')}
+  var blocked=mode==='custom'&&!custom;$('test').disabled=blocked;$('test').title=blocked?T('Enter a proxy address first'):'';
+}
+document.querySelectorAll('#mode button').forEach(function(b){b.addEventListener('click',function(){
+  if(mode===b.dataset.m)return;mode=b.dataset.m;
+  document.querySelectorAll('#mode button').forEach(function(x){x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b)});
+  $('res').hidden=true;$('url').classList.remove('bad');render();changed();if(mode==='custom')$('url').focus()})});
+
+function saveUrl(){
+  var v=$('url').value.trim(),i=$('url');
+  if(!v){custom='';i.classList.remove('bad');render();return}
+  if(!URLOK.test(v)){i.classList.add('bad');$('ft').textContent=T('Enter a full address, like http://127.0.0.1:7890');$('ft').classList.add('err');return}
+  i.classList.remove('bad');
+  if(v!==custom){custom=v;$('res').hidden=true;changed()}
+  render();
+}
+$('url').addEventListener('blur',saveUrl);
+$('url').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();saveUrl();this.blur()}});
+
+$('test').addEventListener('click',function(){
+  var b=$('test'),r=$('res');if(b.disabled)return;
+  b.disabled=true;b.innerHTML='<span class="spin"></span>'+T('Testing…');r.hidden=true;var my=++tid;
+  setTimeout(function(){
+    if(my!==tid)return;b.disabled=false;b.textContent=T('Test Connection');
+    var bad=mode==='custom'&&/bad|:0$/.test(custom);r.hidden=false;
+    if(bad){r.className='row rs no';r.innerHTML='<svg class="i"><use href="#no"/></svg><span class="k">'+T('Couldn’t reach the proxy')+'<small>'+T('Connection refused at {}. Is your proxy app running?',host(custom))+'</small></span>'}
+    else{var d=mode==='direct',h=mode==='auto'?'127.0.0.1:20501':host(custom);
+      r.className='row rs ok';r.innerHTML='<svg class="i"><use href="#ck"/></svg><span class="k">'+(d?T('Internet reachable'):T('Connected through {}',h))+'<small>'+T('{} ms · just now',d?94:182)+'</small></span>'}
+  },1100);
+});
+
+$('tagin').addEventListener('keydown',function(e){
+  var el=this;
+  if(e.key==='Enter'){e.preventDefault();var v=el.value.trim().replace(/,$/,'');if(!v||/\s/.test(v))return;
+    var dup=[].some.call(document.querySelectorAll('#tg .tok'),function(t){return t.firstChild.textContent===v});
+    if(!dup){var s=document.createElement('span');s.className='tok';s.innerHTML=v.replace(/</g,'&lt;')+'<button type="button" aria-label="Remove '+v.replace(/"/g,'')+'">'+XI+'</button>';$('tg').insertBefore(s,el);changed()}
+    el.value=''}
+  else if(e.key==='Backspace'&&!el.value){var u=$('tg').querySelectorAll('.tok:not(.lock)');if(u.length){u[u.length-1].remove();changed()}}});
+$('tg').addEventListener('click',function(e){var b=e.target.closest('.tok button');if(b){b.parentNode.remove();changed()}});
+
+$('sw').addEventListener('click',function(){svc=!svc;this.setAttribute('aria-checked',svc);changed(true)});
+$('rs').addEventListener('click',function(){$('note').hidden=true;toast(T('Restarting 3 services…'))});
+
+/* ===== i18n: 静态文字用文本节点匹配，动态文字走 T() ===== */
+var lang='en',cur='general',nodes=[];
+var ZH={'General':'通用','Terminal':'终端','Network':'网络','MCP & Integration':'MCP 与集成','Language':'语言',
+'NoTerm uses this language in its windows and menus.':'NoTerm 的窗口和菜单将使用此语言。',
+'Used when you open a service in a terminal. Installed terminals are detected automatically.':'在终端中打开服务时使用。会自动检测已安装的终端。',
+'Proxy':'代理','Mode':'模式','Auto':'自动','Direct':'直连','Custom':'自定义','Terminal environment':'终端环境变量','In use':'使用中','macOS system proxy':'macOS 系统代理','Not set':'未设置','Address':'地址','Status':'状态','Test Connection':'测试连接','Bypass':'绕过','Services':'服务','Pass proxy to services':'将代理传递给服务','Restart 3 Services':'重启 3 个服务',
+'Requests to these addresses skip the proxy. Local addresses always do, so access checks keep working. Wildcards like *.corp.com are fine.':'访问这些地址时不经过代理。本机地址始终绕过，因此访问检查不受影响。支持 *.corp.com 这样的通配符。',
+'Adds HTTP_PROXY, HTTPS_PROXY and NO_PROXY to every service you start. A service’s own environment variables take priority. Changes apply the next time a service starts.':'为你启动的每个服务添加 HTTP_PROXY、HTTPS_PROXY 和 NO_PROXY。服务自己的环境变量优先。更改在服务下次启动时生效。',
+'Add a host or domain':'添加主机或域名','Using {}':'正在使用 {}','From the terminal environment':'来自终端环境变量','No proxy':'未使用代理','Direct connection':'直接连接','Custom ':'自定义',
+'No proxy yet':'尚未设置代理','Direct until you save an address':'保存地址前直接连接',
+'Auto uses the first source it finds, from top to bottom.':'自动模式会按从上到下的顺序使用找到的第一个来源。',
+'Connections go straight out without a proxy. Choose this if you don’t need one.':'连接将不经代理直接发出。不需要代理时选择此项。',
+'Use http://, https:// or socks5://. Press Return or click away to save.':'使用 http://、https:// 或 socks5://。按回车或点击别处即可保存。',
+'Enter a full address, like http://127.0.0.1:7890':'请输入完整地址，例如 http://127.0.0.1:7890','Enter a proxy address first':'请先输入代理地址',
+'3 running services need a restart to use these changes.':'3 个运行中的服务需要重启才能使用这些更改。',
+'3 running services keep the old proxy settings until they restart.':'3 个运行中的服务在重启前仍使用旧的代理设置。',
+'Testing…':'测试中…','Couldn’t reach the proxy':'无法连接代理','Connection refused at {}. Is your proxy app running?':'{} 拒绝了连接。代理软件是否已运行？',
+'Internet reachable':'网络可达','Connected through {}':'已通过 {} 连接','{} ms · just now':'{} 毫秒 · 刚刚','Restarting 3 services…':'正在重启 3 个服务…',
+'MCP info':'MCP 信息','Port':'端口','Access token':'访问令牌','Integration':'集成','Client':'客户端',
+'The MCP server only listens on this computer. Keep the token private.':'MCP 服务仅在本机监听。请妥善保管令牌。',
+'Run this in any terminal, then restart Claude Code.':'在任意终端中运行此命令，然后重启 Claude Code。',
+'Add this to ~/.codex/config.toml, then restart Codex.':'将其添加到 ~/.codex/config.toml，然后重启 Codex。',
+'Add this to ~/.cursor/mcp.json, then reload Cursor.':'将其添加到 ~/.cursor/mcp.json，然后重新加载 Cursor。'};
+ZH.Custom='自定义';delete ZH['Custom '];
+function T(k,a){var s=(lang==='zh'&&ZH[k])||k;return s.replace('{}',a==null?'':a)}
+(function(){var w=document.createTreeWalker(document.querySelector('.win'),NodeFilter.SHOW_TEXT),n;
+  while(n=w.nextNode()){var t=n.nodeValue.trim();if(t&&ZH[t])nodes.push({n:n,en:n.nodeValue,k:t})}})();
+
+var PG={general:'General',terminal:'Terminal',network:'Network',mcp:'MCP & Integration'};
+function go(p){cur=p;
+  Object.keys(PG).forEach(function(k){$('pg-'+k).hidden=k!==p});
+  document.querySelectorAll('.nav').forEach(function(b){var on=b.dataset.p===p;b.classList.toggle('on',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+  $('ttl').textContent=T(PG[p]);$('sc').scrollTop=0;$('tb').classList.remove('s')}
+document.querySelectorAll('.nav').forEach(function(b){b.addEventListener('click',function(){go(b.dataset.p)})});
+
+function applyLang(){
+  nodes.forEach(function(o){o.n.nodeValue=lang==='zh'?o.en.replace(o.k,ZH[o.k]):o.en});
+  document.documentElement.lang=lang==='zh'?'zh-CN':'en';
+  $('tagin').placeholder=T('Add a host or domain');
+  if(!$('test').querySelector('.spin'))$('test').textContent=T('Test Connection');
+  $('res').hidden=true;if(!$('note').hidden)changed(true);
+  render();showCl();$('ttl').textContent=T(PG[cur]);
+}
+document.querySelectorAll('#lang button').forEach(function(b){b.addEventListener('click',function(){
+  lang=b.dataset.l;document.querySelectorAll('#lang button').forEach(function(x){x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b)});applyLang()})});
+
+/* ===== MCP ===== */
+var TOKEN='aa4654e1c07d93fa58b26c4e1d7f09b482',shown=false;
+var CPI='<svg class="i"><use href="#cp"/></svg>',CKI='<svg class="i"><use href="#cm"/></svg>';
+function tok(){$('tok').textContent=shown?TOKEN:TOKEN.slice(0,6)+'…'+TOKEN.slice(-4);
+  $('eye').innerHTML='<svg class="i"><use href="#'+(shown?'ey':'eo')+'"/></svg>';$('eye').setAttribute('aria-label',shown?'Hide token':'Show token')}
+$('eye').addEventListener('click',function(){shown=!shown;tok()});
+function copied(b,t){try{navigator.clipboard.writeText(t).catch(function(){})}catch(e){}
+  b.innerHTML=CKI;b.style.color='#1f8f3a';setTimeout(function(){b.innerHTML=CPI;b.style.color=''},1500)}
+document.querySelectorAll('.ic[data-c]').forEach(function(b){b.addEventListener('click',function(){
+  var c=b.dataset.c;copied(b,c==='code'?$('code').textContent:c==='tok'?TOKEN:$(c).textContent)})});
+var P='/Users/you/Library/Application Support/run.noterm.desktop/bin/noterm-mcp',cl='claude';
+var CL={claude:{c:'claude mcp add noterm -- "'+P+'"',f:'Run this in any terminal, then restart Claude Code.'},
+ codex:{c:'[mcp_servers.noterm]\ncommand = "'+P+'"',f:'Add this to ~/.codex/config.toml, then restart Codex.'},
+ cursor:{c:'{\n  "mcpServers": {\n    "noterm": {\n      "command": "'+P+'"\n    }\n  }\n}',f:'Add this to ~/.cursor/mcp.json, then reload Cursor.'}};
+function showCl(){$('code').textContent=CL[cl].c;$('cft').textContent=T(CL[cl].f)}
+document.querySelectorAll('#cli button').forEach(function(b){b.addEventListener('click',function(){
+  cl=b.dataset.c;document.querySelectorAll('#cli button').forEach(function(x){x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b)});showCl()})});
+tok();
+render();showCl();go('general');
+</script>

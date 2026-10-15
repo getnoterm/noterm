@@ -1229,6 +1229,34 @@ impl Engine {
         result
     }
 
+    /// 批量重启当前运行中的服务（设置 → 网络「重启 N 个服务」）：
+    /// 逐个串行（并发重启会同时打满 CPU/端口竞争，串行也最贴近用户逐个
+    /// 手点的语义）。返回 (成功数, 失败的 (名称, 错误))；未运行返回 0。
+    pub async fn restart_running(&self, by: Actor) -> (usize, Vec<(String, String)>) {
+        let running: Vec<(String, String)> = {
+            let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            let order = self.order.lock().unwrap_or_else(|e| e.into_inner());
+            order
+                .iter()
+                .filter_map(|id| {
+                    let m = map.get(id)?;
+                    let cfg = m.config.lock().unwrap_or_else(|e| e.into_inner());
+                    matches!(m.current_state().status, ServiceStatus::Running)
+                        .then(|| (id.clone(), cfg.name.clone()))
+                })
+                .collect()
+        };
+        let mut ok = 0;
+        let mut failed = Vec::new();
+        for (id, name) in running {
+            match self.restart(&id, by).await {
+                Ok(_) => ok += 1,
+                Err(e) => failed.push((name, e.to_string())),
+            }
+        }
+        (ok, failed)
+    }
+
     /// 不进时间线的启动（restart 内部、自动重启路径经 run_metrics_watch 的
     /// 状态翻转另有归因策略时使用）
     async fn start_raw(&self, id: &str) -> EngineResult<crate::types::ServiceState> {

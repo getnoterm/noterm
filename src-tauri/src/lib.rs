@@ -398,50 +398,73 @@ fn get_locale(state: tauri::State<'_, Mutex<AppState>>) -> String {
 
 // ---------- 网络代理（设置 → 网络；0.9.2） ----------
 
-/// 设置页网络分区的视图：当前模式 + Auto 档的生效来源/地址（已抹凭据）。
-/// 展示地址只做诊断参考，不回传凭据（铁律：token 只进进程环境）
+/// 设置页网络分区的视图：完整配置 + 生效来源/地址（已抹凭据）+ Auto 档
+/// 两个来源各自的检出结果（透明化行）。展示地址只做诊断参考，不回传
+/// 凭据（铁律：token 只进进程环境）
 #[derive(serde::Serialize)]
 struct NetworkSettingsView {
-    mode: noterm_engine::ProxyMode,
+    config: noterm_engine::proxy::NetworkConfig,
     effective_source: noterm_engine::ProxySource,
     effective_address: Option<String>,
+    /// Auto 透明化：终端环境变量 / macOS 系统代理各自检出的地址（None=未设置）
+    auto_shell: Option<String>,
+    auto_system: Option<String>,
 }
 
 #[tauri::command]
 async fn get_network_settings() -> CmdResult<NetworkSettingsView> {
-    let mode = noterm_engine::proxy::current_mode();
-    let resolved = noterm_engine::proxy::resolve(&mode).await;
+    let config = noterm_engine::proxy::current_config();
+    let resolved = noterm_engine::proxy::resolve(&config.mode).await;
+    let (auto_shell, auto_system) = noterm_engine::proxy::auto_sources().await;
     Ok(NetworkSettingsView {
-        mode,
+        config,
         effective_source: resolved.source,
         effective_address: resolved.display_address(),
+        auto_shell,
+        auto_system,
     })
 }
 
-/// 保存代理模式：校验 → 持久化 network.json → 引擎全局即时生效（后续
-/// spawn 与版本检测即用新值，registry 客户端按签名热重建）→ 广播事件。
-/// 事件当前无接收者消费，为多窗口/主窗口未来展示预留
+/// 保存网络配置（模式/绕过列表/服务开关）：校验 → 规整 → 持久化
+/// network.json → 引擎全局即时生效（后续 spawn 与版本检测即用新值，
+/// registry 客户端按签名热重建）→ 广播事件
 #[tauri::command]
 async fn set_network_settings(
     app: tauri::AppHandle,
-    mode: noterm_engine::ProxyMode,
+    config: noterm_engine::proxy::NetworkConfig,
 ) -> CmdResult<()> {
-    if let noterm_engine::ProxyMode::Custom { url } = &mode
+    if let noterm_engine::ProxyMode::Custom { url } = &config.mode
         && !noterm_engine::proxy::looks_like_proxy_url(url)
     {
         return Err(CmdError::raw(
             "代理地址需以 http://、https:// 或 socks5:// 开头",
         ));
     }
+    // 绕过条目规整：去空白、拒含逗号/空格的条目（列表本身以逗号拼接进
+    // no_proxy，条目内出现逗号会劈出假条目）、去重
+    let mut bypass: Vec<String> = Vec::new();
+    for entry in &config.bypass {
+        let e = entry.trim();
+        if e.is_empty() {
+            continue;
+        }
+        if e.contains(',') || e.chars().any(char::is_whitespace) {
+            return Err(CmdError::raw(format!("绕过地址不能包含空格或逗号：{e}")));
+        }
+        if !bypass.iter().any(|x| x == e) {
+            bypass.push(e.to_string());
+        }
+    }
+    let config = noterm_engine::proxy::NetworkConfig { bypass, ..config };
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|e| CmdError::raw(e.to_string()))?;
-    let json = serde_json::to_string(&mode).map_err(|e| CmdError::raw(e.to_string()))?;
+    let json = serde_json::to_string(&config).map_err(|e| CmdError::raw(e.to_string()))?;
     std::fs::write(data_dir.join("network.json"), json)
         .map_err(|e| CmdError::raw(e.to_string()))?;
-    noterm_engine::proxy::set_mode(mode.clone());
-    let _ = app.emit("network-changed", &mode);
+    noterm_engine::proxy::set_config(config.clone());
+    let _ = app.emit("network-changed", &config);
     Ok(())
 }
 
@@ -469,6 +492,22 @@ async fn test_proxy(mode: noterm_engine::ProxyMode) -> CmdResult<ProxyTestResult
             detail: Some(e),
         }),
     }
+}
+
+/// 批量重启运行中的服务（网络设置变更后「重启 N 个服务」一键应用）
+#[derive(serde::Serialize)]
+struct RestartRunningResult {
+    ok_count: usize,
+    failed: Vec<(String, String)>,
+}
+
+#[tauri::command]
+async fn restart_running_services(
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> CmdResult<RestartRunningResult> {
+    let engine = engine_of(&state);
+    let (ok_count, failed) = engine.restart_running(noterm_engine::Actor::Gui).await;
+    Ok(RestartRunningResult { ok_count, failed })
 }
 
 /// 某工具最近一次动作的输出留档（详情页「动作输出」卡冷开时补齐）
@@ -709,14 +748,17 @@ pub fn run() {
                 .map(|t| terminal::normalize(t.trim()))
                 .unwrap_or_else(|_| "Terminal".to_string());
 
-            // 网络代理模式（设置 → 网络）：恢复到引擎全局——后台扫描/版本
-            // 检测/CLI 动作都读它；缺省 Auto（终端环境语义）。畸形存档
-            // （手改 network.json）serde 失败回落默认，不阻断启动
-            if let Some(mode) = std::fs::read_to_string(data_dir.join("network.json"))
+            // 网络代理配置（设置 → 网络）：恢复到引擎全局——后台扫描/版本
+            // 检测/CLI 动作/服务代理注入都读它；缺省 Auto（终端环境语义）。
+            // 旧档（仅 mode 一个字段）靠新字段的 serde 默认值自然兼容；
+            // 畸形存档（手改 network.json）serde 失败回落默认，不阻断启动
+            if let Some(config) = std::fs::read_to_string(data_dir.join("network.json"))
                 .ok()
-                .and_then(|text| serde_json::from_str::<noterm_engine::ProxyMode>(&text).ok())
+                .and_then(|text| {
+                    serde_json::from_str::<noterm_engine::proxy::NetworkConfig>(&text).ok()
+                })
             {
-                noterm_engine::proxy::set_mode(mode);
+                noterm_engine::proxy::set_config(config);
             }
 
             // 退出清理与托盘事件循环仍需引用引擎：manage 前先克隆 Arc
@@ -1129,6 +1171,7 @@ pub fn run() {
             get_network_settings,
             set_network_settings,
             test_proxy,
+            restart_running_services,
             terminal_list,
             terminal_open,
             terminal_set_default,

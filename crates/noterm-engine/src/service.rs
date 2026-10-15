@@ -619,8 +619,16 @@ async fn launch_session(
         // 双击启动的 GUI 继承的是 launchd 窄 PATH：显式注入用户 shell 的权威
         // PATH（见 shellenv），npm/cargo 等才与终端行为一致；用户自配 PATH
         // 在其后追加、可覆盖注入值
-        .env("PATH", crate::shellenv::shell_path().await)
-        .envs(&cfg.env)
+        .env("PATH", crate::shellenv::shell_path().await);
+    // 「将代理传递给服务」（设置 → 网络）：登录 shell 只吃 .zprofile 级
+    // rc，.zshrc 里的代理注入（星际之门式）到不了服务进程——开关开启时
+    // 补齐代理三件套（含绕过列表），服务自配 env 在其后、可覆盖
+    if crate::proxy::current_config().pass_to_services {
+        for (k, v) in crate::proxy::child_env_vars().await {
+            cmd.env(k, v);
+        }
+    }
+    cmd.envs(&cfg.env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

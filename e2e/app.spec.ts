@@ -666,20 +666,20 @@ test.describe("设置：独立窗口", () => {
     const settings = await app.page.context().newPage()
     settings.on("pageerror", (err) => console.error(`[settings pageerror] ${err.message}`))
     // 视口 = tauri.conf 的设置窗口默认尺寸（真窗口观感对齐；改 conf 尺寸须同步）
-    await settings.setViewportSize({ width: 680, height: 560 })
+    await settings.setViewportSize({ width: 720, height: 560 })
     await settings.goto("/settings.html")
 
-    // 三个 pane（通用/终端/AI 接入）；默认落通用
+    // 四 pane（通用/终端/网络/AI 接入）；默认落通用（分组表单语言）
     const nav = settings.locator('[data-parity="settings-sidebar"]')
     await expect(nav.getByRole("button", { name: "终端", exact: true })).toBeVisible()
-    await expect(settings.getByText("语言 / Language")).toBeVisible()
+    await expect(settings.getByText("语言", { exact: true })).toBeVisible()
 
-    // 终端 pane：下拉默认值回填 + 切换即持久化（invoked 记录在本页 mock）
+    // 终端 pane：pop-up 默认值回填 + 切换即持久化（invoked 记录在本页 mock）
     await nav.getByRole("button", { name: "终端", exact: true }).click()
     const select = settings.locator("select")
     await expect(select).toBeVisible()
-    // ⓘ 说明在场（设计语言：说明走 tip 不走标题下长文案）
-    await expect(settings.locator(".nt-tip")).toHaveCount(1)
+    // 组下说明文字在场（原型：说明走组下 footer，不走 ⓘ tip）
+    await expect(settings.locator(".set-ft").first()).toBeVisible()
     await expect(select).toHaveValue("Terminal")
     await select.selectOption("iTerm")
     await expect
@@ -707,12 +707,12 @@ test.describe("设置：独立窗口", () => {
       .toHaveLength(1)
   })
 
-  // 网络 pane（0.9.2 代理设置）：懒加载契约 + 三态分段 + 生效来源行 +
-  // 测试连接就地反馈；mock 的 invoked 记录在本页 context
-  test("网络 pane：三态代理分段 + 生效来源行 + 测试连接反馈", async ({ app }) => {
+  // 网络 pane（0.9.2 原生 grouped form 重构）：懒加载契约 + 来源透明化行 +
+  // 状态行 + 测试连接就地反馈 + 绕过列表编辑；mock 的 invoked 记录在本页 context
+  test("网络 pane：来源透明化 + 状态行 + 测试连接 + 绕过编辑器", async ({ app }) => {
     const settings = await app.page.context().newPage()
     settings.on("pageerror", (err) => console.error(`[settings pageerror] ${err.message}`))
-    await settings.setViewportSize({ width: 680, height: 560 })
+    await settings.setViewportSize({ width: 720, height: 560 })
     await settings.goto("/settings.html")
 
     const invoked = () =>
@@ -726,32 +726,43 @@ test.describe("设置：独立窗口", () => {
       )
 
     // 懒加载：默认通用 pane 不拉网络设置
-    await settings.getByText("语言 / Language").waitFor()
+    await settings.getByText("语言", { exact: true }).waitFor()
     expect((await invoked()).filter((x) => x.cmd === "get_network_settings")).toHaveLength(0)
 
     const nav = settings.locator('[data-parity="settings-sidebar"]')
     await nav.getByRole("button", { name: "网络", exact: true }).click()
-    // 激活即拉设置；生效来源行渲染（mock：shell 环境 + 抹凭据地址）
+    // 激活即拉设置；来源透明化两行渲染（mock：shell 检出 / 系统代理未设置）
     await expect
       .poll(() => invoked().then((xs) => xs.filter((x) => x.cmd === "get_network_settings").length))
       .toBe(1)
-    await expect(settings.getByText("当前：", { exact: false })).toBeVisible()
-    await expect(settings.getByText("经终端环境代理 http://127.0.0.1:20501")).toBeVisible()
-    // ⓘ 说明在场；三态分段在场（默认自动）
-    await expect(settings.locator(".nt-tip")).toHaveCount(1)
+    await expect(settings.getByText("终端环境变量", { exact: true })).toBeVisible()
+    await expect(settings.getByText("127.0.0.1:20501", { exact: true })).toBeVisible()
+    await expect(settings.getByText("未设置", { exact: true })).toBeVisible()
+    // 状态行：正在使用 + 来源小字；三态分段在场（默认自动）
+    await expect(settings.getByText("正在使用 127.0.0.1:20501")).toBeVisible()
     await expect(settings.getByRole("button", { name: "自动", exact: true })).toBeVisible()
 
-    // 测试连接：结果就地反馈（mock 42ms）
+    // 测试连接：结果行就地展开（mock 42ms）
     await settings.getByRole("button", { name: "测试连接" }).click()
-    await expect(settings.getByText("连通 · 42 毫秒")).toBeVisible()
+    await expect(settings.getByText("已通过 127.0.0.1:20501 连接")).toBeVisible()
 
-    // 切直接连接即保存
-    await settings.getByRole("button", { name: "直接连接", exact: true }).click()
+    // 绕过列表：锁定三项在场；Enter 添加即保存
+    await expect(settings.getByText("localhost")).toBeVisible()
+    const bypassInput = settings.getByLabel("添加主机或域名")
+    await bypassInput.fill("*.corp.com")
+    await bypassInput.press("Enter")
     await expect
       .poll(() => invoked().then((xs) => xs.filter((x) => x.cmd === "set_network_settings").length))
       .toBe(1)
 
-    // 网络态截图基准（§7 清单：新分区截图锚定视觉）
+    // 服务开关在场（默认关）；切换即保存
+    await settings.getByRole("switch").click()
+    await expect
+      .poll(() => invoked().then((xs) => xs.filter((x) => x.cmd === "set_network_settings").length))
+      .toBe(2)
+
+    // 网络态截图基准（§7 清单：新分区截图锚定视觉）——切回自动态拍摄
+    await settings.getByRole("button", { name: "自动", exact: true }).click()
     await expect(settings).toHaveScreenshot("settings-network.png")
     await settings.close()
   })

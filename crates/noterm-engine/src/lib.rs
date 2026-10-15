@@ -27,7 +27,7 @@ pub use error::{EngineError, EngineResult};
 pub use logfile::LogPersistor;
 pub use manifest::DetectedCommand;
 pub use metrics::{Actor, AuditEvent, LiveDetail, MetricsSample, ProbeRecord, ProcRow};
-pub use proxy::{ProxyMode, ProxySource, ResolvedProxy};
+pub use proxy::{NetworkConfig, ProxyMode, ProxySource, ResolvedProxy};
 pub use ring::RingBuffer;
 pub use service::DEFAULT_STOP_GRACE_MS;
 pub use stacks::StackInfo;
