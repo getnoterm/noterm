@@ -832,4 +832,36 @@ mod tests {
         apply_bypass(&mut direct, &["x.com".into()]);
         assert_eq!(direct.no_proxy, None);
     }
+
+    /// 新档往返稳定（serde flatten + 内部 tag 组合的回归锚点）：序列化
+    /// （set_network_settings 的落盘形态）→ 反序列化（启动恢复）逐字段相等，
+    /// 且键序 = 声明序（mode 在前，绕过/开关随后）
+    #[test]
+    fn network_config_round_trips_through_json() {
+        let cfg = NetworkConfig {
+            mode: ProxyMode::Custom {
+                url: "http://127.0.0.1:7890".into(),
+            },
+            bypass: vec!["*.corp.com".into(), "corp.internal".into()],
+            pass_to_services: true,
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(
+            json,
+            r#"{"mode":"custom","url":"http://127.0.0.1:7890","bypass":["*.corp.com","corp.internal"],"pass_to_services":true}"#
+        );
+        let back: NetworkConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cfg);
+
+        // Auto/Direct（无附加字段）两形态同样往返
+        for mode in [ProxyMode::Auto, ProxyMode::Direct] {
+            let cfg = NetworkConfig {
+                mode,
+                ..Default::default()
+            };
+            let back: NetworkConfig =
+                serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(back, cfg);
+        }
+    }
 }

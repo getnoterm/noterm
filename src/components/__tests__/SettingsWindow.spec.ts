@@ -174,6 +174,69 @@ describe("SettingsWindow 独立窗口", () => {
     expect(wrapper.text()).not.toContain(t("settings.noteNeedRestart", { n: 2 }))
   })
 
+  it("网络 pane：绕过条目移除（× / Backspace）即持久化", async () => {
+    const wrapper = mount(SettingsWindow)
+    await flushPromises()
+    await paneButton(wrapper, t("settings.paneNetwork")).trigger("click")
+    await flushPromises()
+    const bypassInput = wrapper.find<HTMLInputElement>(
+      `input[aria-label="${t("settings.bypassAdd")}"]`,
+    )
+    // × 移除：aria-label 锚定，不依赖 DOM 顺序；移除即保存
+    await bypassInput.setValue("*.corp.com")
+    await bypassInput.trigger("keydown", { key: "Enter" })
+    await flushPromises()
+    await wrapper
+      .find(`button[aria-label="${t("settings.bypassRemove", { host: "*.corp.com" })}"]`)
+      .trigger("click")
+    await flushPromises()
+    expect(api.networkSet).toHaveBeenLastCalledWith(expect.objectContaining({ bypass: [] }))
+    // tag 随之消失（移除按钮不复存在；正文含通配符示例，不能按文本断言）
+    expect(
+      wrapper
+        .find(`button[aria-label="${t("settings.bypassRemove", { host: "*.corp.com" })}"]`)
+        .exists(),
+    ).toBe(false)
+
+    // Backspace 空输入删末位：两条进一条出，剩前面的
+    await bypassInput.setValue("a.test")
+    await bypassInput.trigger("keydown", { key: "Enter" })
+    await bypassInput.setValue("b.test")
+    await bypassInput.trigger("keydown", { key: "Enter" })
+    await flushPromises()
+    await bypassInput.setValue("")
+    await bypassInput.trigger("keydown", { key: "Backspace" })
+    await flushPromises()
+    expect(api.networkSet).toHaveBeenLastCalledWith(expect.objectContaining({ bypass: ["a.test"] }))
+    expect(wrapper.text()).not.toContain("b.test")
+  })
+
+  it("网络 pane：custom 地址未提交时其余字段照存、模式保持盘上值", async () => {
+    const wrapper = mount(SettingsWindow)
+    await flushPromises()
+    await paneButton(wrapper, t("settings.paneNetwork")).trigger("click")
+    await flushPromises()
+    // 切到自定义（地址未填）：不落盘（Rust 会拒空地址）
+    const seg = wrapper.find(`div[aria-label="${t("settings.mode")}"]`)
+    const customBtn = seg.findAll("button").find((b) => b.text() === t("settings.proxyCustom"))
+    if (!customBtn) throw new Error("自定义段未渲染")
+    await customBtn.trigger("click")
+    await flushPromises()
+    expect(api.networkSet).not.toHaveBeenCalled()
+
+    // 地址未提交时添加绕过：模式保持盘上值（auto），绕过照存——
+    // 不得把待有效的 Custom 发去被地址校验整体拒绝
+    const bypassInput = wrapper.find<HTMLInputElement>(
+      `input[aria-label="${t("settings.bypassAdd")}"]`,
+    )
+    await bypassInput.setValue("x.test")
+    await bypassInput.trigger("keydown", { key: "Enter" })
+    await flushPromises()
+    expect(api.networkSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: "auto", bypass: ["x.test"] }),
+    )
+  })
+
   it("AI 接入 pane：MCP 行式信息 + 片段随客户端切换（组下说明跟随）", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()

@@ -33,7 +33,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import SegGroup from "@/components/SegGroup.vue"
-import { api, type NetworkSettings, type ProxyTestResult, type TerminalApp } from "@/lib/commands"
+import {
+  api,
+  type NetworkSettings,
+  type ProxyMode,
+  type ProxyTestResult,
+  type TerminalApp,
+} from "@/lib/commands"
 import { type Locale, locale, setLocale, t, tError } from "@/lib/i18n"
 import type { McpInfo } from "@/lib/types"
 
@@ -158,6 +164,10 @@ const bypassModel = ref<string[]>([])
 const bypassInput = ref("")
 const svcModel = ref(false)
 const runningCount = ref(0)
+/** 盘上已落盘的模式（persistNetwork 的 custom 待有效兜底）：地址未提交时
+ *  绕过/开关等其余字段照存、模式保持上次保存值——否则把待有效的 Custom
+ *  发过去会被 Rust 的地址校验整体拒绝，其他字段的保存全部落空 */
+const savedMode = ref<ProxyMode>({ mode: "auto" })
 /** 变更后的重启提示：null=无；need=需要重启应用新配置；keep=关闭开关，
  *  运行中的服务重启前仍带旧代理环境 */
 const noteKind = ref<"need" | "keep" | null>(null)
@@ -175,6 +185,9 @@ async function loadNetwork() {
     const s = await api.networkSettings()
     network.value = s
     proxyKind.value = s.config.mode
+    // config.mode 是字面量联合（NetworkConfig 交集形态），显式构造盘上模式对象
+    savedMode.value =
+      s.config.mode === "custom" ? { mode: "custom", url: s.config.url } : { mode: s.config.mode }
     if (s.config.mode === "custom") customUrl.value = s.config.url
     bypassModel.value = [...s.config.bypass]
     svcModel.value = s.config.pass_to_services
@@ -235,11 +248,15 @@ const proxyFooter = computed(() => {
   return { err: false, text: t("settings.proxyFtHelp") }
 })
 
-/** 保存当前本地态（模式/绕过/服务开关一并落盘；扁平形态见 NetworkConfig） */
+/** 保存当前本地态（模式/绕过/服务开关一并落盘；扁平形态见 NetworkConfig）。
+ *  custom 地址未提交（空/畸形）时模式保持盘上值——「空地址不落盘」契约的
+ *  另一半，绕过/开关的保存不能被地址校验连带拒绝 */
 async function persistNetwork() {
   const mode =
     proxyKind.value === "custom"
-      ? { mode: "custom" as const, url: customUrl.value.trim() }
+      ? isValidProxyUrl(customUrl.value)
+        ? { mode: "custom" as const, url: customUrl.value.trim() }
+        : savedMode.value
       : { mode: proxyKind.value }
   const config = {
     ...mode,
@@ -248,6 +265,7 @@ async function persistNetwork() {
   }
   try {
     await api.networkSet(config)
+    savedMode.value = mode
   } catch (e) {
     showToast(tError(e))
   }
@@ -649,7 +667,7 @@ onBeforeUnmount(() => {
                 <span class="set-k">
                   {{
                     testRes.ok
-                      ? proxyKind === "direct"
+                      ? proxyKind === "direct" || !testHost
                         ? t("settings.reachDirect")
                         : t("settings.connVia", { host: testHost })
                       : t("settings.cantReach")
