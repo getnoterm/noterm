@@ -3,7 +3,7 @@
 本文件记录 NoTerm 的对外可见变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [0.9.2] — 待发布
+## [0.9.2] — 2026-10-16
 
 ### 新增
 
