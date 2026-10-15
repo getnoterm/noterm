@@ -505,9 +505,9 @@ onBeforeUnmount(() => {
         >
           <h1 class="text-[15px] font-semibold text-ink">{{ paneTitle }}</h1>
         </header>
-        <div ref="scrollEl" class="min-h-0 flex-1 overflow-y-auto pb-6" @scroll="onScroll">
+        <div ref="scrollEl" class="min-h-0 flex-1 overflow-y-auto px-5 pb-6" @scroll="onScroll">
           <!-- 通用 -->
-          <div v-if="activePane === 'general'" class="pt-1">
+          <div v-if="activePane === 'general'" class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-grp">
               <div class="set-row">
                 <span class="set-k" id="locale-label">{{ t("settings.language") }}</span>
@@ -524,7 +524,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 终端 -->
-          <div v-else-if="activePane === 'terminal'" class="pt-1">
+          <div v-else-if="activePane === 'terminal'" class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-grp">
               <div class="set-row">
                 <label class="set-k" for="terminal-select">{{ t("settings.terminal") }}</label>
@@ -550,7 +550,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 网络 -->
-          <div v-else-if="activePane === 'network'" class="pt-1">
+          <div v-else-if="activePane === 'network'" class="mx-auto w-full max-w-[560px] pt-1">
             <!-- 变更提示：有运行中服务时的「重启 N 个」就地行动条 -->
             <div v-if="noteKind" class="set-grp set-note mb-3">
               <div class="set-row">
@@ -705,7 +705,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- AI 接入 -->
-          <div v-else class="pt-1">
+          <div v-else class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-sh">{{ t("settings.mcpInfo") }}</div>
             <div class="set-grp">
               <p v-if="loadError" class="set-row text-[12px] text-status-error-deep">
@@ -773,7 +773,9 @@ onBeforeUnmount(() => {
                   />
                 </div>
                 <div class="set-row set-code relative">
-                  <pre class="flex-1 whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-ink select-text">{{ snippet }}</pre>
+                  <!-- pr-10 给右上角悬浮的复制按钮让位：路径长文本换行到首行
+                       尾部时不能钻到按钮底下（真机 720 窗口实测重叠） -->
+                  <pre class="flex-1 overflow-x-hidden pr-10 font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text">{{ snippet }}</pre>
                   <button
                     type="button"
                     class="set-ic focus-ring absolute top-2.5 right-2.5"
@@ -970,7 +972,9 @@ onBeforeUnmount(() => {
 /* ===== 原生 pop-up button（终端选择） ===== */
 .set-pu select {
   height: 22px;
-  min-width: 180px;
+  /* 原型值 150px：自适应内容即可，拉满会和标签间出现大段空白 */
+  min-width: 150px;
+  max-width: 240px;
   border: 0;
   border-radius: 6px;
   background: var(--nt-bg-card);
