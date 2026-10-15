@@ -529,11 +529,14 @@ onBeforeUnmount(() => {
             <div class="set-grp">
               <div class="set-row">
                 <label class="set-k" for="terminal-select">{{ t("settings.terminal") }}</label>
-                <div class="set-pu relative">
+                <!-- 与详情页自动重启同款 .nt-select（2026-10-12 用户基准图）：
+                     常态无框、双箭头坐灰药丸、hover 整体灰底；菜单系统接管。
+                     原生 appearance 由 .nt-select 摘除——此前漏配叠加了两个箭头 -->
+                <div class="relative w-fit">
                   <select
                     id="terminal-select"
                     v-model="terminalModel"
-                    class="focus-ring"
+                    class="nt-select w-[150px] text-[13px]"
                     :aria-label="t('settings.terminal')"
                     @change="onTerminalChange"
                   >
@@ -541,8 +544,8 @@ onBeforeUnmount(() => {
                       {{ opt.name }}
                     </option>
                   </select>
-                  <span class="pointer-events-none absolute right-[8px]" aria-hidden="true">
-                    <ChevronsUpDown class="h-3.5 w-3.5 text-ink-secondary" />
+                  <span class="nt-select-pill" aria-hidden="true">
+                    <ChevronsUpDown class="h-3 w-3 text-ink-secondary" />
                   </span>
                 </div>
               </div>
@@ -969,22 +972,6 @@ onBeforeUnmount(() => {
 }
 .set-dot.a {
   background: #ff9500;
-}
-
-/* ===== 原生 pop-up button（终端选择） ===== */
-.set-pu select {
-  /* 定宽（macOS pop-up 语义：宽度恒定、长名截断）——min-width 会被最长的
-     option 名撑宽（真机实测拉到 240px 上限），和标签间出现大段空白 */
-  width: 150px;
-  height: 22px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--nt-bg-card);
-  padding: 0 26px 0 10px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--nt-ink);
-  box-shadow: var(--set-btn-ring);
 }
 
 /* ===== 分组内文本框（自定义代理地址）：无边框右对齐，聚焦浮起 ===== */
