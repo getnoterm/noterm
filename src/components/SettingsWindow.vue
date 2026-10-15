@@ -514,7 +514,8 @@ onBeforeUnmount(() => {
                 <SegGroup
                   v-model="localeModel"
                   :options="LOCALE_OPTIONS"
-                  item-class="h-[22px] px-[14px] text-[13px]"
+                  fill
+                  item-class="h-[22px] px-[14px] text-[13px] leading-none"
                   style="width: 200px"
                   :aria-label="t('settings.language')"
                 />
@@ -578,8 +579,9 @@ onBeforeUnmount(() => {
                 <SegGroup
                   :model-value="proxyKind"
                   :options="PROXY_KINDS"
+                  fill
                   style="width: 230px"
-                  item-class="h-[22px] px-[14px] text-[13px]"
+                  item-class="h-[22px] px-[14px] text-[13px] leading-none"
                   :aria-label="t('settings.mode')"
                   @update:model-value="onProxyKindChange"
                 />
@@ -768,7 +770,7 @@ onBeforeUnmount(() => {
                   <SegGroup
                     v-model="snippetApp"
                     :options="SNIPPET_APPS"
-                    item-class="h-[22px] px-[14px] text-[13px] whitespace-nowrap"
+                    item-class="h-[22px] px-[14px] text-[13px] leading-none whitespace-nowrap"
                     :aria-label="t('settings.client')"
                   />
                 </div>
@@ -971,10 +973,10 @@ onBeforeUnmount(() => {
 
 /* ===== 原生 pop-up button（终端选择） ===== */
 .set-pu select {
+  /* 定宽（macOS pop-up 语义：宽度恒定、长名截断）——min-width 会被最长的
+     option 名撑宽（真机实测拉到 240px 上限），和标签间出现大段空白 */
+  width: 150px;
   height: 22px;
-  /* 原型值 150px：自适应内容即可，拉满会和标签间出现大段空白 */
-  min-width: 150px;
-  max-width: 240px;
   border: 0;
   border-radius: 6px;
   background: var(--nt-bg-card);
