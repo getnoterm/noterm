@@ -503,7 +503,7 @@ onBeforeUnmount(() => {
           @click="activePane = pane.id"
         >
           <span class="set-nav-tile" :style="{ background: pane.tile }">
-            <component :is="pane.icon" class="h-[13px] w-[13px]" aria-hidden="true" />
+            <component :is="pane.icon" class="h-[12px] w-[12px]" aria-hidden="true" />
           </span>
           {{ pane.label() }}
         </button>
@@ -891,13 +891,17 @@ onBeforeUnmount(() => {
 }
 /* 图标绝对定位 + 四向 inset:0 + margin:auto——纯几何居中。WKWebView 的
    flex 行盒对 svg 子项的居中有引擎歧义（真机图标偏上，Chromium 实测居中），
-   inset/margin 计算不依赖行盒语义，两个引擎结果一致 */
+   inset/margin 计算不依赖行盒语义，两个引擎结果一致。
+   尺寸取 12px：22px 方块里间隙 = 5px 整数——13px 会产生 4.5px 半像素间隙，
+   WebKit 在 DPR=2 下对半像素位置 snap 不对称（真机实测偏下 ~0.5 逻辑 px，
+   见像素级边缘测量）；同时 lucide 的 2/24 描边在 12px 下恰为 1 逻辑 px 整，
+   描边也免去亚像素模糊 */
 .set-nav-tile :is(svg, .lucide) {
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
 }
 
 /* ===== 内容列：标题工具栏（滚动后出分隔线） ===== */
