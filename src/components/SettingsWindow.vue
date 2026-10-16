@@ -25,7 +25,7 @@ import {
   EyeOff,
   Plug,
   SlidersVertical,
-  SquareTerminal,
+  Terminal,
   Wifi,
   X,
 } from "@lucide/vue"
@@ -63,7 +63,7 @@ const PANES: {
   },
   {
     id: "terminal",
-    icon: SquareTerminal,
+    icon: Terminal,
     label: () => t("settings.paneTerminal"),
     tile: "linear-gradient(#4a4a4d,#2c2c2e)",
   },
