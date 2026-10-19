@@ -18,8 +18,6 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 | htop / 活动监视器 | …围绕「还活着吗、怎么访问」构建，而不是进程表 |
 | Docker Desktop | …面向 Agent 启动的*所有*本地服务，不止容器——而且 Agent 可以直接操作（11 个 MCP 工具） |
 
-它不是终端替代品，也不是服务器运维工具。它只看护*你这台机器*上的服务。
-
 ![NoTerm — 项目画廊](docs/assets/screenshot-gallery.png)
 
 ## 功能特性
@@ -35,6 +33,7 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 - **实时日志**——浮动日志面板与项目日志视图，支持搜索；自动剥离 ANSI 色码。
 - **菜单栏托盘**——聚合运行计数与逐项目启停/打开，无需切窗口。关闭窗口后 NoTerm 常驻 Dock 与托盘，服务继续运行。
 - **标签与搜索**——按标签分组，按名称/命令/路径/标签过滤。
+- **代理感知的网络**——CLI 工具更新与版本检测可走你的代理：自动（复刻终端环境，含 macOS 系统代理）/ 直连 / 自定义（附连接测试）；支持绕过列表；可选把代理环境变量传递给你启动的服务。
 - **系统通知**——服务崩溃或恢复时收到系统级通知。
 - **原生且无障碍**——毛玻璃与原生平铺布局，跟随系统「降低透明度」「减弱动态效果」设置。
 - **Agent 第一公民**——AI Agent 接口是一等公民，不是附加品（见下）。
@@ -87,6 +86,8 @@ MCP 服务器是瘦客户端：全部状态都在运行中的 NoTerm 应用里�
    `xattr` 移除的是 macOS 给下载文件附加的隔离（quarantine）标记，只需执行一次。
 4. **完成。** 随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
 
+> **0.x 数据提示**：NoTerm 的全部数据存放在 `~/Library/Application Support/run.noterm.desktop/`。1.0 之前，升级可能变更落盘格式——跨版本升级前建议备份该目录（降级不保证能读取新数据）。
+
 ### 从源码构建
 
 ```bash
@@ -113,6 +114,7 @@ cargo fmt             # Rust 格式化
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pnpm test:web         # 前端冒烟测试（vitest）
+pnpm test:e2e         # Playwright 端到端（构建 + preview，headless）
 ```
 
 不碰 UI 做端到端验收：
@@ -125,6 +127,7 @@ NOTERM_SEED_DEMO=1 pnpm tauri:dev   # 注入演示项目并自启
 
 - `NOTERM_GITHUB_TOKEN` — CLI 工具域名（git 托管工具）用的 GitHub 个人访问令牌。把未认证的 GitHub API 配额（60 次/时，由版本检查与发布摘要共享）提升到 5,000 次/时；追踪较多 git 托管工具时有用。公开仓库无需任何 scope。
 - `NOTERM_API_PORT` — 覆盖本地 API 端口（默认 `19858`）。
+- `NOTERM_API_TOKEN` — MCP 客户端可从此环境变量读取 API 令牌（优先于落盘的令牌文件）。
 
 ## 架构
 
@@ -134,7 +137,7 @@ crates/noterm-server/  # 本地 HTTP/WS API（axum）——面向 Agent 的接�
 crates/noterm-mcp/     # MCP stdio 二进制——HTTP API 之上的瘦客户端
 src-tauri/             # Tauri 壳（窗口、托盘、通知、菜单）
 src/                   # Vue 3 前端
-docs/design/           # UI 原型（docs/design/v5/ 为当前有效规范）
+docs/design/           # 内部 UI 原型与设计规范
 ```
 
 应用内的唯一 Engine 实例持有全部状态；HTTP API 与 UI 都是同一事实来源的视图。
@@ -149,4 +152,4 @@ docs/design/           # UI 原型（docs/design/v5/ 为当前有效规范）
 
 ## 许可证
 
-MIT（暂定——发布前可能调整）。
+MIT。0.x 阶段仍可能调整。

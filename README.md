@@ -23,7 +23,7 @@ It is **agent-first**: an MCP server lets Claude Code, Codex and other agents se
 ## Features
 
 - **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
-- **CLI tool manager** — scans installed CLI tools across npm / Homebrew / cargo / pipx / go / standalone installs, shows versions and update availability, updates or uninstalls in one click. Tools without a registry can be tracked by their git repo or custom check/update commands. Recognizes ~20 known coding agents (Claude Code, Codex, Gemini CLI, opencode…) with login-state and MCP-mount introspection, attributes installs ("installed by Codex"), and cross-indexes which projects use which tools.
+- **CLI tool manager** — scans installed CLI tools across npm / Homebrew / cargo / pipx / go / standalone installs, shows versions and update availability, updates or uninstalls in one click. Tools without a registry can be tracked by their git repo or custom check/update commands. Recognizes ~20 known coding agents (Claude Code, Codex, Gemini CLI, opencode…) — for Claude Code, Codex and Gemini CLI it can additionally introspect login state and MCP mounts — and attributes installs ("installed by Codex"), cross-indexing which projects use which tools.
 - **Live health check** — the detail page watches each service in real time: HTTP probe of the access URL (status code, latency, recent history), a CPU load strip with its 2-minute peak, process-tree memory, and per-process CPU/memory breakdown.
 - **Activity timeline** — every action is attributed to its actor (GUI / API / MCP / system): starts, stops, restarts, crashes, auto-learned URLs, adopted processes (running servers NoTerm found on disk and took over). Who did what, at a glance.
 - **Start, stop, restart** — from the card, the detail page, the menu bar tray, or batch start/stop-all.
@@ -33,6 +33,7 @@ It is **agent-first**: an MCP server lets Claude Code, Codex and other agents se
 - **Live logs** — a floating log panel and per-project log view with search; ANSI codes are stripped automatically.
 - **Menu bar tray** — aggregated running count and per-project start/stop/open without switching windows. Closing the window keeps NoTerm in the Dock and the tray; services keep running.
 - **Tags & search** — group projects with tags, filter by name/command/path/tag.
+- **Proxy-aware networking** — route CLI tool updates and version checks through your proxy: Auto (mirrors the terminal environment, including the macOS system proxy), Direct, or Custom with a live connection test; a bypass list; and an opt-in switch to pass proxy env vars to services you start.
 - **System notifications** — get notified when a service crashes or recovers.
 - **Native, accessible** — vibrancy and flat native layout, honors the system *Reduce Transparency* and *Reduce Motion* accessibility settings.
 - **Built for agents first** — the AI-agent interface is a first-class citizen, not an afterthought (see below).
@@ -85,6 +86,8 @@ Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in S
    The `xattr` command removes the quarantine attribute macOS attaches to downloaded files; it only needs to be done once.
 4. **Done.** The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
 
+> **Pre-1.0 data note:** everything NoTerm stores lives under `~/Library/Application Support/run.noterm.desktop/`. Until 1.0, upgrades may change on-disk formats — back that folder up before crossing versions (downgrades are not guaranteed to read newer data).
+
 ### Build from source
 
 ```bash
@@ -111,6 +114,7 @@ cargo fmt             # Rust formatting
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pnpm test:web         # frontend smoke tests (vitest)
+pnpm test:e2e         # Playwright end-to-end (builds + preview, headless)
 ```
 
 Handy for end-to-end checks without touching the UI:
@@ -126,6 +130,7 @@ Optional environment variables:
   version checks and release-note summaries) to 5,000 req/h; useful when you
   track many git-hosted tools. No scopes required for public repos.
 - `NOTERM_API_PORT` — override the local API port (default `19858`).
+- `NOTERM_API_TOKEN` — MCP clients can read the API token from this variable instead of the on-disk token file (takes precedence).
 
 
 ## Architecture
@@ -136,7 +141,7 @@ crates/noterm-server/  # local HTTP/WS API (axum) — the agent-facing surface
 crates/noterm-mcp/     # MCP stdio binary — thin client over the HTTP API
 src-tauri/             # Tauri shell (window, tray, notifications, menus)
 src/                   # Vue 3 frontend
-docs/design/           # UI prototypes (docs/design/v5/ is the current spec)
+docs/design/           # internal UI prototypes & design specs
 ```
 
 One engine instance inside the app owns all state; the HTTP API and the UI are views over the same source of truth.
@@ -151,4 +156,4 @@ Release notes and per-version changes live in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT (provisional — subject to change before release).
+MIT. The license may still be revisited while the project is in 0.x.
