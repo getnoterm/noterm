@@ -1,5 +1,10 @@
 # NoTerm
 
+[![CI](https://github.com/getnoterm/noterm/actions/workflows/ci.yml/badge.svg)](https://github.com/getnoterm/noterm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/getnoterm/noterm)](https://github.com/getnoterm/noterm/releases)
+[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)](https://github.com/getnoterm/noterm/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **No terminal, just run.** A local-service control panel for the AI-coding era (macOS).
 
 English | [简体中文](README.zh-CN.md)
@@ -80,12 +85,12 @@ Locally built copies run without any extra steps (nothing is quarantined).
 
 ### macOS Gatekeeper note
 
-NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID). When you open a **downloaded** copy for the first time, macOS may say the app "cannot be verified". Either:
+NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID, so downloads carry no notarization). When you open a **downloaded** copy for the first time, macOS may block it with either of these warnings:
 
-- run `xattr -cr /Applications/NoTerm.app` in Terminal, or
-- open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- *"NoTerm can't be opened because it is from an unidentified developer"* — right-click NoTerm in Applications and choose **Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**;
+- *"NoTerm is damaged and can't be opened"* — run `xattr -cr /Applications/NoTerm.app` in Terminal, then open it normally.
 
-This warning only appears for downloaded copies — apps you build yourself are unaffected. The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
+The `xattr` command removes the quarantine attribute macOS attaches to downloaded files; it only needs to be done once. Either way, this only applies to downloaded copies — apps you build yourself are unaffected. The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
 
 ## Development
 

@@ -1,5 +1,10 @@
 # NoTerm
 
+[![CI](https://github.com/getnoterm/noterm/actions/workflows/ci.yml/badge.svg)](https://github.com/getnoterm/noterm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/getnoterm/noterm)](https://github.com/getnoterm/noterm/releases)
+[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)](https://github.com/getnoterm/noterm/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **No terminal, just run.** AI 编程时代的本地服务控制面板（macOS）。
 
 [English](README.md) | 简体中文
@@ -80,12 +85,12 @@ pnpm tauri:build        # 产物在 target/release/bundle/ 下的 .app / .dmg
 
 ### macOS Gatekeeper 说明
 
-NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID）。首次打开**下载**的副本时，macOS 可能提示「无法验证开发者」。两种放行方式任选：
+NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID，下载副本因此没有公证）。首次打开**下载**的副本时，macOS 可能以两种提示拦截：
 
-- 在终端执行 `xattr -cr /Applications/NoTerm.app`；或
-- 打开 **系统设置 → 隐私与安全性**，下滑点击 **仍要打开**。
+- **「无法打开，因为无法验证开发者」**——在「应用程序」里右键 NoTerm 选**打开**；或打开**系统设置 → 隐私与安全性**，下滑点击**仍要打开**；
+- **「已损坏，无法打开」**——在终端执行 `xattr -cr /Applications/NoTerm.app`，之后正常打开即可。
 
-该提示只出现在下载的副本上——自己构建的不受影响。
+`xattr` 移除的是 macOS 给下载文件附加的隔离（quarantine）标记，只需执行一次。两种提示都只出现在下载的副本上——自己构建的不受影响。随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
 
 ## 开发
 
