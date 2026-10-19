@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-// 模板运行时组件引用（值导入）：Biome 看不到 .vue 模板用法，此导入一旦被"优化"成
-// type 导入，<InfoTip> 会静默渲染为空（AGENTS.md 已知坑）。此条原是 biome-ignore
-// 抑制，当前 Biome 版本不再对该行报警（抑制注释反成 unused 警告故拆除），但约束
-// 依然成立：禁止改回 type 导入
+// Runtime component reference for the template (value import): Biome cannot
+// see .vue template usage, and once this import is "optimized" into a type
+// import, <InfoTip> silently renders as empty (known pitfall, see AGENTS.md).
+// The biome-ignore line was removed once the current Biome version stopped
+// flagging this line (the suppression itself had become an unused warning),
+// but the constraint stands: never convert back to a type import
 import InfoTip from "@/components/InfoTip.vue"
 import type { CliTool } from "@/lib/cliTypes"
 import { t } from "@/lib/i18n"
 import { useModalFocus } from "@/lib/modalA11y"
 
 /**
- * 归因修正 sheet（Teleport 浮层）：焦点陷阱/首焦点/Esc/焦点归还全部走
- * useModalFocus + window 级 keydown + isTopmost 闸门（弹层 a11y 配方）。
- * 此前它内联在 CliToolsPane 里、Esc 挂在 pane 根 div 的 keydown
- * 上——Teleport 到 body 的子树不经过 pane 根，焦点落在 sheet 内时
- * Esc 根本收不到（2026-09-27 评审修复）。
- * 表单状态自持（从 props.tool 初始化）；保存语义（IPC patch 换算）
- * 留在父组件，本组件只回传选择。
+ * Attribution-fix sheet (Teleport overlay): focus trap / initial focus / Esc /
+ * focus return all go through useModalFocus + a window-level keydown + the
+ * isTopmost gate (the overlay a11y recipe — a subtree teleported to body
+ * never passes through the pane root, so a pane-root keydown can't hear Esc
+ * while focus is inside the sheet).
+ * Form state is local (initialized from props.tool); save semantics (the IPC
+ * patch computation) stay in the parent — this component only reports the
+ * choice back.
  */
 const props = defineProps<{ tool: CliTool }>()
 const emit = defineEmits<{
@@ -44,7 +47,7 @@ const choices = computed(
 
 const panelRef = ref<HTMLElement | null>(null)
 const groupRef = ref<HTMLElement | null>(null)
-// 首焦点：当前选中段（对话框惯例——焦点落在当前值上，回车即确认）
+// Initial focus: the currently selected segment (dialog convention — focus lands on the current value, Enter confirms)
 const { isTopmost } = useModalFocus(panelRef, () => {
   const checked = groupRef.value?.querySelector<HTMLElement>('[aria-checked="true"]')
   ;(checked ?? panelRef.value?.querySelector<HTMLElement>("button"))?.focus()
@@ -59,8 +62,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
 
 <template>
   <Teleport to="body">
-    <!-- 遮罩配方（bg-overlay + 2px 背景模糊）——vibrancy 体系里
-         bg-card-bg(0.78) 面板靠模糊背衬才读作实心，缺 blur 会透出下层文字叠字 -->
+    <!-- Overlay recipe (bg-overlay + 2px background blur) — in the vibrancy
+         system the bg-card-bg(0.78) panel only reads as solid with a blurred
+         backing; without blur the text below shows through and overlaps -->
     <div
       class="fixed inset-0 z-[60] flex items-start justify-center bg-overlay pt-[76px] backdrop-blur-[2px]"
       role="dialog"
@@ -75,7 +79,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
           {{ t("cli.attrFixTitle") }}
           <InfoTip :text="t('cli.attrFixDesc')" />
         </p>
-        <!-- 选项是一组贴在一起的单选段（共享外框、hairline 分隔），不是三个独立卡片 -->
+        <!-- Options are one group of adjoining radio segments (shared outline, hairline separators), not three separate cards -->
         <div
           ref="groupRef"
           class="overflow-hidden rounded-[8px] border-[0.5px] border-hairline-strong"

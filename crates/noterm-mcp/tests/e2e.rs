@@ -1,5 +1,5 @@
-//! 端到端测试：真实 noterm-server 宿主 + 真实 noterm-mcp 二进制
-//! 经 stdio JSON-RPC 完整会话（initialize → tools/list → tools/call）
+//! End-to-end test: a real noterm-server host + the real noterm-mcp binary,
+//! through a full stdio JSON-RPC session (initialize → tools/list → tools/call)
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -130,7 +130,7 @@ async fn mcp_stdio_end_to_end() {
     )
     .await;
 
-    // 2. tools/list：九个工具齐全
+    // 2. tools/list: all nine tools present
     send(
         &mut stdin,
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
@@ -162,7 +162,7 @@ async fn mcp_stdio_end_to_end() {
         );
     }
 
-    // 3. noterm_list：能列出 GUI 侧项目（状态权威源唯一的实证）
+    // 3. noterm_list: lists the GUI-side projects (proof of the single source of truth)
     let text = call_tool(&mut stdin, &mut reader, 3, "noterm_list", json!({})).await;
     assert!(text.contains("demo-api"), "noterm_list 应含项目名: {text}");
 
@@ -189,7 +189,7 @@ async fn mcp_stdio_end_to_end() {
         "url 应返回访问入口: {text}"
     );
 
-    // 5. noterm_start → 状态变 running（真实子进程）；随后 noterm_stop
+    // 5. noterm_start → state becomes running (a real child process); then noterm_stop
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -209,7 +209,7 @@ async fn mcp_stdio_end_to_end() {
     .await;
     assert!(text.contains("stopped"), "stop 后应为 stopped: {text}");
 
-    // 6. noterm_restart：未运行时等效于启动，回到 running
+    // 6. noterm_restart: equivalent to start when not running, back to running
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -241,7 +241,7 @@ async fn mcp_stdio_end_to_end() {
     let logs: Value = serde_json::from_str(&text).expect("logs 应为 JSON 数组");
     assert!(logs.is_array());
 
-    // 8. 不存在的项目 → 错误信息可读
+    // 8. A nonexistent project → a readable error
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -255,7 +255,7 @@ async fn mcp_stdio_end_to_end() {
         "未知项目应返回可读错误: {text}"
     );
 
-    // 9. noterm_create：注册新项目（带 note/tags）并拿到自动生成的 id
+    // 9. noterm_create: registers a new project (with note/tags) and returns the generated id
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -278,7 +278,7 @@ async fn mcp_stdio_end_to_end() {
         .to_string();
     assert!(!new_id.is_empty(), "create 应返回非空 id: {text}");
 
-    // 10. noterm_update：只传 command，其余字段必须保持原值
+    // 10. noterm_update: pass only command; the other fields must keep their values
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -308,7 +308,7 @@ async fn mcp_stdio_end_to_end() {
     );
     assert!(text.contains("agent"), "create 传入的标签应保留: {text}");
 
-    // 11. noterm_update：url 传空字符串 = 清除，之后走手动填写指引
+    // 11. noterm_update: an empty url string clears it, then manual-setup guidance applies
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -331,9 +331,9 @@ async fn mcp_stdio_end_to_end() {
         "清除后应返回手动填写指引: {text}"
     );
 
-    // 收尾：杀掉 MCP 子进程（sleep 60 已被 stop）
+    // Wrap up: kill the MCP child process (sleep 60 was already stopped)
 
-    // 12. CLI 闭环：上报安装 → 清单立即可见（Agent 归因高置信）
+    // 12. CLI loop: report an install → immediately visible in the inventory (high-confidence agent attribution)
     let text = call_tool(
         &mut stdin,
         &mut reader,
@@ -351,7 +351,7 @@ async fn mcp_stdio_end_to_end() {
     assert!(text.contains("recorded"), "上报应成功: {text}");
     assert!(text.contains("agent"), "归因应为 agent 级: {text}");
 
-    // 13. noterm_cli_list：清单里有刚上报的工具与版本
+    // 13. noterm_cli_list: the just-reported tool and version are in the inventory
     let text = call_tool(&mut stdin, &mut reader, 15, "noterm_cli_list", json!({})).await;
     assert!(text.contains("e2e-cli"), "清单应含上报的工具: {text}");
     assert!(text.contains("0.1.0"), "清单应含上报版本: {text}");
@@ -362,7 +362,7 @@ async fn mcp_stdio_end_to_end() {
 
 #[tokio::test]
 async fn mcp_reports_missing_backend_friendly() {
-    // API 宿主不存在：MCP 工具应返回引导信息（决策 (a)）而非崩溃
+    // No API host: MCP tools must return guidance rather than crash
     let mut child = spawn_mcp(1); // 端口 1 不会有服务
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());

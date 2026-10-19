@@ -1,4 +1,5 @@
-//! 引擎注册表：项目集合 + 生命周期操作 + 持久化 + 事件/日志广播
+//! Engine registry: project collection + lifecycle operations +
+//! persistence + event/log broadcasting
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
@@ -23,44 +24,60 @@ use crate::types::{
     ServiceSnapshot, ServiceStatus, new_id,
 };
 
-/// NoTerm 引擎：人和 Agent 共用的"服务是否存活"唯一事实来源（本实例内）。
+/// The NoTerm engine: the single source of truth (within this instance)
+/// for "is the service alive", shared by humans and Agents.
 ///
-/// 不依赖 Tauri；GUI 壳与未来的 `noterm-mcp` 通过同一引擎实例获得一致状态。
+/// No Tauri dependency; the GUI shell and the future `noterm-mcp` get
+/// consistent state through the same engine instance.
 pub struct Engine {
     services: StdMutex<HashMap<String, Arc<Managed>>>,
     order: StdMutex<Vec<String>>,
     events_tx: broadcast::Sender<ServiceEvent>,
     config_events_tx: broadcast::Sender<ConfigEvent>,
     logs_tx: broadcast::Sender<LogEvent>,
-    /// 项目集合结构变化（增/删/改配置；不含运行状态）——托盘菜单重建等消费方用
+    /// Project-set structure changes (add/remove/config edit; excluding
+    /// run state) — for consumers like tray-menu rebuilds
     projects_changed_tx: broadcast::Sender<()>,
-    /// CLI 工具清单域（平行域：独立类型/持久化/事件，不与项目域共享任何结构）
+    /// The CLI tool manifest domain (a parallel domain: its own types/
+    /// persistence/events, sharing no structure with the project domain)
     pub(crate) cli: crate::cli::CliState,
-    /// 持久化互斥：不同项目的启停持各自 op 锁、会并发走到 persist，交错的
-    /// tmp 写入 + rename 可能提交被截断的半档（下次启动回退 .bak = 丢全部配置）
+    /// Persistence mutex: different projects' start/stop hold their own
+    /// op locks and can reach persist concurrently; interleaved tmp
+    /// writes + rename could commit a truncated half-archive (next
+    /// launch falls back to .bak = all config lost)
     persist_lock: StdMutex<()>,
-    /// 日志行单调序号（跨项目共享，注入每个 Managed）：行序全局唯一，
-    /// 项目删除重建也不会回绕（前端按 seq 去重依赖这一点）
+    /// Monotonic log line sequence (shared across projects, injected
+    /// into every Managed): line order is globally unique and never
+    /// wraps even when a project is deleted and recreated (the
+    /// frontend's seq dedup relies on this)
     log_seq: Arc<AtomicU64>,
     persist_path: Option<PathBuf>,
-    /// 每项目日志持久化目录（logs/<id>.log）；None 时日志只进内存环
+    /// Per-project log persistence directory (logs/<id>.log); None
+    /// means logs stay in the memory ring only
     logs_dir: Option<PathBuf>,
     stop_grace_ms: AtomicU64,
     restart_delay_ms: AtomicU64,
-    /// 接管线索：运行中进程的 pgid 快照（随 persist 落盘，重启后认领幸存进程用）
+    /// Adoption hints: a snapshot of running processes' pgids (persisted
+    /// with the store; used to claim surviving processes after restart)
     runtime_hints: StdMutex<HashMap<String, crate::types::RuntimeHint>>,
-    /// sysinfo 采样器：跨调用持有，保证 CPU% 有可比对的上一帧
+    /// sysinfo sampler: held across calls so CPU% has a comparable
+    /// previous frame
     sys: StdMutex<sysinfo::System>,
-    // ---------- 实时体检（详情页右栏）数据：环全部由后台观察任务填充 ----------
-    /// 每项目资源采样环（3s 一帧，约近 5 分钟）；仅运行中项目进样
+    // ---------- Live health (detail page right panel) data: rings are
+    // all filled by background watcher tasks ----------
+    /// Per-project resource sample ring (one frame per 3s, roughly the
+    /// last 5 minutes); running projects only
     metrics: StdMutex<HashMap<String, VecDeque<MetricsSample>>>,
-    /// 每项目最近一次采样的进程树行（仅运行中有效；停止后清空）
+    /// Per-project process-tree rows from the latest sample (valid only
+    /// while running; cleared on stop)
     proc_rows: StdMutex<HashMap<String, Vec<ProcRow>>>,
-    /// 每项目访问探活环（约 10s 一次）
+    /// Per-project access probe ring (roughly every 10s)
     probes: StdMutex<HashMap<String, VecDeque<ProbeRecord>>>,
-    /// 动态事件环（全局；启动时从事件文件回填，之后内存为准、追加落盘）
+    /// Activity-event ring (global; backfilled from the event file at
+    /// startup, memory-authoritative afterwards, appended to disk)
     events: StdMutex<VecDeque<AuditEvent>>,
-    /// 动态事件落盘（persist_path 同目录 events.jsonl；None 时仅内存）
+    /// Activity-event persistence (events.jsonl next to persist_path;
+    /// memory-only when None)
     events_log: Option<crate::metrics::EventLog>,
 }
 
@@ -71,7 +88,8 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// `persist_path` 传入时，增删改项目会自动写盘
+    /// When `persist_path` is given, adding/removing/editing projects
+    /// writes to disk automatically
     pub fn new(persist_path: Option<PathBuf>) -> Self {
         Self {
             services: StdMutex::new(HashMap::new()),
@@ -97,13 +115,14 @@ impl Engine {
         }
     }
 
-    /// 测试专用：覆盖优雅退出宽限期，缩短用例时长
+    /// Tests only: override the graceful-stop grace to shorten cases
     pub fn set_stop_grace(&self, d: Duration) {
         self.stop_grace_ms
             .store(d.as_millis() as u64, Ordering::SeqCst);
     }
 
-    /// 测试专用：调短自动重启退避（对既有与后续创建的项目都生效）
+    /// Tests only: shorten the auto-restart backoff (affects existing
+    /// and future projects alike)
     pub fn set_restart_delay(&self, ms: u64) {
         self.restart_delay_ms.store(ms, Ordering::SeqCst);
         let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
@@ -112,7 +131,9 @@ impl Engine {
         }
     }
 
-    /// 统一的 Managed 构造入口：把当前重启退避延迟、日志序号与日志持久器注入新项目
+    /// Unified Managed construction entry: injects the current
+    /// restart-backoff delay, log sequence and log persistor into the
+    /// new project
     fn new_managed(&self, config: ProjectConfig) -> Arc<Managed> {
         let logs = self
             .logs_dir
@@ -131,16 +152,23 @@ impl Engine {
         m
     }
 
-    /// 从持久化文件恢复项目列表（文件不存在时返回空引擎）。
-    /// stacks 是派生数据：载入时按当前目录重新探测——旧版存档没有该字段也能补齐，
-    /// 应用关闭期间目录清单变化同样自愈。
-    /// 载入后随即认领幸存进程：上次运行拉起、退出后仍存活的进程组以 Running 态接管。
+    /// Restore the project list from the persisted file (returns an
+    /// empty engine when the file doesn't exist).
+    /// stacks is derived data: re-detected from the current directory
+    /// at load — old archives without the field still get it filled,
+    /// and manifest changes while the app was closed self-heal the same
+    /// way.
+    /// Right after loading, surviving processes are claimed: process
+    /// groups launched by the previous run and still alive after exit
+    /// are adopted in the Running state.
     pub fn load(persist_path: PathBuf) -> Self {
         Self::load_inner(persist_path, None)
     }
 
-    /// 同 [`Engine::load`]，但挂载每项目日志持久化目录：载入项目后把各项目的
-    /// 历史输出从 `logs/<id>.log` 回填进内存环（前端经 tail_logs 拉取展示）。
+    /// Same as [`Engine::load`], but mounts the per-project log
+    /// persistence directory: after loading, each project's history is
+    /// backfilled from `logs/<id>.log` into the memory ring (the
+    /// frontend pulls it via tail_logs for display).
     pub fn load_with_logs(persist_path: PathBuf, logs_dir: PathBuf) -> Self {
         Self::load_inner(persist_path, Some(logs_dir))
     }
@@ -151,15 +179,18 @@ impl Engine {
         if let Some(dir) = &engine.logs_dir
             && let Err(e) = std::fs::create_dir_all(dir)
         {
-            // 目录建不出来就降级为仅内存日志，不阻断启动
-            eprintln!("日志目录创建失败（降级为仅内存日志）：{e}");
+            // If the directory can't be created, degrade to memory-only
+            // logs; don't block startup
+            eprintln!("log dir creation failed (falling back to in-memory logs): {e}");
             engine.logs_dir = None;
         }
-        // 动态事件落盘挂载 + 历史回填（与存档同目录 events.jsonl）
+        // Mount activity-event persistence + history backfill
+        // (events.jsonl next to the archive)
         engine.events_log = Some(crate::metrics::EventLog::new(
             persist_path.with_file_name("events.jsonl"),
         ));
-        // CLI 域两层持久化（与项目存档同目录；cache 可重建、user 永不）
+        // The CLI domain's two persistence layers (same directory as the
+        // project archive; cache rebuildable, user never)
         engine.cli = crate::cli::CliState::new(
             Some(persist_path.with_file_name("cli-cache.json")),
             Some(persist_path.with_file_name("cli-user.json")),
@@ -176,8 +207,11 @@ impl Engine {
         let store = match serde_json::from_str::<PersistedStore>(&json) {
             Ok(store) => store,
             Err(_) => {
-                // 坏档先改名保留再返回空引擎：直接当空会让首次 persist 静默
-                // 覆盖原文件，单次瞬态坏读就丢掉全部项目配置
+                // A corrupt archive is renamed aside before returning an
+                // empty engine: treating it as empty outright would let
+                // the first persist silently overwrite the original
+                // file, losing all project config to a single transient
+                // bad read
                 let bak = persist_path.with_extension("json.bak");
                 let _ = std::fs::rename(&persist_path, &bak);
                 return engine;
@@ -196,8 +230,11 @@ impl Engine {
                 order.push(id);
             }
         }
-        // 历史日志回填：文件 → 内存环（前端启动后经 tail_logs 拉取最近若干行）；
-        // 每行从共享计数器领序号，与之后的实时行保持单调（前端按 seq 去重依赖）
+        // History log backfill: files → memory rings (the frontend pulls
+        // recent lines via tail_logs after startup); each line takes its
+        // sequence number from the shared counter, staying monotonic
+        // with the live lines that follow (the frontend's seq dedup
+        // relies on this)
         {
             let map = engine.services.lock().unwrap_or_else(|e| e.into_inner());
             for m in map.values() {
@@ -218,12 +255,15 @@ impl Engine {
         self.events_tx.subscribe()
     }
 
-    /// 配置变更订阅（当前仅访问入口自动识别时发出）
+    /// Config-change subscription (currently emitted only when an
+    /// access entry is auto-detected)
     pub fn subscribe_config_events(&self) -> broadcast::Receiver<ConfigEvent> {
         self.config_events_tx.subscribe()
     }
 
-    /// 项目集合结构变化订阅（增/删/改配置时发出，载荷为空——消费方自行拉取全量）
+    /// Project-set structure-change subscription (emitted on add/remove/
+    /// config edit, empty payload — consumers pull the full state
+    /// themselves)
     pub fn subscribe_projects_changed(&self) -> broadcast::Receiver<()> {
         self.projects_changed_tx.subscribe()
     }
@@ -232,16 +272,19 @@ impl Engine {
         self.logs_tx.subscribe()
     }
 
-    // ---------- CLI 工具清单域（平行域委托；语义见 cli 模块文档） ----------
+    // ---------- CLI tool manifest domain (parallel-domain delegation;
+    // semantics in the cli module docs) ----------
 
-    /// 动作输出实时订阅（壳层转发为 cli-action-log 全局事件）
+    /// Live subscription to action output (the shell layer forwards it
+    /// as the cli-action-log global event)
     pub fn subscribe_cli_logs(
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::cli::CliActionLogEvent> {
         self.cli.subscribe_logs()
     }
 
-    /// 某工具最近一次动作的输出留档（详情页冷开时补齐尾巴）
+    /// Output archive of a tool's most recent action (fills the tail
+    /// when the detail page cold-opens)
     pub fn cli_action_log(&self, key: &str) -> Option<crate::cli::CliActionLog> {
         self.cli.action_log(key)
     }
@@ -250,7 +293,8 @@ impl Engine {
         self.cli.snapshot()
     }
 
-    /// 扫描是否进行中（UI 显示扫描态 / 端点防重入）
+    /// Whether a scan is in progress (UI scan state / endpoint
+    /// re-entry guard)
     pub fn cli_scanning(&self) -> bool {
         self.cli.scanning()
     }
@@ -259,13 +303,16 @@ impl Engine {
         self.cli.subscribe()
     }
 
-    /// server 查回注册表最新版后的"告知"入口（网络只在边缘）
+    /// The "tell" entry after the server queries the registry's latest
+    /// (network only at the edge)
     pub fn set_cli_latest(&self, latest: HashMap<String, Option<String>>) {
         self.cli.set_latest(latest);
     }
 
-    /// server 查回注册表**元数据**（版本 + 简介/License）后的"告知"入口
-    ///（语义见 `CliState::set_meta`；引擎自己不发网络请求）
+    /// The "tell" entry after the server queries registry **metadata**
+    /// (version + description/license) (semantics in
+    /// `CliState::set_meta`; the engine itself sends no network
+    /// requests)
     pub fn set_cli_meta(&self, meta: HashMap<String, crate::cli::CliRegistryMeta>) {
         self.cli.set_meta(meta);
     }
@@ -280,21 +327,24 @@ impl Engine {
         self.cli.report_install(name, package, version, agent)
     }
 
-    /// 人工层写入（仅 GUI；无 HTTP/MCP 入口）
+    /// Manual-layer write (GUI only; no HTTP/MCP entry)
     pub fn cli_set_user(&self, key: &str, patch: crate::cli::CliUserPatch) -> bool {
         self.cli.set_user(key, patch)
     }
 
-    /// 集成测试专用：直接植入一个工具条目（server 侧测试需要造带包语义的
-    /// 可查工具，而扫描/上报路径都到不了那个形状）。生产代码不得调用。
+    /// Integration tests only: plant a tool entry directly (server-side
+    /// tests need queryable tools with package semantics, a shape the
+    /// scan/report paths can't reach). Never call from production code.
     #[doc(hidden)]
     pub fn seed_cli_tool(&self, tool: crate::cli::CliTool) {
         self.seed_cli_tools([tool]);
     }
 
-    /// 批量版 [`Engine::seed_cli_tool`]：一次 apply_scan 落齐。逐个单种会
-    /// 互相清掉——apply_scan 语义是"本轮没扫到的移除"（防卸载残留），
-    /// 多工具测试场景必须一把进（集成测试踩过）。
+    /// Batch version of [`Engine::seed_cli_tool`]: one apply_scan lands
+    /// them all. Seeding them one by one would clear each other —
+    /// apply_scan's semantics are "unscanned this round means removed"
+    /// (anti-uninstall-residue), so multi-tool test scenarios must land
+    /// in one shot (hit during integration testing).
     #[doc(hidden)]
     pub fn seed_cli_tools(&self, tools: impl IntoIterator<Item = crate::cli::CliTool>) {
         let fresh: HashMap<String, crate::cli::CliTool> =
@@ -302,8 +352,9 @@ impl Engine {
         self.cli.apply_scan(fresh);
     }
 
-    /// 演示用 ISO 8601 时间戳（now 起往前 n 天，UTC 零点整——形状真实即可；
-    /// 无 chrono 依赖，days→公历日期用 civil_from_days 算法手写）
+    /// Demo ISO 8601 timestamps (n days back from now, at UTC midnight —
+    /// a realistic shape suffices; no chrono dependency, days→Gregorian
+    /// date is hand-written via the civil_from_days algorithm)
     fn iso_days_ago(now_ms: u64, days: u64) -> String {
         let days_since_epoch = ((now_ms / 1000).saturating_sub(days * 86_400)) / 86_400;
         let z = days_since_epoch as i64 + 719_468;
@@ -319,11 +370,14 @@ impl Engine {
         format!("{y:04}-{m:02}-{d:02}T00:00:00.000Z")
     }
 
-    /// NOTERM_SEED_DEMO 验收辅助：注入演示 CLI 工具（demo: 前缀键，跨扫描保留）。
-    /// 覆盖全部来源/状态/多 bin 包/归因形态 + Agents 域演示形态（名录命中
-    /// ——含 2026-09-28 扩充的 scoped 包名/裸 bin 形态、反向索引、独立安装
-    /// 的文件大小/签名），供 UI 验收与二期动作联调——不动真实扫描结果、
-    /// 不写人工层。幂等：重复调用不产生重复条目。
+    /// NOTERM_SEED_DEMO acceptance helper: inject demo CLI tools
+    /// (demo:-prefixed keys, surviving scans). Covers all
+    /// source/status/multi-bin-package/attribution shapes plus the
+    /// Agents-domain demo shapes (list hits — including scoped-package
+    /// and bare-bin shapes, the reverse index, and standalone-install
+    /// file size/signature), for UI acceptance and action integration —
+    /// without touching real scan results or writing the manual layer.
+    /// Idempotent: repeated calls create no duplicate entries.
     pub fn seed_cli_demo(&self) {
         use crate::cli::{AgentConfidence, Attribution, AttributionKind, CliSource, CliTool};
         let now = crate::types::now_ms();
@@ -372,7 +426,7 @@ impl Engine {
             at_ms: Some(now - days * day),
         };
         let mut tools = vec![
-            // 有新版本（accent）+ Agent 归因
+            // Update available (accent) + Agent attribution
             mk(
                 "brew:gh:gh",
                 "gh",
@@ -385,7 +439,7 @@ impl Engine {
                 40,
                 agent("Claude Code", 40),
             ),
-            // 已是最新 + 人工归因
+            // Up to date + manual attribution
             mk(
                 "npm:@anthropic-ai/claude-code:claude",
                 "claude",
@@ -401,7 +455,8 @@ impl Engine {
                     ..Default::default()
                 },
             ),
-            // 多 bin 包（brew ffmpeg 家族聚合为一项）+ 未检查
+            // Multi-bin package (the brew ffmpeg family aggregated into
+            // one entry) + not checked
             mk(
                 "brew:ffmpeg:ffmpeg",
                 "ffmpeg",
@@ -414,7 +469,7 @@ impl Engine {
                 200,
                 Attribution::unknown(),
             ),
-            // cargo + 推断归因
+            // cargo + inferred attribution
             mk(
                 "cargo:ripgrep:rg",
                 "rg",
@@ -427,11 +482,12 @@ impl Engine {
                 300,
                 Attribution {
                     kind: AttributionKind::Inferred,
-                    evidence: Some("brew install ripgrep · 时间吻合".into()),
+                    evidence: Some("brew install ripgrep · timing matches".into()),
                     ..Default::default()
                 },
             ),
-            // 独立二进制 + 版本未知（文件大小/签名/Agent 归因在下方补齐）
+            // Standalone binary + version unknown (file size/signature/
+            // Agent attribution filled in below)
             mk(
                 "bin:dws:/Users/demo/.local/bin",
                 "dws",
@@ -445,7 +501,8 @@ impl Engine {
                 Attribution::unknown(),
             ),
         ];
-        // 演示 Agent（名录命中形态）：codex——@openai/codex 是内置名录成员
+        // Demo Agent (list-hit shape): codex — @openai/codex is a
+        // built-in list member
         let mut codex = mk(
             "npm:@openai/codex:codex",
             "codex",
@@ -459,14 +516,15 @@ impl Engine {
             Attribution::unknown(),
         );
         codex.agent_confidence = Some(AgentConfidence::Known);
-        // P1 Agent 元数据演示：登录态 + MCP 挂载名单（含 noterm 自举形态
-        // ——「已接入 NoTerm」徽标的数据源；exa/playwright 是常见的第三方
-        // MCP server 形态）
+        // Agent metadata demo: login state + MCP mount list (including
+        // the noterm bootstrap shape — the data source of the
+        // "integrated with NoTerm" badge; exa/playwright are common
+        // third-party MCP server shapes)
         codex.login_state = Some(true);
         codex.mcp_servers = Some(vec!["noterm".into(), "exa".into(), "playwright".into()]);
         tools.push(codex);
-        // 演示 Agent（2026-09-28 名录扩充形态）：kimi——scoped 包名命中
-        // （Kimi Code，@moonshot-ai/kimi-code）
+        // Demo Agent (an extended list shape): kimi — scoped-package
+        // hit (Kimi Code, @moonshot-ai/kimi-code)
         let mut kimi = mk(
             "npm:@moonshot-ai/kimi-code:kimi",
             "kimi",
@@ -481,8 +539,9 @@ impl Engine {
         );
         kimi.agent_confidence = Some(AgentConfidence::Known);
         tools.push(kimi);
-        // 演示 Agent（2026-09-28 名录扩充形态）：dsh——DeepSeek Harness 的
-        // 裸 bin 命中（源码安装无包名；与工具域演示的 dws 是两个条目）
+        // Demo Agent (an extended list shape): dsh — DeepSeek Harness's
+        // bare-bin hit (source install without a package name; a
+        // separate entry from the tool-domain demo's dws)
         let mut dsh = mk(
             "bin:dsh:/Users/demo/.local/bin",
             "dsh",
@@ -497,17 +556,22 @@ impl Engine {
         );
         dsh.agent_confidence = Some(AgentConfidence::Known);
         tools.push(dsh);
-        // 既有条目的 Agents 域增强：claude 也是名录成员（Known）；gh 带
-        // registry 简介/License 与版本历史（详情行与时间线演示；brew 源在
-        // 真实链路无逐版时间——演示数据仅供视觉验收）；dws 换 Agent 归因
-        // （codex 详情的反向索引行）+ 独立安装的文件大小与未签名结论（警告点
-        // 演示）。used_by 不做演示（demo-http 项目在 /tmp，无依赖证据可索引；
-        // Tools×Projects 双向挂载的真实链路由测试与真机覆盖）
+        // Agents-domain enhancement of existing entries: claude is also
+        // a list member (Known); gh gets a registry
+        // description/license and version history (detail-row and
+        // timeline demos; brew sources have no per-version times on the
+        // real path — demo data is for visual acceptance only); dws
+        // switches to Agent attribution (the reverse-index row of the
+        // codex detail) + standalone-install file size and an unsigned
+        // verdict (warning-dot demo). used_by isn't demoed (the
+        // demo-http project lives in /tmp with no dependency evidence
+        // to index; the real Tools×Projects two-way mounting is covered
+        // by tests and real machines)
         for t in &mut tools {
             match t.name.as_str() {
                 "claude" => t.agent_confidence = Some(AgentConfidence::Known),
                 "gh" => {
-                    t.description = Some("GitHub 官方命令行工具".into());
+                    t.description = Some("GitHub's official command line tool".into());
                     t.license = Some("MIT".into());
                     t.version_history = Some(
                         [
@@ -536,45 +600,66 @@ impl Engine {
             .apply_scan(tools.into_iter().map(|t| (t.key.clone(), t)).collect());
     }
 
-    /// NOTERM_SEED_DEMO 未设时的启动净化：清掉历史验收会话烙进档的 `demo:`
-    /// 前缀假条目——演示条目只在带 env 的会话里存在（seed 后跨扫描保留），
-    /// 无 env 的会话（含正式包）不能让假数据混在真实清单里。壳 setup 在
-    /// 首扫前调用。返回是否清掉了条目。
+    /// Startup purge when NOTERM_SEED_DEMO is unset: clear the fake
+    /// `demo:`-prefixed entries baked into the archive by past
+    /// acceptance sessions — demo entries exist only in sessions
+    /// carrying the env (surviving scans after seeding); sessions
+    /// without the env (including release builds) must not let fake
+    /// data mingle with the real manifest. Called by the shell setup
+    /// before the first scan. Returns whether entries were removed.
     pub fn purge_cli_demo(&self) -> bool {
         self.cli.purge_demo_entries()
     }
 
-    /// 后台扫描 CLI 清单（防重入）。由壳 setup 与 server scan 端点驱动，
-    /// 绝不放在启动关键路径上——shellenv 抓真实 PATH 本身就要起子进程。
+    /// Scan the CLI manifest in the background (re-entry guarded).
+    /// Driven by shell setup and the server scan endpoint — never on
+    /// the startup critical path, since shellenv's real-PATH capture
+    /// itself spawns a subprocess.
     pub async fn run_cli_scan(self: Arc<Self>) {
         loop {
-            // CAS 防重入：check-then-set 在并发触发（HTTP scan 端点 + 壳命令 +
-            // 动作后重扫）下会双双放行。被挡下的请求不能静默丢弃（2026-10-05
-            // codex 事故：动作后重扫撞上在途扫描被吞，npm 半更新窗口里丢的
-            // 条目从此再无自愈机会）——登记补跑标记，本轮收尾后由当前持有
-            // 者续跑一轮，保证最后一个请求者的扫描一定落地
+            // CAS re-entry guard: check-then-set would let both through
+            // under concurrent triggers (HTTP scan endpoint + shell
+            // command + post-action rescans). Turned-away requests must
+            // not be silently dropped (the codex incident: a post-action
+            // rescan hitting an in-flight scan was swallowed, and the
+            // entry lost in npm's half-updated window never healed) —
+            // register the redrive flag; the current holder runs one
+            // more round after wrapping up, guaranteeing the last
+            // requester's scan always lands
             if !self.cli.start_scanning() {
                 self.cli.request_scan_redrive();
-                // 竞速窗口复查：登记与持有者收尾之间没有公共锁，存在
-                // t1(CAS 失败) < t2(持有者 set_scanning(false)) <
-                // t4(持有者 take 到 false 退出) < t3(本任务置位) 的交错——
-                // 标记落在已无人再读的位置，请求照样丢。置位后回查
-                // scanning：已 false 说明持有者恰在空隙收尾，本任务亲自
-                // 接管补跑（continue 重走 CAS）。无活锁：回查通过后重抢
-                // CAS——竞争者抢到则本任务退位（对方收尾必 take 到刚置的
-                // 标记再续跑一轮），无人抢到则本任务接管扫描；两条路都
-                // 收敛，最坏多跑一轮，不会空转。
+                // Race-window recheck: there is no common lock between
+                // registering and the holder's wrap-up, so the
+                // interleaving t1(CAS fail) < t2(holder
+                // set_scanning(false)) < t4(holder takes false, exits) <
+                // t3(this task sets the flag) exists — the flag lands
+                // where nobody reads it anymore and the request is lost
+                // anyway. After setting, re-read scanning: already
+                // false means the holder finished exactly in the gap, so
+                // this task takes over the redrive itself (continue
+                // re-runs the CAS). No livelock: on a passing recheck it
+                // re-acquires the CAS — if a competitor wins, this task
+                // steps aside (the competitor's wrap-up will take the
+                // just-set flag and run another round); if nobody wins,
+                // this task takes over the scan; both paths converge,
+                // at worst one extra round, never spinning.
                 if !self.cli.scanning() {
                     continue;
                 }
                 return;
             }
             let path = crate::shellenv::shell_path().await;
-            // 已有签名结论且文件大小未变的身份键不重探（对齐 version 保留语义
-            // ——codesign 是子进程，独立工具多时每轮全量重跑纯属浪费）；大小
-            // 变化即失效：独立工具自升级换二进制后，旧签名结论对不上新文件，
-            // 必须重探。旧条目无大小（升级前的缓存）无法证不变 → 重探一次后
-            // 快照里就有大小，后续轮次恢复快路径
+            // Identity keys with an existing signature verdict and an
+            // unchanged file size skip re-probing (aligned with the
+            // version-keep semantics — codesign is a subprocess;
+            // rerunning in full every round is pure waste when
+            // standalone tools are many); a size change invalidates the
+            // skip: once a standalone tool self-upgrades and swaps the
+            // binary, the old verdict no longer matches the new file
+            // and must be re-probed. Old entries without a size
+            // (pre-upgrade cache) can't prove immutability → one
+            // re-probe puts the size into the snapshot, and later
+            // rounds restore the fast path
             let signed_known: std::collections::HashMap<String, u64> = {
                 let tools = self.cli.tools_snapshot();
                 tools
@@ -587,24 +672,34 @@ impl Engine {
                     .collect()
             };
             let mut fresh = crate::cli::scan::full_scan(&path, &signed_known).await;
-            // Agent 元数据（登录态 + MCP 挂载）在管线尾部补齐：仅对识别为
-            // Agent 的条目跑（省 IO），纯 fs 读（agent_meta.rs，零子进程零网络）
+            // Agent metadata (login state + MCP mounts) is enriched at
+            // the pipeline tail: runs only for entries identified as
+            // Agents (saves IO), pure fs reads (agent_meta.rs, zero
+            // subprocesses, zero network)
             crate::cli::agent_meta::enrich(&mut fresh).await;
-            // 名录 Agent 缺失判定（0.9.1 ④）：家目录配置证据在场但本轮一条
-            // 都没扫到的适配器 kind——apply_scan 据此保留上一轮的旧条目并打
-            // cli_missing 标（缺失可见，二进制回来即自愈）。判定读上一轮
-            // 缓存快照（必须赶在 apply_scan 消费 fresh 之前）；纯 fs 存在性
-            // 读（至多 6 个 stat），不值得 spawn_blocking
+            // Roster-agent missing detection: adapter kinds whose
+            // home-directory config evidence is present but which
+            // scanned zero entries this round — apply_scan uses this to
+            // keep last round's old entries and flag cli_missing
+            // (visible as missing; self-heals when the binary returns).
+            // The verdict reads the previous round's cache snapshot
+            // (it must happen before apply_scan consumes fresh); pure
+            // fs existence reads (at most 6 stats), not worth
+            // spawn_blocking
             let missing_agents = {
                 let prev = self.cli.tools_snapshot();
                 let home = std::env::var("HOME").unwrap_or_default();
                 crate::cli::agent_meta::detect_missing(&prev, &fresh, std::path::Path::new(&home))
             };
-            // Tools×Projects 依赖索引（P1 循环 B，dep_index.rs）：项目目录的
-            // node_modules/.bin 软链 + Cargo.toml 声明 → 包名索引。used_by 挂在
-            // fresh 上随 apply_scan 一次性入表（每轮整轮覆盖）；项目侧
-            // ProjectLocalTools 存 CliState 随快照出。项目增删改的重算走下一轮
-            // 扫描（MVP 不做实时）；fs 读打包 spawn_blocking 对齐扫描纪律
+            // Tools×Projects dependency index (dep_index.rs): the
+            // project directories' node_modules/.bin symlinks +
+            // Cargo.toml declarations → a package-name index. used_by is
+            // mounted onto fresh and enters the table wholesale with
+            // apply_scan (overwritten each round); the project-side
+            // ProjectLocalTools lives in CliState and goes out with the
+            // snapshot. Recalculation after project add/remove/edit
+            // waits for the next scan (no real-time in MVP); fs reads
+            // packed into spawn_blocking per scan discipline
             let projects = self.project_refs();
             let scan_projects = projects.clone();
             let index =
@@ -616,15 +711,17 @@ impl Engine {
             self.cli.set_project_tools(local);
             self.cli.apply_scan_missing(fresh, &missing_agents);
             self.cli.set_scanning(false);
-            // 收尾接补跑：扫描期间被挡下的请求在此兑现（无请求则退出）
+            // Wrap-up takes the redrive: requests turned away during the
+            // scan are honored here (exit when there were none)
             if !self.cli.take_scan_redrive() {
                 return;
             }
         }
     }
 
-    /// Tools×Projects 依赖索引的项目侧来源（注册序：(id, 名称, 根目录)）。
-    /// 只读配置三字段，不碰运行态
+    /// Project-side source of the Tools×Projects dependency index
+    /// (registration order: (id, name, root)). Reads only three config
+    /// fields, never touches run state
     fn project_refs(&self) -> Vec<(String, String, String)> {
         let services = self.services.lock().unwrap_or_else(|e| e.into_inner());
         let order = self.order.lock().unwrap_or_else(|e| e.into_inner());
@@ -639,20 +736,26 @@ impl Engine {
             .collect()
     }
 
-    /// 进行中的 CLI 动作（key → 动作）；UI 局部 spinner 依据
+    /// In-flight CLI actions (key → action); basis for the UI's local
+    /// spinner
     pub fn cli_active_actions(
         &self,
     ) -> std::collections::HashMap<String, crate::cli::action::CliAction> {
         self.cli.active_actions.snapshot()
     }
 
-    /// 执行 CLI 工具动作（更新/卸载/独立工具删除）——**仅 GUI 入口**（无
-    /// HTTP/MCP 端点，产品设计 §八权限红线）。命令按来源构造
-    /// （action::action_command），注入用户真实 PATH（与 launch_session 同
-    /// 链路）；同族动作经 [`Self::run_queued_cli_action`] 串行排队（0.9.1 ①：
-    /// npm 系/brew/cargo 各一条队，防半更新目录交叉竞争）；成功后触发重扫
-    /// 让新版本立即可见。Remove 走废纸篓通道（[`Self::run_cli_remove`]，
-    /// 不入队）。返回 Err(人话原因) 给前端 toast。
+    /// Execute a CLI tool action (update/uninstall/standalone removal)
+    /// — **GUI entry only** (no HTTP/MCP endpoint; the product design
+    /// §8 permission red line). Commands are built by source
+    /// (action::action_command) with the user's real PATH injected
+    /// (same chain as launch_session); same-family actions queue
+    /// serially via [`Self::run_queued_cli_action`] (one queue each for
+    /// the npm family/brew/cargo, guarding against cross-competition
+    /// over half-updated directories); a successful run triggers a
+    /// rescan so the new version is immediately visible. Remove goes
+    /// through the Trash channel ([`Self::run_cli_remove`], not
+    /// queued). Returns Err(human-readable reason) for the frontend
+    /// toast.
     pub async fn run_cli_action(
         self: Arc<Self>,
         key: &str,
@@ -668,9 +771,13 @@ impl Engine {
         if action == crate::cli::action::CliAction::Remove {
             return self.run_cli_remove(key, &tool).await;
         }
-        // 缺失态条目的动作面（0.9.1 ④）：CLI 已不在本机（家目录配置还在，
-        // 清单保留为缺失态）——没装无可更新/卸载，人话拒绝且不进场（不登记
-        // 动作、不起子进程）。前端隐藏动作按钮是主路径，这里是兜底防线。
+        // The action surface of missing-state entries: the CLI is gone
+        // from this machine (home-directory config remains, the entry
+        // kept as missing) — nothing installed means nothing to
+        // update/uninstall; reject in plain language without entering
+        // the machinery (no action registered, no subprocess spawned).
+        // The frontend hiding the action buttons is the main path; this
+        // is the fallback defense.
         if tool.cli_missing {
             let code = if action == crate::cli::action::CliAction::Uninstall {
                 "missing_tool_uninstall"
@@ -688,8 +795,10 @@ impl Engine {
                 CliRunError::with_detail("source_action_unsupported", tool.source.tag().to_string())
             })?;
 
-        // per-key 防重入保持在请求时刻（insert_if_absent）：排队等待发生在
-        // 队内，不在入口——放宽会造成双击重入
+        // Per-key re-entry guarding stays at request time
+        // (insert_if_absent): queue waiting happens inside the lane, not
+        // at the entrance — relaxing this would allow double-click
+        // re-entry
         if !self.cli.active_actions.insert_if_absent(key, action) {
             return Err(CliRunError::bare("action_in_progress"));
         }
@@ -704,14 +813,17 @@ impl Engine {
             .run_queued_cli_action(tool.source, key, kind, &cmd, 180)
             .await;
         self.cli.active_actions.remove(key);
-        // 动作登记清了必须有事件兜底：重扫无变化时 apply_scan 不 bump，
-        // 没有这一下 spinner 会永远挂着
+        // Clearing the action registration must have an event fallback:
+        // a changeless rescan doesn't bump in apply_scan, and without
+        // this the spinner would hang forever
         self.cli.bump_event();
 
         match result {
             Ok(()) => {
-                // 先即时回填这一个工具的新版本（秒级可见），再走全量重扫
-                //（要数秒：shellenv + 取证大读 + 全 PATH 遍历）
+                // First the immediate backfill of this one tool's new
+                // version (visible within seconds), then the full rescan
+                // (takes seconds: shellenv + forensic big reads + full
+                // PATH walk)
                 self.refresh_cli_version_now(key, &path).await;
                 self.run_cli_scan().await;
                 Ok(())
@@ -720,19 +832,26 @@ impl Engine {
         }
     }
 
-    /// 动作执行核心 + 同源串行队列（0.9.1 ①）：acquire（同族排队）→ begin
-    /// 日志 → spawn → end 日志，返回 (PATH, 结果) 供调用方收尾复用。
+    /// Action-execution core + the same-origin serial queue: acquire
+    /// (same-family queuing) → begin log → spawn → end log; returns
+    /// (PATH, result) for the caller's wrap-up reuse.
     ///
-    /// 队列语义（迭代规划 §二定案）：
-    /// - **持槽区间 = 动作执行生命周期**（spawn 到日志 end 广播完）——即时
-    ///   版本回填与全量重扫刻意留在队外收尾，下一个排队动作不该等一轮
-    ///   数秒到数分钟的全量扫描；
-    /// - **begin 在真正启动时才发**：排队者不发假开始（UI 的 v1 busy 态由
-    ///   active_actions 的请求时刻登记承担，不区分排队/执行）；
-    /// - **失败不堵队**：槽位无论动作成败都在 end 后释放，后续照常执行。
+    /// Queue semantics:
+    /// - **Slot-holding interval = the action's execution lifecycle**
+    ///   (spawn through the log end broadcast) — the immediate version
+    ///   backfill and the full rescan are deliberately left outside the
+    ///   lane for wrap-up; the next queued action shouldn't wait out a
+    ///   multi-second-to-multi-minute full scan;
+    /// - **begin is emitted only at actual start**: queued actions emit
+    ///   no fake start (the UI's v1 busy state is carried by
+    ///   active_actions' request-time registration, not distinguishing
+    ///   queued/running);
+    /// - **Failures don't clog the queue**: the slot is released after
+    ///   end regardless of outcome, and subsequent actions proceed as
+    ///   usual.
     ///
-    /// 不入队的来源（action::ActionLane::of 为 None，如 Remove/独立工具）
-    /// 恒直通。
+    /// Sources not queued (action::ActionLane::of is None, e.g. Remove/
+    /// standalone tools) always pass straight through.
     async fn run_queued_cli_action(
         &self,
         source: crate::cli::CliSource,
@@ -741,9 +860,12 @@ impl Engine {
         cmd: &crate::cli::action::ActionCommand,
         timeout_secs: u64,
     ) -> (String, Result<(), CliRunError>) {
-        // 同源串行队列：同族动作在此排队等槽（None = 不入队的来源，直通）。
-        // permit 持有到函数返回（end_action_log 之后）自然释放——即时回填
-        // 与全量重扫在队外收尾，不占着槽让下一个动作等一轮全量扫描
+        // Same-origin serial queue: same-family actions wait for the
+        // slot here (None = unqueued source, straight through). The
+        // permit is held until the function returns (after
+        // end_action_log), released naturally — the immediate backfill
+        // and full rescan wrap up outside the lane, not holding the
+        // slot while the next action waits out a full scan
         let _lane = self.cli.action_lanes.acquire(source).await;
         let path = crate::shellenv::shell_path().await;
         self.cli.begin_action_log(key, kind);
@@ -757,20 +879,31 @@ impl Engine {
         (path, result)
     }
 
-    /// 删除独立工具（P1 循环 C，**仅 GUI 入口**——与更新/卸载同一权限红线）：
-    /// macOS **废纸篓**语义（osascript 请 Finder 移入 Trash，可恢复）。
-    /// 资格（action::removable_standalone）：仅 Standalone/Unknown 且无包名
-    /// ——有包管理器可退的工具走卸载矩阵，不归废纸篓管。
+    /// Delete a standalone tool (**GUI entry only** — the same
+    /// permission red line as update/uninstall): macOS **Trash**
+    /// semantics (osascript asks Finder to move it into the Trash,
+    /// recoverable).
+    /// Eligibility (action::removable_standalone): only
+    /// Standalone/Unknown without a package name — tools with a package
+    /// manager to fall back on go through the uninstall matrix, not the
+    /// Trash.
     ///
-    /// 防护与收尾对齐动作命令模式：真实 PATH 注入（osascript 是系统二进制，
-    /// 无 jconsole 类陌生二进制副作用）、kill_on_drop + 进程组击杀、
-    /// stdin null、10s 超时（Finder 挪一个文件用不了更久；忙等即失败）。
-    /// **绝不 rm 兜底**：删除是不可逆级别的破坏性动作（Trash 可恢复、rm
-    /// 不能），osascript 失败时静默降级成 rm 等于把"可撤销"承诺偷换成
-    /// "不可撤销"——失败就失败，人话报错让用户重试。成功后：条目即时从
-    /// 清单移除（CliState::remove_tool，秒级可见）+ 全量重扫收尾（对齐卸载
-    /// 动作；扫描自然不再收录已入 Trash 的二进制）+ 动作输出留档
-    /// （kind="remove"，失败卡长驻的既有形态）。
+    /// Guards and wrap-up align with the action-command pattern: real
+    /// PATH injection (osascript is a system binary, none of the
+    /// unknown-binary side effects of the jconsole kind), kill_on_drop
+    /// plus process-group kill, null stdin, 10s timeout (Finder moving one
+    /// file takes no longer; busy-waiting past it means failure).
+    /// **Never an rm fallback**: deletion is an irreversible-class
+    /// destructive action (Trash recovers, rm doesn't); silently
+    /// degrading an osascript failure into rm would smuggle the
+    /// "undoable" promise into "irreversible" — a failure is a failure,
+    /// reported in plain language for the user to retry. On success:
+    /// the entry is removed from the manifest immediately
+    /// (CliState::remove_tool, visible within seconds) + a full rescan
+    /// wraps up (aligned with uninstall; the scan naturally no longer
+    /// collects binaries already in the Trash) + the action-output
+    /// archive (kind="remove", the existing long-lived failure-card
+    /// shape).
     async fn run_cli_remove(
         self: Arc<Self>,
         key: &str,
@@ -795,9 +928,10 @@ impl Engine {
         self.cli.begin_action_log(key, "remove");
         let cli = &self.cli;
         let sink_key = key.to_string();
-        // inject_proxy=false：废纸篓是纯本地 Finder 动作，不做代理注入——
-        // 代理解析的 shell dump 首次可达数秒（SHELL_PROBE_TIMEOUT 兜底 8s），
-        // 会吃死 10s 删除预算
+        // inject_proxy=false: trashing is a purely local Finder action,
+        // no proxy injection — the shell dump for proxy resolution can
+        // take seconds on first reach (SHELL_PROBE_TIMEOUT bottoms out
+        // at 8s), which would eat the entire 10s removal budget
         let result = Self::spawn_cli_action(&cmd, &path, 10, false, move |bytes| {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
@@ -809,18 +943,25 @@ impl Engine {
         });
         self.cli.end_action_log(key, result.is_ok());
         self.cli.active_actions.remove(key);
-        // 动作登记清了必须有事件兜底：重扫无变化时不 bump，spinner 会挂
+        // Clearing the action registration must have an event fallback:
+        // a changeless rescan doesn't bump, and the spinner would hang
         self.cli.bump_event();
 
         match result {
             Ok(()) => {
-                // 清单即时移除（人工层保留：重装回来配置还在，与卸载语义一致）
+                // Immediate manifest removal (manual layer kept: the
+                // config survives a reinstall, same semantics as
+                // uninstall)
                 self.cli.remove_tool(key);
-                // 重扫收尾（与卸载动作同链路：used_by 等派生索引一并重算）。
-                // 已知边界（评审 P2-4，窄竞态暂不修）：若删除瞬间恰有一轮扫描
-                // 在途，其 apply_scan 可能带着"已入 Trash 之前的盘点"把条目
-                // 重植回来（幽灵条目），下一轮扫描自然清掉——只影响一次刷新
-                // 的显示，文件本身不会被复活，不构成数据问题
+                // Rescan wrap-up (same chain as uninstall: derived
+                // indexes like used_by are recomputed along the way).
+                // Known boundary (a narrow race, deliberately unfixed):
+                // if a scan happens to be in flight at the moment of
+                // deletion, its apply_scan may replant the entry from a
+                // "pre-Trash inventory" (ghost entry), naturally cleared
+                // by the next scan — it only affects one refresh's
+                // display; the file itself is never resurrected, so it
+                // isn't a data problem
                 self.run_cli_scan().await;
                 Ok(())
             }
@@ -828,10 +969,13 @@ impl Engine {
         }
     }
 
-    /// 升级成功后的即时版本回填：只探这一个二进制的 `--version` 并就地写入
-    /// version、立刻广播。全量重扫要数秒，空窗期详情页还挂着旧的
-    /// "本地 → 最新"对比态，用户会以为升级没生效（真机 dws 反馈）。
-    /// shell_path 复用动作执行时已抓的，不再额外起 shell。
+    /// Immediate version backfill after a successful upgrade: probes
+    /// only this one binary's `--version`, writes version in place and
+    /// broadcasts at once. The full rescan takes seconds, and during
+    /// the gap the detail page still shows the stale "local → latest"
+    /// comparison, making users think the upgrade didn't take (real
+    /// dws feedback). shell_path is reused from the action's execution;
+    /// no extra shell spawn.
     async fn refresh_cli_version_now(&self, key: &str, path_env: &str) {
         let path = {
             let tools = self.cli.tools_snapshot();
@@ -847,10 +991,13 @@ impl Engine {
         }
     }
 
-    /// 详情页"子命令"卡的数据源：按需抓 `--help`/`-h` 输出并解析子命令
-    ///（防护同版本探测；不进扫描——只在用户真正打开详情时花这一次子进程）。
-    /// 结果缓存进工具条目（Some(空) 也落盘：拉过没内容就不再重试），
-    /// 事件回流后卡片出现。
+    /// Data source of the detail page's "subcommands" card: fetches
+    /// `--help`/`-h` output on demand and parses subcommands (guards as
+    /// with version probing; not part of the scan — the subprocess is
+    /// spent only when the user actually opens the detail). Results are
+    /// cached into the tool entry (Some(empty) persists too: pulled but
+    /// nothing to parse means no retry); the card appears once the
+    /// event flows back.
     pub async fn run_cli_help(self: Arc<Self>, key: &str) -> Result<String, CliRunError> {
         let tool = {
             let tools = self.cli.tools_snapshot();
@@ -863,18 +1010,24 @@ impl Engine {
             return Err(CliRunError::bare("tool_no_binary"));
         }
         let path_env = crate::shellenv::shell_path().await;
-        // 手册全文直供（不解析不缓存，owner 2026-09-27 裁定）：每次打开都
-        // 实时跑三通道（--help → -h → help），原文即真相
+        // The manual's full text is supplied verbatim (not parsed, not
+        // cached): every open runs the three channels live (--help →
+        // -h → help); the original text is the truth
         crate::cli::scan::capture_help(&tool.path, &path_env, 3)
             .await
             .ok_or_else(|| CliRunError::bare("help_unavailable"))
     }
 
-    /// 执行人工层自定义命令（二期）——**仅 GUI 入口**。check：跑用户配置的
-    /// 检查命令，从输出解析版本号写入 latest（驱动状态机比对）；解析失败
-    /// 返回原始首行供展示，状态不动。update：跑升级命令，成功后重扫取新版本。
-    /// update 分支同样走同源串行队列（0.9.1 ①）——自定义升级命令可能与
-    /// 同族的包管理器动作交叉改写同一全局目录；check 是只读探测，不入队。
+    /// Execute a manual-layer custom command — **GUI entry only**.
+    /// check: runs the user's configured check command, parses the
+    /// version from its output into latest (driving the status
+    /// comparison); a parse failure returns the raw first line for
+    /// display, status untouched. update: runs the upgrade command, and
+    /// on success rescans for the new version. The update branch also
+    /// goes through the same-origin serial queue — a custom upgrade
+    /// command may cross-write the same global directory as
+    /// same-family package-manager actions; check is a read-only probe
+    /// and isn't queued.
     pub async fn run_cli_user_command(
         self: Arc<Self>,
         key: &str,
@@ -897,8 +1050,10 @@ impl Engine {
             self.cli.bump_event();
         }
         let (path, result) = {
-            // 同源串行队列（仅 update）：条目已消失（无来源可得）或来源不
-            // 入队（独立工具——自定义命令的常态用户）时恒直通
+            // Same-origin serial queue (update only): entries already
+            // gone (no source to get) or unqueued sources (standalone
+            // tools — the norm for custom commands) always pass
+            // straight through
             let lane_source = if is_update {
                 self.cli.tools_snapshot().get(key).map(|t| t.source)
             } else {
@@ -910,7 +1065,8 @@ impl Engine {
             };
             let path = crate::shellenv::shell_path().await;
             let timeout = if is_update { 300 } else { 30 };
-            // 动作输出留档与广播：check 只跑 30s 也记录（完整输出比 toast 第一行有用）
+            // Action-output archive and broadcast: even a 30s check is
+            // recorded (the full output beats the toast's first line)
             let kind = if is_update { "update" } else { "check" };
             self.cli.begin_action_log(key, kind);
             let cli = &self.cli;
@@ -924,7 +1080,9 @@ impl Engine {
         };
         if is_update {
             self.cli.active_actions.remove(key);
-            // 动作登记清了必须有事件兜底（重扫无变化时不 bump，spinner 会挂）
+            // Clearing the action registration must have an event
+            // fallback (a changeless rescan doesn't bump; the spinner
+            // would hang)
             self.cli.bump_event();
         }
         match result {
@@ -936,7 +1094,9 @@ impl Engine {
                         return Ok(v);
                     }
                 } else {
-                    // 自升级改写了二进制：先即时回填（秒级可见），再全量重扫
+                    // The self-upgrade rewrote the binary: immediate
+                    // backfill first (visible within seconds), then the
+                    // full rescan
                     self.refresh_cli_version_now(key, &path).await;
                     self.run_cli_scan().await;
                 }
@@ -948,8 +1108,10 @@ impl Engine {
         }
     }
 
-    /// 跑一行用户命令（/bin/sh -c；stdout+stderr 合并返回；进程组击杀防
-    /// 孤儿——`run_child`：超时 killpg 清整组，sh 拉起的孙进程不残留）
+    /// Run a one-line user command (/bin/sh -c; stdout+stderr merged on
+    /// return; process-group kill against orphans — `run_child`:
+    /// timeout killpg clears the whole group, grandchildren spawned by
+    /// sh don't linger)
     async fn spawn_shell_command(
         cmd: &str,
         path_env: &str,
@@ -958,9 +1120,12 @@ impl Engine {
     ) -> Result<String, CliRunError> {
         let mut proc = tokio::process::Command::new("/bin/sh");
         proc.arg("-c").arg(cmd).env("PATH", path_env);
-        // 代理环境注入（0.9.2 评审补）：用户自定义的 check/update 命令走
-        // /bin/sh（非登录 shell，不吃 rc 注入），与包管理器动作同病——
-        // 终端里能跑通的命令在应用里直连失败；同款注入对齐终端语义
+        // Proxy environment injection: the user's custom check/update
+        // commands run via /bin/sh (not a login shell, picking up no rc
+        // injection), suffering the same ailment as package-manager
+        // actions — commands that work in a terminal fail on a direct
+        // connection inside the app; the same injection aligns with
+        // terminal semantics
         for (k, v) in crate::proxy::child_env_vars().await {
             proc.env(k, v);
         }
@@ -982,8 +1147,10 @@ impl Engine {
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         let err = String::from_utf8_lossy(&out.stderr);
         if !err.trim().is_empty() {
-            // 分隔符不能省：stdout 无尾换行时两段黏连成一行，检查命令的
-            // "Current/Latest" 双行输出会被解析成一行、版本取错
+            // The separator must not be skipped: when stdout lacks a
+            // trailing newline the two segments glue into one line, and
+            // a check command's "Current/Latest" two-line output would
+            // parse as a single line with the wrong version taken
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
@@ -1009,10 +1176,13 @@ impl Engine {
         Ok(text)
     }
 
-    /// 跑一个动作命令到结束（输出截尾带回；进程组击杀防超时留孤儿子进程
-    /// ——`run_child`：npm/brew 的 postinstall 拉起的孙进程也要一并清场）。
-    /// timeout 由调用方给：包管理器动作 180s（brew 升级可以很慢），
-    /// 删除（osascript 挪一个文件）10s。
+    /// Run one action command to completion (tail-truncated output
+    /// returned; process-group kill against orphaned grandchildren on
+    /// timeout — `run_child`: grandchildren spawned by npm/brew
+    /// postinstall scripts must be cleared too).
+    /// The timeout is the caller's choice: 180s for package-manager
+    /// actions (brew upgrades can be slow), 10s for removal
+    /// (osascript moving one file).
     async fn spawn_cli_action(
         cmd: &crate::cli::action::ActionCommand,
         path_env: &str,
@@ -1022,11 +1192,16 @@ impl Engine {
     ) -> Result<(), CliRunError> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
-        // 代理环境注入（0.9.2）：npm/brew/cargo 只认环境变量，GUI 干净环境
-        // 直连在代理用户的网络上必死（终端 3s、应用 180s 超时的根因）；
-        // 注入值 = 设置 → 网络三态的当前解析（Auto 复刻终端环境）。
-        // inject_proxy=false 供纯本地命令（废纸篓 osascript）跳过——
-        // 代理解析的 shell dump 有秒级延迟，别花在不上网的命令上
+        // Proxy environment injection: npm/brew/cargo only understand
+        // environment variables; a GUI's clean environment dies on
+        // proxied networks with a direct connection (the root cause of
+        // 3s in a terminal vs. a 180s app timeout); the injected value
+        // = the Settings → Network three-state's current resolution
+        // (Auto replicates the terminal environment).
+        // inject_proxy=false lets purely local commands (the Trash
+        // osascript) skip it — proxy resolution's shell dump has
+        // seconds of latency, not to be spent on commands that never
+        // touch the network
         if inject_proxy {
             for (k, v) in crate::proxy::child_env_vars().await {
                 proc.env(k, v);
@@ -1067,9 +1242,10 @@ impl Engine {
         })
     }
 
-    // ---------- 配置管理 ----------
+    // ---------- Config management ----------
 
-    /// 新增项目；`config.id` 为空时自动生成。返回最终 id。
+    /// Add a project; `config.id` is auto-generated when empty.
+    /// Returns the final id.
     pub async fn add_project(&self, mut config: ProjectConfig) -> EngineResult<String> {
         if config.id.is_empty() {
             config.id = new_id();
@@ -1077,11 +1253,11 @@ impl Engine {
         let id = config.id.clone();
         if !valid_id(&id) {
             return Err(EngineError::Spawn(format!(
-                "项目 id 只能包含字母、数字、下划线或连字符（≤64 字符）：{id}"
+                "project id may only contain letters, digits, underscore or hyphen (max 64 chars): {id}"
             )));
         }
         if config.name.trim().is_empty() {
-            return Err(EngineError::Spawn("项目名称不能为空".into()));
+            return Err(EngineError::Spawn("project name must not be empty".into()));
         }
         config.stacks = crate::stacks::detect_stacks(std::path::Path::new(&config.path));
         let managed = self.new_managed(config);
@@ -1101,11 +1277,14 @@ impl Engine {
         Ok(id)
     }
 
-    /// 更新项目配置（名称/命令/环境变量等）。运行中的服务不受影响，下次启动生效。
+    /// Update a project's config (name/command/env vars etc.). A
+    /// running service is unaffected; changes take effect on the next
+    /// start.
     pub async fn update_project(&self, mut config: ProjectConfig) -> EngineResult<()> {
-        // 与 add 同口径：HTTP API 是第一人格，不能只靠前端表单兜底
+        // Same gate as add: the HTTP API is the first-class citizen and
+        // can't rely on frontend form validation alone
         if config.name.trim().is_empty() {
-            return Err(EngineError::Spawn("项目名称不能为空".into()));
+            return Err(EngineError::Spawn("project name must not be empty".into()));
         }
         let m = self.get(&config.id)?;
         config.stacks = crate::stacks::detect_stacks(std::path::Path::new(&config.path));
@@ -1115,19 +1294,21 @@ impl Engine {
         Ok(())
     }
 
-    /// 删除项目：运行中则先停止。
+    /// Remove a project: stops it first if running.
     pub async fn remove_project(&self, id: &str) -> EngineResult<()> {
         let m = self.take(id)?;
-        let _ = stop_inner(&self.events_tx, m.clone(), self.grace()).await; // 未在运行时忽略 NotRunning
+        let _ = stop_inner(&self.events_tx, m.clone(), self.grace()).await; // ignore NotRunning when not running
         if let Some(p) = &m.logs {
-            p.remove_file(); // 项目没了，日志文件一并清掉
+            p.remove_file(); // the project is gone; remove its log file too
         }
         self.runtime_hints
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
-        // 实时体检数据一并清掉：采样环/树/探活随项目消失，事件从全局环里滤除
-        // （事件文件里的旧行不动，随截半压实自然老化）
+        // Live-health data cleared along with it: sample rings/tree/
+        // probes vanish with the project, events filtered out of the
+        // global ring (old lines in the event file stay put and age out
+        // via compaction)
         self.metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1167,9 +1348,10 @@ impl Engine {
         Ok(self.get(id)?.current_state())
     }
 
-    // ---------- 生命周期 ----------
+    // ---------- Lifecycle ----------
 
-    /// 启动服务。`by` 归因操作者（GUI/API/MCP/系统），进详情页动态时间线。
+    /// Start a service. `by` attributes the operator
+    /// (GUI/API/MCP/system) into the detail page's activity timeline.
     pub async fn start(&self, id: &str, by: Actor) -> EngineResult<crate::types::ServiceState> {
         let m = self.get(id)?;
         let _g = m.op.lock().await;
@@ -1179,7 +1361,8 @@ impl Engine {
             Err(e) => self.record_event(id, by, "start", Some(short_detail(&e.to_string()))),
         }
         if result.is_ok() {
-            // persist 派生认领线索：应用无论怎么退出，重启后都能认回幸存进程
+            // persist derives the adoption hints: however the app exits,
+            // survivors can be reclaimed after restart
             self.persist();
         }
         result
@@ -1190,21 +1373,25 @@ impl Engine {
         let state = stop_inner(&self.events_tx, m, self.grace()).await;
         match &state {
             Ok(_) => self.record_event(id, by, "stop", None),
-            // 未运行时的"停止"是空操作，不进时间线；超时等真实失败要记
+            // "Stop" while not running is a no-op and stays out of the
+            // timeline; real failures like timeouts are recorded
             Err(e) if !matches!(e, EngineError::NotRunning | EngineError::Starting) => {
                 self.record_event(id, by, "stop", Some(short_detail(&e.to_string())))
             }
             _ => {}
         }
-        // 惰性落盘：清除认领线索，并把日志识别到的访问入口一并写入
+        // Lazy persistence: clears the adoption hints and also writes
+        // the access entry learned from logs
         self.persist();
         state
     }
 
     pub async fn restart(&self, id: &str, by: Actor) -> EngineResult<crate::types::ServiceState> {
-        // 内部走 raw 版本：一次重启在时间线是一条动作，不是 stop+start 两条
+        // Internally goes through the raw versions: one restart is one
+        // timeline action, not a stop+start pair
         if let Err(EngineError::NotRunning | EngineError::Starting) = self.stop_raw(id).await {
-            // Error 态的残留 waiter 尚未落地时也允许直接重启
+            // Also allow a direct restart while an Error state's residual
+            // waiter hasn't landed yet
         }
         let result = self.start_raw(id).await;
         match &result {
@@ -1214,9 +1401,12 @@ impl Engine {
         result
     }
 
-    /// 批量重启当前运行中的服务（设置 → 网络「重启 N 个服务」）：
-    /// 逐个串行（并发重启会同时打满 CPU/端口竞争，串行也最贴近用户逐个
-    /// 手点的语义）。返回 (成功数, 失败的 (名称, 错误))；未运行返回 0。
+    /// Batch-restart the currently running services (Settings →
+    /// Network "restart N services"): one by one, serially (concurrent
+    /// restarts would saturate CPU and contend on ports together;
+    /// serial also best matches the semantics of the user clicking
+    /// each one). Returns (success count, failed (name, error)); 0
+    /// when none run.
     pub async fn restart_running(&self, by: Actor) -> (usize, Vec<(String, String)>) {
         let running: Vec<(String, String)> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
@@ -1242,8 +1432,9 @@ impl Engine {
         (ok, failed)
     }
 
-    /// 不进时间线的启动（restart 内部、自动重启路径经 run_metrics_watch 的
-    /// 状态翻转另有归因策略时使用）
+    /// A start that stays out of the timeline (used by restart
+    /// internally, and by auto-restart paths should run_metrics_watch's
+    /// state flips get their own attribution policy)
     async fn start_raw(&self, id: &str) -> EngineResult<crate::types::ServiceState> {
         let m = self.get(id)?;
         let _g = m.op.lock().await;
@@ -1259,12 +1450,15 @@ impl Engine {
         state
     }
 
-    /// 停止全部运行中/启动中的服务（宿主退出前清理，防止孤儿进程占端口）。
-    /// 并发停止、互不阻塞；未运行的自动跳过。
+    /// Stop all running/starting services (cleanup before host exit,
+    /// preventing orphan processes hogging ports). Stops run
+    /// concurrently without blocking each other; not-running ones skip
+    /// automatically.
     pub async fn stop_all(&self) {
         let targets: Vec<Arc<Managed>> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
-            // 终态也可能有等待中的自动重启，逐项停止会同时取消这些任务。
+            // Terminal states may still hold pending auto-restarts;
+            // stopping each also cancels those tasks.
             map.values().cloned().collect()
         };
         if targets.is_empty() {
@@ -1279,13 +1473,16 @@ impl Engine {
         while let Some(res) = set.join_next().await {
             let _ = res;
         }
-        // 停止后清 pgid，persist 派生的认领线索随之消失
+        // pgids cleared after stopping; the derived adoption hints
+        // vanish with them
         self.persist();
     }
 
-    /// 应用退出路径的快速停止：只发信号、不等终态（短宽限后 SIGKILL）。
-    /// stop_all 的完整语义（终态确认 + 存档清理）对"进程即将退出"是纯浪费——
-    /// 无视 SIGTERM 的服务曾把 Cmd+Q 拖到 ~9s 无响应
+    /// Fast stop on the app-exit path: signal only, no waiting for the
+    /// terminal state (SIGKILL after a short grace). stop_all's full
+    /// semantics (terminal-state confirmation + archive cleanup) are
+    /// pure waste for "the process is about to exit" — SIGTERM-ignoring
+    /// services once dragged Cmd+Q into ~9s of unresponsiveness
     pub async fn halt_all(&self) {
         let targets: Vec<Arc<Managed>> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
@@ -1301,7 +1498,8 @@ impl Engine {
         }
     }
 
-    /// 清空项目日志：内存环 + 日志文件一起清（UI「清空」/Agent 清理用）
+    /// Clear a project's logs: memory ring + log file together (for
+    /// the UI's "Clear" / Agent cleanup)
     pub fn clear_logs(&self, id: &str) -> EngineResult<()> {
         let m = self.get(id)?;
         m.ring.clear();
@@ -1311,14 +1509,16 @@ impl Engine {
         Ok(())
     }
 
-    /// 取某项目最近 n 行日志（旧→新）
+    /// Take a project's most recent n log lines (oldest → newest)
     pub fn tail_logs(&self, id: &str, n: usize) -> EngineResult<Vec<crate::types::LogLine>> {
         Ok(self.get(id)?.ring.last_n(n))
     }
 
-    // ---------- 实时体检（详情页右栏：资源/探活/动态） ----------
+    // ---------- Live health (detail page right panel:
+    // resources/probes/activity) ----------
 
-    /// 记一条动态事件：内存环 + 追加落盘。IO 失败静默（持久化不影响主链路）
+    /// Record one activity event: memory ring + append to disk. IO
+    /// failures are silent (persistence never affects the main flow)
     fn record_event(&self, project_id: &str, actor: Actor, action: &str, detail: Option<String>) {
         let ev = AuditEvent {
             ts_ms: crate::types::now_ms(),
@@ -1339,7 +1539,7 @@ impl Engine {
         }
     }
 
-    /// 某项目最近 n 条动态事件（旧→新）
+    /// A project's most recent n activity events (oldest → newest)
     pub fn recent_events(&self, id: &str, n: usize) -> Vec<AuditEvent> {
         let all: Vec<AuditEvent> = self
             .events
@@ -1353,10 +1553,14 @@ impl Engine {
         all.into_iter().skip(skip).collect()
     }
 
-    /// 详情页实时体检回填：打开即有完整历史（曲线/进程树/探活/动态），
-    /// 无热身期。之后前端按 3s 轮询同一接口——历史归引擎所有，视图切页签/
-    /// 返回画廊随便销毁重建，曲线不断线。
-    /// 进程树仅运行中返回；采样环跨停止保留（"停止前的最后曲线"有排查价值）
+    /// Live-health backfill for the detail page: full history on open
+    /// (curves/process tree/probes/activity), no warm-up. The frontend
+    /// then polls the same endpoint every 3s — history belongs to the
+    /// engine, so views may destroy and rebuild freely when switching
+    /// tabs or returning to the gallery without breaking the curves.
+    /// The process tree is returned only while running; the sample ring
+    /// survives stops (the "last curve before stopping" has diagnostic
+    /// value)
     pub fn live_detail(&self, id: &str) -> EngineResult<LiveDetail> {
         let m = self.get(id)?;
         let running = matches!(m.current_state().status, ServiceStatus::Running);
@@ -1388,27 +1592,35 @@ impl Engine {
         })
     }
 
-    /// 环尾段读取（旧→新）
+    /// Ring-tail read (oldest → newest)
     fn ring_tail<T: Clone>(map: &HashMap<String, VecDeque<T>>, id: &str, n: usize) -> Vec<T> {
         map.get(id)
             .map(|q| q.iter().rev().take(n).rev().cloned().collect())
             .unwrap_or_default()
     }
 
-    /// 实时体检观察任务：宿主在 async 运行时里拉起（GUI 壳 setup 后 spawn）。
-    /// 一个循环三件事：
-    /// ① 每 3s 对运行中项目采样资源（树合计 + 进程行）推进环；
-    /// ② 约每 9s 对配置了访问入口的运行中项目做一次 HTTP 探活；
-    /// ③ 订阅状态/配置事件，把引擎自主行为（崩溃/自行退出/识别入口）记入动态
-    ///    ——GUI/API/MCP 动作由各自调用点归因记录，这里只兜引擎自己的。
+    /// Live-health watcher task: launched by the host into the async
+    /// runtime (spawned by the GUI shell after setup). One loop, three
+    /// jobs:
+    /// ① every 3s, sample resources of running projects (tree totals +
+    ///    process rows) and advance the rings;
+    /// ② roughly every 9s, run one HTTP probe against running projects
+    ///    with a configured access entry;
+    /// ③ subscribe to state/config events and record engine-autonomous
+    ///    behavior (crash/self-exit/learned entry) into the activity
+    ///    log — GUI/API/MCP actions are attributed by their own call
+    ///    sites; this covers only the engine's own.
     pub async fn run_metrics_watch(self: Arc<Self>) {
         let mut ev_rx = self.subscribe_events();
         let mut cfg_rx = self.subscribe_config_events();
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // no_proxy：探测对象恒为本地服务（127.0.0.1），绝不能被 http_proxy 等
-        // 环境代理劫持——代理回程的 502 会把正常服务误报为异常、延迟失真
-        // （2026-10-11 带代理 shell 跑 dev 的实录，probe 单测同场翻车实证）
+        // no_proxy: the probe target is always a local service
+        // (127.0.0.1) and must never be hijacked by environment proxies
+        // like http_proxy — a proxy's 502 on the return path would
+        // misreport healthy services as broken and skew latency
+        // (observed running dev under a proxied shell; the probe unit
+        // test failed the same way, confirming it)
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
             .no_proxy()
@@ -1432,7 +1644,9 @@ impl Engine {
                 },
                 cfg = cfg_rx.recv() => match cfg {
                     Ok(cfg) => {
-                        // 自动识别访问入口：明细只带端口段（:5173），完整地址在配置里
+                        // Auto-detected access entry: the detail carries
+                        // only the port segment (:5173); the full address
+                        // lives in the config
                         let detail = cfg.url.as_ref().map(|u| {
                             u.rsplit(':')
                                 .next()
@@ -1448,8 +1662,10 @@ impl Engine {
         }
     }
 
-    /// 一轮资源采样：只对运行中项目进行；无运行项目时不碰进程表（空转零成本）。
-    /// CPU 差值需要全表上一帧，无法只刷目标树（sysinfo 采样机制下限）
+    /// One resource-sampling round: running projects only; the process
+    /// table is untouched when nothing runs (idle costs nothing). CPU
+    /// deltas need the previous frame of the whole table, so refreshing
+    /// only the target trees is impossible (a sysinfo sampling limit)
     fn metrics_tick(&self) {
         let targets: Vec<(String, u32)> = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
@@ -1490,8 +1706,10 @@ impl Engine {
                     });
                     rows.insert(id, tree);
                 }
-                // 领头进程瞬时不可见（崩溃瞬间）：树清空，采样环保留——
-                // "停止前的最后一段曲线"有排查价值
+                // Leader momentarily invisible (the instant of a crash):
+                // the tree clears, the sample ring stays — "the last
+                // stretch of curve before stopping" has diagnostic
+                // value
                 None => {
                     rows.remove(&id);
                 }
@@ -1499,8 +1717,10 @@ impl Engine {
         }
     }
 
-    /// 一轮访问探活：GET 访问入口，状态码 + 延迟进环。连接失败与 4xx/5xx
-    /// 都记录（能连上但 500 与连接被拒是两种不同的信号）
+    /// One access-probe round: GET the access entry; status code +
+    /// latency enter the ring. Connection failures and 4xx/5xx are both
+    /// recorded (connects-but-500 and connection-refused are two
+    /// different signals)
     async fn probe_tick(&self, http: Option<&reqwest::Client>) {
         let Some(http) = http else {
             return;
@@ -1550,32 +1770,41 @@ impl Engine {
         }
     }
 
-    /// 状态事件 → 引擎自主行为归档（崩溃/自行退出）。用户与 Agent 的动作
-    /// 由 start/stop/restart 调用点归因，这里只兜引擎自己的：
-    /// - stop 在途 / 接管会话的终态：动作点已记录（接管崩溃在 adopt_watch_tick）；
-    /// - spawn 失败（消息前缀固定）：start 动作自带失败详情，不另记崩溃；
-    /// - 自动恢复不单独记事件：非接管会话的重启不经 engine.start，无法可靠
-    ///   区分"自动"与"用户手动"，按「只做有把握的归因」原则放弃（状态徽章
-    ///   已反映恢复后的 Running）。
+    /// State events → engine-autonomous archiving (crash/self-exit).
+    /// User and Agent actions are attributed at their start/stop/
+    /// restart call sites; this covers only the engine's own:
+    /// - a stop in flight / an adopted session's terminal state: the
+    ///   action site already recorded it (adopted crashes in
+    ///   adopt_watch_tick);
+    /// - spawn failure (fixed message prefix): the start action carries
+    ///   its own failure detail, no separate crash record;
+    /// - automatic recovery records no separate event: non-adopted
+    ///   restarts don't pass through engine.start, so "automatic" vs.
+    ///   "manual" can't be reliably distinguished — dropped per the
+    ///   "only confident attributions" principle (the status badge
+    ///   already reflects the recovered Running).
     fn audit_state_change(&self, ev: ServiceEvent, last: &mut HashMap<String, ServiceStatus>) {
         let prev = last.insert(ev.project_id.clone(), ev.state.status);
         if prev == Some(ev.state.status) {
-            return; // 无翻转不记
+            return; // no flip, no record
         }
         let managed = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
             map.get(&ev.project_id).cloned()
         };
         let Some(m) = managed else {
-            return; // 项目已删
+            return; // project already deleted
         };
         if m.stop_req.load(Ordering::SeqCst) || m.adopted.load(Ordering::SeqCst) {
             return;
         }
         match ev.state.status {
             ServiceStatus::Error => {
-                // spawn 失败的"start 动作已带失败详情"，按结构化归因判定
-                //（旧实现匹配中文消息前缀，文案一改抑制就失效）
+                // For spawn failures "the start action already carries
+                // the failure detail"; judged by the structured
+                // attribution (the old implementation matched the
+                // Chinese message prefix — any copy change broke the
+                // suppression)
                 let is_spawn_fail = ev.state.fail_reason.as_ref() == Some(&FailReason::SpawnFailed);
                 if !is_spawn_fail {
                     self.record_event(
@@ -1594,7 +1823,7 @@ impl Engine {
         }
     }
 
-    // ---------- 内部 ----------
+    // ---------- Internals ----------
 
     fn get(&self, id: &str) -> EngineResult<Arc<Managed>> {
         self.services
@@ -1616,7 +1845,8 @@ impl Engine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|x| x != id);
-        // 标记剥离：阻止在途的自动重启任务把已删除的项目复活
+        // Detach flag: blocks in-flight auto-restart tasks from reviving
+        // the deleted project
         m.detach();
         Ok(m)
     }
@@ -1625,7 +1855,8 @@ impl Engine {
         Duration::from_millis(self.stop_grace_ms.load(Ordering::SeqCst))
     }
 
-    /// 广播项目集合结构变化（无订阅者时静默）
+    /// Broadcast a project-set structure change (silent with no
+    /// subscribers)
     fn notify_projects_changed(&self) {
         let _ = self.projects_changed_tx.send(());
     }
@@ -1634,8 +1865,10 @@ impl Engine {
         let Some(path) = &self.persist_path else {
             return;
         };
-        // 互斥整个"写 tmp → fsync → rename"：不同项目的启停会并发走到这里，
-        // 两个任务交错写同一 tmp 文件时，rename 可能提交被后者截断的半档
+        // Mutex over the whole "write tmp → fsync → rename": different
+        // projects' start/stop reach here concurrently, and when two
+        // tasks interleave writes to the same tmp file, the rename may
+        // commit a half-archive truncated by the latter
         let _persist_guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (projects, runtime) = {
             let map = self.services.lock().unwrap_or_else(|e| e.into_inner());
@@ -1645,8 +1878,10 @@ impl Engine {
             for id in order.iter() {
                 let Some(m) = map.get(id) else { continue };
                 projects.push(m.config.lock().unwrap_or_else(|e| e.into_inner()).clone());
-                // 认领线索从活进程派生（单一事实源）：任何 persist 天然反映
-                // 最新 pgid——自动重启换组、接管、启停都无需另行记账
+                // Adoption hints derive from live processes (single
+                // source of truth): any persist naturally reflects the
+                // latest pgid — auto-restart group swaps, adoption and
+                // start/stop need no separate bookkeeping
                 let st = m.current_state();
                 let pgid = *m.running_pg.lock().unwrap_or_else(|e| e.into_inner());
                 if matches!(st.status, ServiceStatus::Running | ServiceStatus::Starting)
@@ -1673,8 +1908,10 @@ impl Engine {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("json.tmp");
-        // 序列化失败保持旧文件不动；临时文件 fsync 后再改名——断电不留空档，
-        // rename 原子性保证读端永远看到完整旧档或完整新档
+        // Serialization failure leaves the old file untouched; the temp
+        // file is fsynced before the rename — no empty archive on power
+        // loss, and rename atomicity guarantees readers always see
+        // either the complete old archive or the complete new one
         if let Ok(json) = serde_json::to_string_pretty(&store)
             && let Ok(mut f) = std::fs::File::create(&tmp)
             && f.write_all(json.as_bytes()).is_ok()
@@ -1685,11 +1922,18 @@ impl Engine {
         }
     }
 
-    /// 认领幸存进程：上次运行拉起、应用退出后仍存活的进程组，核实身份后以
-    /// Running 态接管——启停、端口探测、资源采样走同一 pgid，全部继续可用。
-    /// 身份核验 = 进程组存活 且 任一成员工作目录与项目路径吻合（防 pid 复用误认）。
-    /// 同步实现：load 在壳层 setup（无 async 运行时）里调用；lsof 次数 = 候选线索数。
-    /// runtime_hints 仅供 load 期决策，运行期线索一律从活进程派生（见 persist）。
+    /// Claim surviving processes: process groups launched by the
+    /// previous run and still alive after the app exited, adopted in
+    /// the Running state once identity is verified — stop/start, port
+    /// probing and resource sampling share the same pgid and all keep
+    /// working.
+    /// Identity check = the process group is alive AND some member's
+    /// working directory matches the project path (guarding against pid
+    /// reuse misidentification).
+    /// Synchronous implementation: load runs in the shell's setup (no
+    /// async runtime); lsof runs once per candidate hint.
+    /// runtime_hints serve only the load-time decision; runtime hints
+    /// always derive from live processes (see persist).
     pub fn adopt_survivors(&self) -> usize {
         let hints: Vec<(String, crate::types::RuntimeHint)> = self
             .runtime_hints
@@ -1705,16 +1949,16 @@ impl Engine {
                 map.get(&id).cloned()
             };
             let Some(m) = managed else {
-                continue; // 项目已删：不接管
+                continue; // project deleted: don't adopt
             };
             if !matches!(
                 m.current_state().status,
                 ServiceStatus::Stopped | ServiceStatus::Error
             ) {
-                continue; // 防御：已在运行的不碰
+                continue; // defensive: never touch one already running
             }
             if !crate::service::group_alive(hint.pgid) {
-                continue; // 进程组已消亡：线索过期
+                continue; // process group gone: stale hint
             }
             let path = m
                 .config
@@ -1723,12 +1967,12 @@ impl Engine {
                 .path
                 .clone();
             if !group_cwd_matches(hint.pgid, &path) {
-                continue; // 存活但目录不吻合：pid 复用或他人的组
+                continue; // alive but the directory doesn't match: pid reuse or someone else's group
             }
             *m.running_pg.lock().unwrap_or_else(|e| e.into_inner()) = Some(hint.pgid);
             m.adopted.store(true, Ordering::SeqCst);
             let mut st = m.build_state(ServiceStatus::Running, Some(hint.pgid), None, None, None);
-            // 保留真实启动时刻：接管不是新启动
+            // Keep the real start time: adoption is not a fresh start
             st.started_at_ms = Some(hint.started_at_ms);
             crate::service::publish(&self.events_tx, &m, st);
             self.record_event(
@@ -1739,15 +1983,21 @@ impl Engine {
             );
             adopted += 1;
         }
-        // 无条件落盘一次：派生逻辑把死线索/已删项目的 runtime 段天然刷掉
+        // Persist unconditionally once: the derivation logic naturally
+        // flushes dead hints and deleted projects out of the runtime
+        // section
         self.persist();
         adopted
     }
 
-    /// 接管看门狗：宿主在 async 运行时里拉起（GUI 壳 setup 后 spawn）。
-    /// 周期做两件事：① 被接管进程自行消亡 → 按原生 waiter 语义落 Error，
-    /// 并依据 RestartPolicy 重启（NoTerm 重启前后行为一致）；② 派生认领
-    /// 线索（pgid 快照）有变化即落盘——自动重启换组等最多 2s 内入档。
+    /// Adoption watchdog: launched by the host into the async runtime
+    /// (spawned by the GUI shell after setup).
+    /// Periodically does two things: ① an adopted process dying on its
+    /// own → land Error with the native waiter semantics and restart
+    /// per RestartPolicy (NoTerm behaves identically before and after
+    /// adoption); ② persist whenever the derived adoption hints (pgid
+    /// snapshots) change — auto-restart group swaps land in the archive
+    /// within 2s at most.
     pub async fn run_adopt_watch(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1773,7 +2023,7 @@ impl Engine {
             }
             let st = m.current_state();
             if st.status != ServiceStatus::Running {
-                continue; // 已由 stop/看门狗落过终态
+                continue; // terminal state already landed via stop/watchdog
             }
             let id = m
                 .config
@@ -1788,9 +2038,10 @@ impl Engine {
                 continue;
             }
             if m.stop_req.load(Ordering::SeqCst) {
-                continue; // stop_service 在途，由它代发终态
+                continue; // stop_service in flight; it publishes the terminal state
             }
-            // 意外消亡：对齐原生 waiter 的连崩预算与重启资格
+            // Unexpected death: aligned with the native waiter's crash
+            // budget and restart eligibility
             m.running_pg
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1804,24 +2055,29 @@ impl Engine {
             let policy = m.config.lock().unwrap_or_else(|e| e.into_inner()).restart;
             let eligible = !matches!(policy, crate::types::RestartPolicy::Never);
             let gave_up = eligible && streak > crate::service::MAX_FAST_RESTARTS;
-            // 状态侧只出码（文案前端渲染）；中文人话留给时间线事件详情
+            // The status side emits only the code (copy rendered by the
+            // frontend); the human-readable text stays for the timeline
+            // event's detail
             let fail_reason = if gave_up {
                 Some(FailReason::CrashLoop { attempts: streak })
             } else {
                 Some(FailReason::UnexpectedExit)
             };
             let timeline_detail = if gave_up {
-                Some(format!("连续快速崩溃 {streak} 次，已停止自动重启"))
+                Some(format!(
+                    "crash loop: {streak} consecutive exits, auto-restart disabled"
+                ))
             } else {
-                Some("进程意外退出（接管会话）".to_string())
+                Some("process exited unexpectedly (adopted session)".to_string())
             };
             crate::service::publish(
                 &self.events_tx,
                 m,
                 m.build_state(ServiceStatus::Error, None, None, None, fail_reason),
             );
-            // 接管会话的崩溃：run_metrics_watch 对 adopted 终态让位（无法区分
-            // 用户停止），由这里以引擎身份记录
+            // A crash of an adopted session: run_metrics_watch yields
+            // on adopted terminal states (it can't distinguish user
+            // stops), so it's recorded here under the engine's identity
             self.record_event(
                 &id,
                 Actor::System,
@@ -1831,7 +2087,8 @@ impl Engine {
             if !eligible || gave_up {
                 continue;
             }
-            // 在同一个操作锁内核验代次并启动，人工启停或删除会取消旧任务。
+            // Verify the generation and start inside the same op lock;
+            // manual start/stop or deletion cancels the old task.
             let engine = Arc::clone(self);
             let m = Arc::clone(m);
             let epoch = m.control_epoch.load(Ordering::SeqCst);
@@ -1860,7 +2117,8 @@ impl Engine {
             });
         }
 
-        // 派生线索快照变化即落盘（换组、接管、启停都会改变快照）
+        // Persist whenever the derived-hint snapshot changes (group
+        // swaps, adoption, start/stop all change it)
         let current: HashMap<String, crate::types::RuntimeHint> = managed_list
             .iter()
             .filter_map(|m| {
@@ -1897,7 +2155,8 @@ impl Engine {
     }
 }
 
-/// stop 的自由函数版本：拿到 Arc<Managed> 就能停（remove 时条目已从表中摘除仍可停）
+/// Free-function version of stop: with an Arc<Managed> in hand it can
+/// be stopped (removal stops an entry already plucked from the table)
 async fn stop_inner(
     events_tx: &broadcast::Sender<ServiceEvent>,
     m: Arc<Managed>,
@@ -1907,8 +2166,10 @@ async fn stop_inner(
     stop_service(events_tx, &m, grace).await
 }
 
-/// 调用方自带的 id 约束：日志文件名（logs/<id>.log）与 URL 路径段都由它拼成，
-/// 限定字母/数字/下划线/连字符且 ≤64 字符，杜绝路径逃逸与路由歧义
+/// Caller-supplied id constraints: the log file name (logs/<id>.log)
+/// and URL path segments are built from it, so it's restricted to
+/// letters/digits/underscore/hyphen, ≤64 chars — no path escapes, no
+/// routing ambiguity
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -1917,7 +2178,8 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// 动态事件的详情字段截断：时间线是概览不是日志，超长内容去详情日志里看
+/// Truncation for activity-event details: the timeline is an overview,
+/// not a log — long content belongs in the detail logs
 fn short_detail(s: &str) -> String {
     s.chars().take(160).collect()
 }
@@ -1986,8 +2248,10 @@ fn network_failure_hint(text: &str) -> Option<&'static str> {
     None
 }
 
-/// 进程组内任一成员的工作目录是否与项目路径吻合（接管身份核验）。
-/// spawn 时以项目路径为 cwd 启动，目录即身份；lsof 无匹配时返回 false。
+/// Whether any member of the process group has a working directory
+/// matching the project path (adoption identity check).
+/// Spawns start with the project path as cwd — the directory is the
+/// identity; returns false when lsof has no match.
 fn group_cwd_matches(pgid: u32, path: &str) -> bool {
     let Ok(out) = std::process::Command::new(crate::service::lsof_path())
         .args(["-a", "-nP", "-w", &format!("-g{pgid}"), "-d", "cwd", "-Fn"])
@@ -1995,7 +2259,9 @@ fn group_cwd_matches(pgid: u32, path: &str) -> bool {
     else {
         return false;
     };
-    // lsof 报告解析符号链接后的真实路径（如 /tmp → /private/tmp），配置路径同样先规范化
+    // lsof reports symlink-resolved real paths (e.g. /tmp →
+    // /private/tmp); the config path is canonicalized the same way
+    // first
     let want = match std::fs::canonicalize(path) {
         Ok(p) => p.to_string_lossy().trim_end_matches('/').to_string(),
         Err(_) => path.trim_end_matches('/').to_string(),
@@ -2038,21 +2304,23 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("等待状态超时");
+        panic!("timed out waiting for status");
     }
 
-    /// 网络故障病因码：限流/DNS 污染/解析失败的高置信形状给可行动提示；
-    /// 普通失败不误报
+    /// Network-failure cause codes: high-confidence shapes of rate
+    /// limiting/DNS pollution/resolution failure get actionable hints;
+    /// ordinary failures aren't misreported
     #[test]
     fn network_failure_hint_matches_known_shapes() {
-        // opencode upgrade 的真实报错（GitHub API 403 限流）
+        // A real opencode upgrade error (GitHub API 403 rate limit)
         assert_eq!(
             network_failure_hint(
                 "Error: Unexpected error\nStatusCode: non 2xx status code (403 GET https://api.github.com/repos/anomalyco/opencode/releases/latest)"
             ),
             Some("github_rate_limit")
         );
-        // DNS 污染：连到 127.0.0.1 被拒（Go/curl 两方言）
+        // DNS pollution: connection to 127.0.0.1 refused (both Go/curl
+        // wordings)
         assert_eq!(
             network_failure_hint("dial tcp 127.0.0.1:443: connect: connection refused"),
             Some("dns_hijack")
@@ -2063,7 +2331,7 @@ mod tests {
             ),
             Some("dns_hijack")
         );
-        // 域名解析失败（curl / Go 两方言）
+        // Domain resolution failure (both curl / Go wordings)
         assert_eq!(
             network_failure_hint("curl: (6) Could not resolve host: api.github.com"),
             Some("resolve_failed")
@@ -2072,10 +2340,12 @@ mod tests {
             network_failure_hint("dial tcp: lookup api.github.com: no such host"),
             Some("resolve_failed")
         );
-        // 普通失败：不误报（提示错误的原因比没有提示更伤信任）
+        // Ordinary failures: no false positives (a wrong hint hurts
+        // trust more than a missing one)
         assert!(network_failure_hint("error: command not found: foo").is_none());
         assert!(network_failure_hint("npm ERR! code ELIFECYCLE").is_none());
-        // 只有 403 没有域名字样：不足以断言限流
+        // A 403 without the domain marker: not enough to assert rate
+        // limiting
         assert!(network_failure_hint("StatusCode: 403").is_none());
     }
 
@@ -2112,7 +2382,7 @@ mod tests {
     async fn stop_when_not_running_records_nothing() {
         let engine = Engine::new(None);
         engine.add_project(cfg("p3", "sleep 30")).await.unwrap();
-        let _ = engine.stop("p3", Actor::Gui).await; // NotRunning：空操作
+        let _ = engine.stop("p3", Actor::Gui).await; // NotRunning: a no-op
         assert!(engine.recent_events("p3", 10).is_empty());
     }
 
@@ -2125,10 +2395,14 @@ mod tests {
         engine.metrics_tick();
         let detail = engine.live_detail("p4").unwrap();
         assert_eq!(detail.metrics.len(), 1);
-        assert!(!detail.processes.is_empty(), "进程树应至少含领头进程");
+        assert!(
+            !detail.processes.is_empty(),
+            "the process tree should contain at least the leader"
+        );
         assert_eq!(detail.processes[0].depth, 0);
 
-        // 停止后：采样环保留（排查价值），进程树按"运行中才返回"清空
+        // After stopping: the sample ring survives (diagnostic value),
+        // the process tree clears per "returned only while running"
         engine.stop("p4", Actor::Gui).await.unwrap();
         let detail = engine.live_detail("p4").unwrap();
         assert_eq!(detail.metrics.len(), 1);
@@ -2139,12 +2413,14 @@ mod tests {
     async fn probe_tick_records_refused_connection() {
         let engine = Engine::new(None);
         let mut c = cfg("p5", "sleep 30");
-        c.url = Some("http://127.0.0.1:9".into()); // discard 端口：必然拒连
+        c.url = Some("http://127.0.0.1:9".into()); // discard port: always refused
         engine.add_project(c).await.unwrap();
         engine.start("p5", Actor::Gui).await.unwrap();
         wait_status(&engine, "p5", |s| s == ServiceStatus::Running).await;
-        // no_proxy：拒连语义依赖「本地端口无人监听」；开发者 shell 常带
-        // http_proxy，环境代理会把拒连变成 502 响应，status 断言随之翻车
+        // no_proxy: the refused-connection semantics rely on "no one
+        // listening on a local port"; developer shells often carry
+        // http_proxy, and an environment proxy would turn the refusal
+        // into a 502 response, flipping the status assertion
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         engine.probe_tick(Some(&http)).await;
         let detail = engine.live_detail("p5").unwrap();
@@ -2159,7 +2435,8 @@ mod tests {
         let engine = Engine::new(None);
         let mut rx = engine.subscribe_events();
 
-        // 自然退出：waiter 发布 Stopped，audit_state_change 记 exit 0
+        // Natural exit: the waiter publishes Stopped, audit_state_change
+        // records exit 0
         engine.add_project(cfg("p6", "true")).await.unwrap();
         engine.start("p6", Actor::Gui).await.unwrap();
         wait_status(&engine, "p6", |s| s == ServiceStatus::Stopped).await;
@@ -2174,7 +2451,8 @@ mod tests {
         assert_eq!(actions, vec!["start", "exit"]);
         assert_eq!(events.last().unwrap().detail.as_deref(), Some("exit 0"));
 
-        // spawn 失败：start 动作自带失败详情，crash 按 fail_reason 抑制
+        // Spawn failure: the start action carries its own failure
+        // detail; crash is suppressed by fail_reason
         let mut bad = cfg("p7", "true");
         bad.path = "/nonexistent-dir".into();
         engine.add_project(bad).await.unwrap();
@@ -2191,8 +2469,10 @@ mod tests {
         assert!(events[0].detail.is_some());
     }
 
-    /// 动作输出留档与流式广播：多行输出的自定义检查命令 → 留档含全部输出、
-    /// running 落 false、订阅端按序收到 begin/块/end
+    /// Action-output archive and streaming broadcast: a custom check
+    /// command with multi-line output → the archive contains all the
+    /// output, running lands false, subscribers receive begin/chunks/
+    /// end in order
     #[tokio::test]
     async fn cli_action_log_records_and_broadcasts() {
         let engine = std::sync::Arc::new(Engine::new(None));
@@ -2238,15 +2518,20 @@ mod tests {
             .run_cli_user_command(&key, true)
             .await
             .unwrap();
-        assert!(out.contains("l1"), "命令结果照旧返回：{out}");
+        assert!(
+            out.contains("l1"),
+            "the command result still returns: {out}"
+        );
 
-        let log = engine.cli_action_log(&key).expect("动作输出留档在");
+        let log = engine
+            .cli_action_log(&key)
+            .expect("action-output archive present");
         assert_eq!(log.kind, "check");
-        assert!(!log.running, "结束后 running=false");
-        assert_eq!(log.ok, Some(true), "成功结局入档");
+        assert!(!log.running, "running=false after the end");
+        assert_eq!(log.ok, Some(true), "success outcome archived");
         assert!(
             log.text.contains("l1") && log.text.contains("l2"),
-            "留档含全部输出"
+            "archive contains all the output"
         );
 
         let (mut saw_begin, mut saw_chunk, mut saw_end) = (false, false, false);
@@ -2262,11 +2547,12 @@ mod tests {
                 saw_end = true;
             }
         }
-        assert!(saw_begin, "begin 事件（running=true 空文本）");
-        assert!(saw_chunk, "输出块事件");
-        assert!(saw_end, "end 事件（running=false）");
+        assert!(saw_begin, "begin event (running=true, empty text)");
+        assert!(saw_chunk, "output chunk event");
+        assert!(saw_end, "end event (running=false)");
 
-        // 失败分支：非零退出 → ok=Some(false)（失败卡长驻的依据）
+        // Failure branch: non-zero exit → ok=Some(false) (the basis for
+        // the long-lived failure card)
         engine.cli_set_user(
             &key,
             crate::cli::CliUserPatch {
@@ -2279,15 +2565,17 @@ mod tests {
             .run_cli_user_command(&key, true)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "command_exit_code", "实际：{err:?}");
+        assert_eq!(err.code, "command_exit_code", "actual: {err:?}");
         assert!(
             err.detail.contains("exit code 3"),
-            "退出码进错误细节：{err:?}"
+            "exit code enters the error detail: {err:?}"
         );
-        let log = engine.cli_action_log(&key).expect("失败也留档");
+        let log = engine
+            .cli_action_log(&key)
+            .expect("failures are archived too");
         assert_eq!(log.ok, Some(false));
         assert!(!log.running);
-        assert!(log.text.contains("boom"), "stderr 输出进尾巴");
+        assert!(log.text.contains("boom"), "stderr output enters the tail");
     }
 
     #[tokio::test]
@@ -2323,7 +2611,7 @@ mod tests {
         engine.cli.apply_scan(HashMap::from([(t.key.clone(), t)]));
         let key = "demo:bin:t:/bin";
 
-        // 未配置 → 人话报错
+        // Not configured → plain-language error
         let err = engine
             .clone()
             .run_cli_user_command(key, true)
@@ -2331,7 +2619,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "user_command_not_configured");
 
-        // 配置检查命令（输出最新版）→ latest 写入、状态翻为有新版本
+        // Configure the check command (outputs the latest version) →
+        // latest written, status flips to update-available
         let dir = std::env::temp_dir().join(format!("nt-usercmd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         engine.cli_set_user(
@@ -2352,9 +2641,11 @@ mod tests {
         assert_eq!(e.tool.latest.as_deref(), Some("2.5.0"));
         assert_eq!(e.status, Some(crate::cli::CliStatus::UpdateAvailable));
 
-        // 升级命令：执行成功（sidecar 取证）+ 触发重扫（重扫会清掉 demo 之外的
-        // 真机扫描结果，但 demo/本工具是 demo 键？不是——本工具非 demo 键，
-        // 会被真机扫描合并；这里只断言命令执行与不报错）
+        // Upgrade command: executes successfully (side-effect evidence)
+        // + triggers a rescan (the rescan clears real-machine scan
+        // results beyond the demo; this tool isn't a demo key and will
+        // be merged by the real-machine scan — only command execution
+        // and absence of errors are asserted here)
         let marker = dir.join("updated.marker");
         engine.cli_set_user(
             key,
@@ -2368,21 +2659,23 @@ mod tests {
             .run_cli_user_command(key, false)
             .await
             .unwrap();
-        assert!(marker.exists(), "升级命令确实执行了");
+        assert!(marker.exists(), "the upgrade command actually ran");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn cli_action_rejects_unknown_key_and_packageless_tool() {
         let engine = std::sync::Arc::new(Engine::new(None));
-        // 未知身份键：不执行任何命令，人话报错
+        // Unknown identity key: no command executed, plain-language
+        // error
         let err = engine
             .clone()
             .run_cli_action("nope", CliAction::Update)
             .await
             .unwrap_err();
         assert_eq!(err.code, "tool_not_found");
-        // Agent 上报存根（source=unknown、无包名）：没有包语义，拒绝
+        // Agent report stub (source=unknown, no package name): no
+        // package semantics, rejected
         engine.report_cli_install("foo", None, Some("0.1.0"), "T");
         let key = crate::cli::scan::stub_key("foo", None);
         let err = engine
@@ -2390,11 +2683,13 @@ mod tests {
             .run_cli_action(&key, CliAction::Uninstall)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "no_package_semantics", "实际：{err:?}");
+        assert_eq!(err.code, "no_package_semantics", "actual: {err:?}");
     }
 
-    /// 缺失态条目的动作面（0.9.1 ④）：cli_missing 的条目不提供 Update /
-    /// Uninstall——人话拒绝且不进场（不登记动作、不起子进程）
+    /// The action surface of missing-state entries: cli_missing entries
+    /// offer no Update/Uninstall — plain-language rejection without
+    /// entering the machinery (no action registered, no subprocess
+    /// spawned)
     #[tokio::test]
     async fn cli_action_rejects_missing_flagged_tool() {
         let engine = std::sync::Arc::new(Engine::new(None));
@@ -2420,21 +2715,24 @@ mod tests {
                 .run_cli_action(&key, action)
                 .await
                 .unwrap_err();
-            assert_eq!(err.code, code, "实际：{err:?}");
+            assert_eq!(err.code, code, "actual: {err:?}");
         }
         assert!(
             engine.cli_active_actions().is_empty(),
-            "拒绝路径不得登记动作"
+            "the rejection path must not register an action"
         );
     }
 
-    /// 同源串行队列（0.9.1 ① 行为命题）：npm 系两动作（Npm/Pnpm 同族）必
-    /// 须串行——执行窗口无重叠（start/end 各自成对落 marker），且排队者的
-    /// begin 日志在前者 end 之后才发（排队不发假开始）
+    /// Same-origin serial queue: two npm-family actions (Npm/Pnpm, same
+    /// family) must serialize — no overlapping execution windows
+    /// (start/end each land as adjacent pairs in the marker), and the
+    /// queued action's begin log is emitted only after the first one's
+    /// end (queuing emits no fake start)
     #[tokio::test]
     async fn cli_action_same_lane_serializes_execution() {
         let engine = std::sync::Arc::new(Engine::new(None));
-        // 预热 PATH 缓存：shell 首探最多 8s，不能算进时序断言
+        // Warm the PATH cache: the first shell probe takes up to 8s,
+        // which must not count toward the timing assertions
         let _ = crate::shellenv::shell_path().await;
         let dir = std::env::temp_dir().join(format!("nt-lane-ser-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2470,12 +2768,13 @@ mod tests {
             ),
         );
         let elapsed = started.elapsed();
-        assert!(ra.1.is_ok(), "A 执行成功：{:?}", ra.1);
-        assert!(rb.1.is_ok(), "B 执行成功：{:?}", rb.1);
-        // 串行下界：两个 0.5s 动作合计 ≥ 1s（留 50ms 调度余量）
+        assert!(ra.1.is_ok(), "A executed successfully: {:?}", ra.1);
+        assert!(rb.1.is_ok(), "B executed successfully: {:?}", rb.1);
+        // Serial lower bound: two 0.5s actions total ≥ 1s (with 50ms of
+        // scheduling headroom)
         assert!(
             elapsed >= Duration::from_millis(950),
-            "同族动作必须串行：{elapsed:?}"
+            "same-family actions must serialize: {elapsed:?}"
         );
         let order: Vec<String> = std::fs::read_to_string(&marker)
             .unwrap()
@@ -2485,11 +2784,13 @@ mod tests {
         assert!(
             order == vec!["A-start", "A-end", "B-start", "B-end"]
                 || order == vec!["B-start", "B-end", "A-start", "A-end"],
-            "执行窗口无重叠（start/end 成对相邻）：{order:?}"
+            "no overlapping execution windows (start/end adjacent pairs): {order:?}"
         );
 
-        // begin 事件在实际启动时才发：后跑者的 begin 必须晚于先跑者的 end
-        //（chunk 事件 running=true 但带文本，过滤掉）
+        // begin events are emitted only at actual start: the later
+        // runner's begin must come after the earlier runner's end
+        // (chunk events have running=true but carry text — filtered
+        // out)
         let mut seq: Vec<(String, &str)> = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             if ev.key != "npm:a" && ev.key != "pnpm:b" {
@@ -2501,7 +2802,7 @@ mod tests {
                 seq.push((ev.key.clone(), "begin"));
             }
         }
-        assert_eq!(seq.len(), 4, "两个动作各一对 begin/end：{seq:?}");
+        assert_eq!(seq.len(), 4, "each action gets one begin/end pair: {seq:?}");
         let first = seq[0].0.as_str();
         let second = if first == "npm:a" { "pnpm:b" } else { "npm:a" };
         assert_eq!(
@@ -2512,13 +2813,14 @@ mod tests {
                 (second.to_string(), "begin"),
                 (second.to_string(), "end"),
             ],
-            "排队者的 begin 在前者 end 之后：{seq:?}"
+            "the queued action's begin comes after the earlier one's end: {seq:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 同源串行队列（0.9.1 ① 行为命题）：npm 与 brew 不共享目录族——两动作
-    /// 必须能并行（总时长远小于串行下界）
+    /// Same-origin serial queue: npm and brew share no directory
+    /// family — the two actions must run in parallel (total time far
+    /// below the serial lower bound)
     #[tokio::test]
     async fn cli_action_cross_lane_runs_in_parallel() {
         let engine = std::sync::Arc::new(Engine::new(None));
@@ -2541,15 +2843,17 @@ mod tests {
         );
         let elapsed = started.elapsed();
         assert!(ra.1.is_ok() && rb.1.is_ok());
-        // 并行上界：两个 0.8s 动作并行 ≈ 0.9s；误串行则 ≥ 1.6s
+        // Parallel upper bound: two 0.8s actions in parallel ≈ 0.9s;
+        // wrongly serialized would be ≥ 1.6s
         assert!(
             elapsed < Duration::from_millis(1400),
-            "跨族动作不应互相阻塞（串行下界 1.6s）：{elapsed:?}"
+            "cross-family actions must not block each other (serial lower bound 1.6s): {elapsed:?}"
         );
     }
 
-    /// 同源串行队列（0.9.1 ① 行为命题）：前序动作非零退出不阻塞队列——
-    /// 槽位照常释放，排队动作照常执行且成功
+    /// Same-origin serial queue: a prior action's non-zero exit doesn't
+    /// clog the queue — the slot releases as usual and the queued
+    /// action executes as usual, successfully
     #[tokio::test]
     async fn cli_action_failure_does_not_block_queue() {
         let engine = std::sync::Arc::new(Engine::new(None));
@@ -2581,33 +2885,41 @@ mod tests {
             ),
         );
         let elapsed = started.elapsed();
-        let err = ra.1.expect_err("A 应失败");
-        assert_eq!(err.code, "command_exit_code", "实际：{err:?}");
+        let err = ra.1.expect_err("A should fail");
+        assert_eq!(err.code, "command_exit_code", "actual: {err:?}");
         assert!(
             err.detail.contains("exit code 3"),
-            "退出码进错误细节：{err:?}"
+            "exit code enters the error detail: {err:?}"
         );
-        assert!(rb.1.is_ok(), "B 在 A 失败后照常执行：{:?}", rb.1);
-        // B 排队等 A 的槽（A 持槽 0.6s）再跑 0.3s；不排队则 ≈ 0.6s 就收场
+        assert!(
+            rb.1.is_ok(),
+            "B runs as usual after A's failure: {:?}",
+            rb.1
+        );
+        // B queues for A's slot (A holds it 0.6s) then runs 0.3s; without
+        // queuing it would wrap up in ≈ 0.6s
         assert!(
             elapsed >= Duration::from_millis(750),
-            "失败释放槽位、后续排队执行：{elapsed:?}"
+            "failure releases the slot; the queued follower executes: {elapsed:?}"
         );
-        // 留档结局各自入档：A 失败长驻、B 成功
+        // Outcomes archived separately: A's failure stays, B succeeds
         assert_eq!(engine.cli_action_log("npm:a").unwrap().ok, Some(false));
         assert_eq!(engine.cli_action_log("bun:b").unwrap().ok, Some(true));
     }
 
-    /// 同源串行队列（0.9.1 ① 行为命题）：排队中的动作仍算"动作在途"——
-    /// 同族前序动作占着队时，已登记（run_cli_action 的请求时刻登记语义）
-    /// 并在排队的动作，其条目不被并发重扫的消失保护清除；队列排干、登记
-    /// 清掉后（run_cli_action 收尾时序）下一轮照常清理
+    /// Same-origin serial queue: a queued action still counts as "in
+    /// flight" — while a same-family predecessor holds the lane, an
+    /// action registered (run_cli_action's request-time registration
+    /// semantics) and queued has its entry kept by the concurrent
+    /// rescan's vanish protection; once the queue drains and the
+    /// registration clears (run_cli_action's wrap-up timing), the next
+    /// round cleans up as usual
     #[tokio::test]
     async fn queued_action_is_kept_by_scan_disappear_guard() {
         let engine = std::sync::Arc::new(Engine::new(None));
         let _ = crate::shellenv::shell_path().await;
-        // 两个 npm 族条目，路径都不在盘上（reify 间隙形态——只有"动作在途"
-        // 这条防线能救）
+        // Two npm-family entries, neither path on disk (the reify-gap
+        // shape — only the "action in flight" defense can save them)
         engine.cli.apply_scan(HashMap::from([
             (
                 "npm:@a:a".to_string(),
@@ -2628,7 +2940,8 @@ mod tests {
                 ),
             ),
         ]));
-        // 请求时刻登记（与 run_cli_action 相同时序：先登记再排队）
+        // Request-time registration (same timing as run_cli_action:
+        // register first, then queue)
         assert!(
             engine
                 .cli
@@ -2649,7 +2962,7 @@ mod tests {
             program: "/usr/bin/true".into(),
             args: vec![],
         };
-        // A 占住 npm 队；B（pnpm 同族）排队等待
+        // A holds the npm lane; B (pnpm, same family) waits in queue
         let a_task = {
             let engine = engine.clone();
             tokio::spawn(async move {
@@ -2678,25 +2991,27 @@ mod tests {
                     .await
             })
         };
-        // A 已占队、B 挂在队列上时来一轮空扫（条目路径都不在盘）
+        // With A holding the lane and B hanging on the queue, an empty
+        // scan arrives (entry paths all off disk)
         tokio::time::sleep(Duration::from_millis(200)).await;
         engine.cli.apply_scan(HashMap::new());
         let snap = engine.cli_snapshot();
         let keys: Vec<&str> = snap.tools.iter().map(|e| e.tool.key.as_str()).collect();
         assert!(
             keys.contains(&"npm:@b:b"),
-            "排队中的条目受消失保护：{keys:?}"
+            "the queued entry is kept by vanish protection: {keys:?}"
         );
         assert!(
             keys.contains(&"npm:@a:a"),
-            "执行中的条目同样受保护：{keys:?}"
+            "the executing entry is equally protected: {keys:?}"
         );
 
-        // 队列排干 + 登记清掉（run_cli_action 收尾时序）→ 下一轮照常清理
+        // Queue drained + registrations cleared (run_cli_action's
+        // wrap-up timing) → the next round cleans up as usual
         let (ra, rb) = (a_task.await.unwrap(), b_task.await.unwrap());
         assert!(
             ra.1.is_ok() && rb.1.is_ok(),
-            "A/B 都应成功：A={:?} B={:?}",
+            "A/B should both succeed: A={:?} B={:?}",
             ra.1,
             rb.1
         );
@@ -2705,14 +3020,17 @@ mod tests {
         engine.cli.apply_scan(HashMap::new());
         assert!(
             engine.cli_snapshot().tools.is_empty(),
-            "动作结束且路径不在盘 → 照常清理"
+            "action over and path off disk → cleanup as usual"
         );
     }
 
-    /// 删除独立工具（P1 循环 C）资格闸门——纯逻辑，不触 osascript/Finder，
-    /// 任何环境常跑：有包名（归包管理器卸载）、其它来源（各有归属）、无路径
-    /// （pending 存根形状）一律人话拒绝，文件分毫不动。命令构造/拒绝形状与
-    /// 资格矩阵的纯函数测试另见 action.rs（trash_command_* / removable_*）。
+    /// Standalone-tool removal eligibility gate — pure logic, touching
+    /// no osascript/Finder, runnable in any environment: a package name
+    /// (belongs to package-manager uninstall), other sources (each has
+    /// its owner), or no path (the pending-stub shape) are all rejected
+    /// in plain language with the file untouched. Pure-function tests
+    /// for command construction/rejection shapes and the eligibility
+    /// matrix live in action.rs (trash_command_* / removable_*).
     #[tokio::test]
     async fn cli_remove_rejects_guard_violations() {
         let dir = std::env::temp_dir().join(format!("nt-remove-guard-{}", std::process::id()));
@@ -2730,7 +3048,8 @@ mod tests {
         let engine = std::sync::Arc::new(Engine::new(None));
         let bin_path = bin.display().to_string();
         let guards = HashMap::from([
-            // 有包名（包管理器可退的形状）→ 拒绝并引导走卸载
+            // A package name (the package-manager-fallback shape) →
+            // reject and point to uninstall
             (
                 "g1".to_string(),
                 mk_remove_tool(
@@ -2740,12 +3059,12 @@ mod tests {
                     &bin_path,
                 ),
             ),
-            // 其它来源各有归属 → 拒绝
+            // Other sources each have their owner → reject
             (
                 "g2".to_string(),
                 mk_remove_tool("g2", crate::cli::CliSource::Homebrew, None, &bin_path),
             ),
-            // 无路径（pending 存根形状）→ 拒绝
+            // No path (the pending-stub shape) → reject
             (
                 "g3".to_string(),
                 mk_remove_tool("g3", crate::cli::CliSource::Standalone, None, ""),
@@ -2760,35 +3079,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.code, "remove_not_allowed",
-            "有包名的要引导走卸载：{err:?}"
+            "entries with a package name should be guided to uninstall: {err:?}"
         );
         let err = engine
             .clone()
             .run_cli_action("g2", CliAction::Remove)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "remove_not_allowed", "brew 工具不可删：{err:?}");
+        assert_eq!(
+            err.code, "remove_not_allowed",
+            "brew tools aren't deletable: {err:?}"
+        );
         let err = engine
             .clone()
             .run_cli_action("g3", CliAction::Remove)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "remove_no_path", "无路径拒绝：{err:?}");
-        assert!(bin.exists(), "拒绝路径上文件绝不能被动");
+        assert_eq!(err.code, "remove_no_path", "no path rejected: {err:?}");
+        assert!(
+            bin.exists(),
+            "the file must remain untouched on the rejection path"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 删除独立工具（P1 循环 C）成功路径 + 失败留档：真跑 Finder 废纸篓
-    /// （osascript 请 Finder 把文件移入 Trash，可在废纸篓恢复）——需要**可
-    /// 交互 GUI 会话**。GitHub macOS runner 的步骤进程在 Aqua 会话之外，
-    /// `tell application "Finder"` 挂到超时（actions/runner-images#553 与
-    /// #7531 在案）——CI 翻红的根因。
-    /// 门控选显式 opt-in 环境变量而非探测 Aqua 会话：可用探测手段
-    /// （osascript/AppleScript 本身、launchctl 查询）在无头环境里正是那个
-    /// 不可靠的通道，误判只会引入新的偶发；env 是确定性的——本地跑加
-    /// `NOTERM_TEST_FINDER=1`（如 `NOTERM_TEST_FINDER=1 cargo test -p
-    /// noterm-engine cli_remove`），CI 不设即跳过并打印理由。不依赖
-    /// Finder 的资格/形状矩阵测试常跑（上方闸门测试 + action.rs 纯函数）。
+    /// Standalone-tool removal success path + failure archive: runs the
+    /// real Finder Trash (osascript asks Finder to move the file into
+    /// the Trash, recoverable) — requires an **interactive GUI
+    /// session**. GitHub macOS runners' step processes live outside the
+    /// Aqua session, where `tell application "Finder"` hangs until
+    /// timeout (actions/runner-images#553 and #7531 on record) — the
+    /// root cause of CI going red.
+    /// The gate uses an explicit opt-in environment variable rather
+    /// than probing for an Aqua session: the available probes
+    /// (osascript/AppleScript itself, launchctl queries) are precisely
+    /// the unreliable channel in headless environments, and a
+    /// misjudgment would only add new flakiness; the env is
+    /// deterministic — locally, run with `NOTERM_TEST_FINDER=1` (e.g.
+    /// `NOTERM_TEST_FINDER=1 cargo test -p noterm-engine cli_remove`);
+    /// CI simply doesn't set it and the test skips with a printed
+    /// reason. The Finder-independent eligibility/shape-matrix tests
+    /// run always (the gate test above + action.rs pure functions).
     #[tokio::test]
     async fn cli_remove_trashes_via_finder_end_to_end() {
         if std::env::var("NOTERM_TEST_FINDER").is_err() {
@@ -2814,13 +3145,14 @@ mod tests {
 
         let engine = std::sync::Arc::new(Engine::new(None));
         let bin_path = bin.display().to_string();
-        // 合法目标：standalone、无包名、有绝对路径
+        // A legal target: standalone, no package name, absolute path
         engine.cli.apply_scan(HashMap::from([(
             "ok1".to_string(),
             mk_remove_tool("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
         )]));
 
-        // 人工层配置先写上：删除后要保留（重装回来配置还在）
+        // Write the manual-layer config first: it must survive removal
+        // (the config is still there on reinstall)
         engine.cli_set_user(
             "ok1",
             crate::cli::CliUserPatch {
@@ -2834,21 +3166,27 @@ mod tests {
             .clone()
             .run_cli_action("ok1", CliAction::Remove)
             .await
-            .expect("合法目标删除成功");
-        // 文件离开原位（Finder 移入 Trash——真跑，不移就红）
-        assert!(!bin.exists(), "二进制应已移入废纸篓");
-        // 清单即时移除（不等重扫）
+            .expect("legal target removal succeeds");
+        // The file left its original location (Finder moved it to the
+        // Trash — really run; not moving means red)
+        assert!(
+            !bin.exists(),
+            "the binary should have been moved to the Trash"
+        );
+        // Immediate manifest removal (not waiting for the rescan)
         assert!(
             !engine
                 .cli_snapshot()
                 .tools
                 .iter()
                 .any(|e| e.tool.key == "ok1"),
-            "条目随删除移除"
+            "the entry is removed along with the deletion"
         );
-        // 动作留档：kind=remove 的 begin/end 广播成对；成功路径上条目与
-        // 留档一并清（内存驻留不该比工具活得久——失败卡只在失败时长驻，
-        // 见下方失败分支）
+        // Action archive: kind=remove's begin/end broadcast as a pair;
+        // on the success path the entry and the archive are cleared
+        // together (an in-memory record shouldn't outlive the tool —
+        // the failure card stays only on failure, see the failure
+        // branch below)
         let mut saw_begin = false;
         let mut saw_end = false;
         while let Ok(ev) = rx.try_recv() {
@@ -2861,14 +3199,19 @@ mod tests {
                 }
             }
         }
-        assert!(saw_begin && saw_end, "remove 动作广播 begin/end");
+        assert!(
+            saw_begin && saw_end,
+            "the remove action broadcasts begin/end"
+        );
         assert!(
             engine.cli_action_log("ok1").is_none(),
-            "成功后留档随条目清（失败卡语义只在失败时长驻）"
+            "after success the archive goes with the entry (failure-card semantics stay only on failure)"
         );
 
-        // 失败分支：路径合法但文件不存在 → osascript 非零退出 → 人话报错、
-        // 失败留档长驻（kind=remove、ok=false）、条目与文件都不被动
+        // Failure branch: a legal path but a nonexistent file →
+        // osascript exits non-zero → plain-language error, the failure
+        // archive stays (kind=remove, ok=false), entry and file both
+        // untouched
         engine.cli.apply_scan(HashMap::from([(
             "bad1".to_string(),
             mk_remove_tool(
@@ -2883,8 +3226,13 @@ mod tests {
             .run_cli_action("bad1", CliAction::Remove)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "trash_failed", "失败人话报错：{err:?}");
-        let log = engine.cli_action_log("bad1").expect("失败留档长驻");
+        assert_eq!(
+            err.code, "trash_failed",
+            "failure reported in plain language: {err:?}"
+        );
+        let log = engine
+            .cli_action_log("bad1")
+            .expect("failure archive persists");
         assert_eq!(log.kind, "remove");
         assert_eq!(log.ok, Some(false));
         assert!(
@@ -2893,22 +3241,28 @@ mod tests {
                 .tools
                 .iter()
                 .any(|e| e.tool.key == "bad1"),
-            "失败路径条目不动"
+            "the entry stays put on the failure path"
         );
 
-        // 人工层保留：重扫（删除收尾已跑过）后同键重植条目，note 仍在
+        // Manual layer preserved: after a rescan (the removal wrap-up
+        // already ran) the same-key entry is replanted, the note intact
         engine.cli.apply_scan(HashMap::from([(
             "ok1".to_string(),
             mk_remove_tool("ok1", crate::cli::CliSource::Standalone, None, &bin_path),
         )]));
         let snap = engine.cli_snapshot();
         let e = snap.tools.iter().find(|e| e.tool.key == "ok1").unwrap();
-        assert_eq!(e.note.as_deref(), Some("删了也会回来"), "人工层跨删除保留");
+        assert_eq!(
+            e.note.as_deref(),
+            Some("删了也会回来"),
+            "the manual layer survives deletion"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 删除测试的条目底板（mk_remove_tool）：两个删除测试共用的 CliTool 构造
+    /// Entry base for the removal tests (mk_remove_tool): the CliTool
+    /// construction shared by both removal tests
     fn mk_remove_tool(
         key: &str,
         source: crate::cli::CliSource,
@@ -2926,7 +3280,8 @@ mod tests {
         }
     }
 
-    /// CliTool 测试底板：全空字段的默认形态（个别测试按需覆盖字段）
+    /// CliTool test base: the all-empty default shape (individual tests
+    /// override fields as needed)
     fn mk_min_cli_tool() -> crate::cli::CliTool {
         crate::cli::CliTool {
             key: String::new(),
@@ -2956,9 +3311,11 @@ mod tests {
         }
     }
 
-    /// 升级后的即时版本回填（真机 dws 反馈）：二进制已被升级命令改写时，
-    /// refresh_cli_version_now 单探这一个 bin 就地把状态从"有新版本"翻成
-    /// "已是最新"——不等数秒的全量重扫
+    /// Immediate version backfill after an upgrade (real dws feedback):
+    /// when the binary has been rewritten by the upgrade command,
+    /// refresh_cli_version_now probes just this one bin and flips the
+    /// status from "update available" to "up to date" in place —
+    /// without waiting out the multi-second full rescan
     #[tokio::test]
     async fn refresh_cli_version_now_flips_status_without_full_scan() {
         let dir = std::env::temp_dir().join(format!("nt-refresh-ver-{}", std::process::id()));
@@ -3029,20 +3386,23 @@ mod tests {
         assert_eq!(
             snap.tools.len(),
             8,
-            "八件套：gh/claude/ffmpeg/rg/dws + codex + kimi/dsh"
+            "the eight-piece set: gh/claude/ffmpeg/rg/dws + codex + kimi/dsh"
         );
         let statuses: Vec<_> = snap.tools.iter().map(|e| e.status).collect();
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpdateAvailable)));
         assert!(statuses.contains(&Some(crate::cli::CliStatus::UpToDate)));
         assert!(statuses.contains(&Some(crate::cli::CliStatus::NotChecked)));
-        // 多 bin 包聚合形态（命令卡数据源）
+        // Multi-bin package aggregation shape (command-card data
+        // source)
         let ffmpeg = snap.tools.iter().find(|e| e.tool.name == "ffmpeg").unwrap();
         assert!(ffmpeg.tool.bins.as_deref().is_some_and(|b| b.len() == 3));
-        // 全部条目都以 demo: 键持有（apply_scan 保留依据）
+        // All entries held under demo: keys (the apply_scan retention
+        // basis)
         assert!(snap.tools.iter().all(|e| e.tool.key.starts_with("demo:")));
 
-        // Agents 域演示形态：四个名录命中（claude/codex/kimi/dsh）——依赖
-        // 嗅探已按 2026-09-29 裁定删除，识别不再有第三形态
+        // Agents-domain demo shapes: four list hits
+        // (claude/codex/kimi/dsh) — dependency sniffing has been
+        // deleted; identification has no third shape anymore
         let agents: Vec<_> = snap
             .tools
             .iter()
@@ -3058,8 +3418,9 @@ mod tests {
             by_name("codex").tool.agent_confidence,
             Some(AgentConfidence::Known)
         );
-        // P1 Agent 元数据演示：codex 带登录态 + MCP 挂载名单（含 noterm
-        // 自举形态——前端「已接入 NoTerm」徽标的数据源）
+        // Agent metadata demo: codex carries login state + the MCP
+        // mount list (including the noterm bootstrap shape — the data
+        // source of the frontend's "integrated with NoTerm" badge)
         let codex = by_name("codex");
         assert_eq!(codex.tool.login_state, Some(true));
         assert_eq!(
@@ -3070,16 +3431,19 @@ mod tests {
                 "playwright".to_string()
             ])
         );
-        // 2026-09-28 扩充形态：kimi 走 scoped 包名（@moonshot-ai/kimi-code）、
-        // dsh 走裸 bin（Standalone 无包名）
+        // Extended list shapes: kimi via the scoped package name
+        // (@moonshot-ai/kimi-code), dsh via the bare bin (Standalone
+        // without a package name)
         let kimi = by_name("kimi");
         assert_eq!(kimi.tool.agent_confidence, Some(AgentConfidence::Known));
         assert_eq!(kimi.tool.package.as_deref(), Some("@moonshot-ai/kimi-code"));
         let dsh = by_name("dsh");
         assert_eq!(dsh.tool.agent_confidence, Some(AgentConfidence::Known));
         assert_eq!(dsh.tool.package, None);
-        // 反向索引数据在位：gh 归因 Claude Code、dws 归因 Codex（上报名互含
-        // 匹配的前端查询侧呈现）；dws 带独立安装的文件大小与未签名结论
+        // Reverse-index data in place: gh attributed to Claude Code,
+        // dws to Codex (the report-name cross-match presented by the
+        // frontend's query side); dws carries standalone-install file
+        // size and an unsigned verdict
         assert_eq!(
             by_name("gh").tool.attribution.agent.as_deref(),
             Some("Claude Code")
@@ -3092,13 +3456,15 @@ mod tests {
         );
         assert_eq!(dws.tool.file_size, Some(18_874_368));
         assert_eq!(dws.tool.code_signed, Some(false));
-        // registry 元数据演示（详情简介行/License 行）
+        // Registry metadata demo (detail description row/license row)
         assert!(by_name("gh").tool.description.is_some());
         assert_eq!(by_name("gh").tool.license.as_deref(), Some("MIT"));
     }
 
-    /// 启动净化（2026-09-28 真机反馈）：无 env 会话必须能清掉带 env 会话
-    /// 烙进档的演示条目；env 在时 seed 行为不变（上方九件套断言即回归锁）
+    /// Startup purge: an env-less session must be able to clear demo
+    /// entries baked into the archive by an env-carrying session; with
+    /// the env present, seeding behaves as before (the assertions
+    /// above double as the regression lock)
     #[test]
     fn purge_cli_demo_clears_seed_entries_idempotently() {
         let engine = Engine::new(None);
@@ -3107,9 +3473,10 @@ mod tests {
         assert!(engine.purge_cli_demo());
         assert!(
             engine.cli_snapshot().tools.is_empty(),
-            "净化后清单里没有任何 demo 条目"
+            "no demo entries left in the manifest after the purge"
         );
-        // 幂等：重复净化无条目可清（返回 false）
+        // Idempotent: a repeated purge has nothing to clear (returns
+        // false)
         assert!(!engine.purge_cli_demo());
         assert!(engine.cli_snapshot().tools.is_empty());
     }

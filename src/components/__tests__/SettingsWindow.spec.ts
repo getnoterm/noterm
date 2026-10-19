@@ -9,8 +9,9 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
 }))
 
-// 有状态 mock（mock 前缀是 vitest 工厂提升的硬要求）：保存后重新拉取
-// 才不会把界面选择弹回旧值（真实链路语义）
+// Stateful mock (the mock prefix is a hard requirement of vitest's hoisted
+// factories): re-fetching after a save is what keeps the UI selection from
+// snapping back to the old value (real-pipeline semantics)
 const mockNetwork = {
   mode: "auto",
   bypass: [] as string[],
@@ -79,12 +80,12 @@ function paneButton(wrapper: ReturnType<typeof mount>, label: string) {
     .find('[data-parity="settings-sidebar"]')
     .findAll("button")
     .find((b) => b.text() === label)
-  if (!btn) throw new Error(`pane 未渲染：${label}`)
+  if (!btn) throw new Error(`pane not rendered: ${label}`)
   return btn
 }
 
-describe("SettingsWindow 独立窗口", () => {
-  it("四个 pane 导航在场（彩色图标 + 选中态），默认落通用（语言分组）", async () => {
+describe("SettingsWindow standalone window", () => {
+  it("four pane nav entries present (colored icons + selection state), General (language group) by default", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
     const nav = wrapper.find('[data-parity="settings-sidebar"]')
@@ -95,16 +96,15 @@ describe("SettingsWindow 独立窗口", () => {
       t("settings.paneNetwork"),
       t("settings.paneAi"),
     ])
-    // 默认 pane：通用 → 语言行在场，终端下拉不在场；选中态挂 aria-current
+    // Default pane: General → the language row is present, the terminal dropdown isn't; the selection carries aria-current
     expect(wrapper.text()).toContain(t("settings.language"))
     expect(wrapper.find("select").exists()).toBe(false)
     expect(paneButton(wrapper, t("settings.paneGeneral")).attributes("aria-current")).toBe("true")
-    // 平台标记（Windows 扩展点）恒在场且为两枚举之一（happy-dom 的 UA
-    // 不带平台字样，具体值不设断言——真机行为由 e2e 截图基准锁定）
+    // The platform flag (Windows extension point) is always present and one of the two enum values (happy-dom's UA carries no platform token, so the exact value isn't asserted — on-device behavior is locked by the e2e screenshot baseline)
     expect(wrapper.attributes("data-os")).toMatch(/^(mac|win)$/)
   })
 
-  it("终端 pane：原生 pop-up 列出检测到的终端、切换即持久化", async () => {
+  it("terminal pane: native pop-up lists detected terminals, switching persists immediately", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
     expect(api.terminalList).toHaveBeenCalled()
@@ -119,32 +119,32 @@ describe("SettingsWindow 独立窗口", () => {
     expect(api.terminalSetDefault).toHaveBeenCalledWith("iTerm")
   })
 
-  it("网络 pane：来源透明化 + 状态行 + 测试结果 + 绕过编辑器 + 服务开关", async () => {
+  it("network pane: source transparency + status row + test result + bypass editor + service toggle", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
-    // 懒加载：激活前不拉网络设置
+    // Lazy loading: network settings aren't fetched before activation
     expect(api.networkSettings).not.toHaveBeenCalled()
 
     await paneButton(wrapper, t("settings.paneNetwork")).trigger("click")
     await flushPromises()
     expect(api.networkSettings).toHaveBeenCalled()
-    // Auto 来源透明化：shell 检出值 + 系统代理未设置（置灰行）
+    // Auto source transparency: shell-detected value + system proxy unset (dimmed row)
     expect(wrapper.text()).toContain(t("settings.autoShellRow"))
     expect(wrapper.text()).toContain("127.0.0.1:20501")
     expect(wrapper.text()).toContain(t("settings.notSet"))
-    // 状态行：正在使用 + 来源小字
+    // Status row: in use + source small print
     expect(wrapper.text()).toContain(t("settings.statusUsing", { host: "127.0.0.1:20501" }))
     expect(wrapper.text()).toContain(t("settings.fromShell"))
 
-    // 测试连接：结果行就地展开（连通 + 耗时）
+    // Test connection: the result row expands in place (reachable + elapsed)
     const testBtn = wrapper.findAll("button").find((b) => b.text().includes(t("settings.testConn")))
-    if (!testBtn) throw new Error("测试按钮未渲染")
+    if (!testBtn) throw new Error("test button not rendered")
     await testBtn.trigger("click")
     await flushPromises()
     expect(api.networkTestProxy).toHaveBeenCalledWith({ mode: "auto" })
     expect(wrapper.text()).toContain(t("settings.connVia", { host: "127.0.0.1:20501" }))
 
-    // 绕过列表：锁定三项在场；Enter 添加即持久化
+    // Bypass list: the three locked entries present; Enter-add persists immediately
     expect(wrapper.text()).toContain("localhost")
     const bypassInput = wrapper.find<HTMLInputElement>(
       `input[aria-label="${t("settings.bypassAdd")}"]`,
@@ -153,11 +153,11 @@ describe("SettingsWindow 独立窗口", () => {
     await bypassInput.trigger("keydown", { key: "Enter" })
     await flushPromises()
     expect(api.networkSet).toHaveBeenCalledWith(expect.objectContaining({ bypass: ["*.corp.com"] }))
-    // 添加了绕过条目 + 服务未开 → 不出重启提示；服务开关在场
+    // A bypass entry added + service toggle off → no restart hint; the service toggle is present
     expect(wrapper.text()).not.toContain(t("settings.noteNeedRestart", { n: 2 }))
     expect(wrapper.find(".set-sw").attributes("aria-checked")).toBe("false")
 
-    // 打开服务开关 → 有运行中服务 → 重启提示 + 重启按钮；点击后提示消散
+    // Turn the service toggle on → running services exist → restart hint + restart button; the hint clears after clicking
     await wrapper.find(".set-sw").trigger("click")
     await flushPromises()
     expect(api.networkSet).toHaveBeenLastCalledWith(
@@ -167,14 +167,14 @@ describe("SettingsWindow 独立窗口", () => {
     const restartBtn = wrapper
       .findAll("button")
       .find((b) => b.text() === t("settings.restartN", { n: 2 }))
-    if (!restartBtn) throw new Error("重启按钮未渲染")
+    if (!restartBtn) throw new Error("restart button not rendered")
     await restartBtn.trigger("click")
     await flushPromises()
     expect(api.networkRestartRunning).toHaveBeenCalled()
     expect(wrapper.text()).not.toContain(t("settings.noteNeedRestart", { n: 2 }))
   })
 
-  it("网络 pane：绕过条目移除（× / Backspace）即持久化", async () => {
+  it("network pane: bypass entry removal (× / Backspace) persists immediately", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
     await paneButton(wrapper, t("settings.paneNetwork")).trigger("click")
@@ -182,7 +182,7 @@ describe("SettingsWindow 独立窗口", () => {
     const bypassInput = wrapper.find<HTMLInputElement>(
       `input[aria-label="${t("settings.bypassAdd")}"]`,
     )
-    // × 移除：aria-label 锚定，不依赖 DOM 顺序；移除即保存
+    // × removal: anchored by aria-label, independent of DOM order; removal saves immediately
     await bypassInput.setValue("*.corp.com")
     await bypassInput.trigger("keydown", { key: "Enter" })
     await flushPromises()
@@ -191,14 +191,14 @@ describe("SettingsWindow 独立窗口", () => {
       .trigger("click")
     await flushPromises()
     expect(api.networkSet).toHaveBeenLastCalledWith(expect.objectContaining({ bypass: [] }))
-    // tag 随之消失（移除按钮不复存在；正文含通配符示例，不能按文本断言）
+    // The tag disappears with it (the remove button no longer exists; the body contains wildcard examples, so text assertions won't work)
     expect(
       wrapper
         .find(`button[aria-label="${t("settings.bypassRemove", { host: "*.corp.com" })}"]`)
         .exists(),
     ).toBe(false)
 
-    // Backspace 空输入删末位：两条进一条出，剩前面的
+    // Backspace on empty input deletes the last tag: two go in, one comes out, the earlier one remains
     await bypassInput.setValue("a.test")
     await bypassInput.trigger("keydown", { key: "Enter" })
     await bypassInput.setValue("b.test")
@@ -211,21 +211,20 @@ describe("SettingsWindow 独立窗口", () => {
     expect(wrapper.text()).not.toContain("b.test")
   })
 
-  it("网络 pane：custom 地址未提交时其余字段照存、模式保持盘上值", async () => {
+  it("network pane: with an uncommitted custom address the other fields still save and the mode keeps its on-disk value", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
     await paneButton(wrapper, t("settings.paneNetwork")).trigger("click")
     await flushPromises()
-    // 切到自定义（地址未填）：不落盘（Rust 会拒空地址）
+    // Switch to custom (address empty): nothing persists (Rust rejects empty addresses)
     const seg = wrapper.find(`div[aria-label="${t("settings.mode")}"]`)
     const customBtn = seg.findAll("button").find((b) => b.text() === t("settings.proxyCustom"))
-    if (!customBtn) throw new Error("自定义段未渲染")
+    if (!customBtn) throw new Error("custom segment not rendered")
     await customBtn.trigger("click")
     await flushPromises()
     expect(api.networkSet).not.toHaveBeenCalled()
 
-    // 地址未提交时添加绕过：模式保持盘上值（auto），绕过照存——
-    // 不得把待有效的 Custom 发去被地址校验整体拒绝
+    // Adding a bypass while the address is uncommitted: the mode keeps its on-disk value (auto) and the bypass still saves — the pending-invalid Custom must not be sent and rejected wholesale by address validation
     const bypassInput = wrapper.find<HTMLInputElement>(
       `input[aria-label="${t("settings.bypassAdd")}"]`,
     )
@@ -237,7 +236,7 @@ describe("SettingsWindow 独立窗口", () => {
     )
   })
 
-  it("AI 接入 pane：MCP 行式信息 + 片段随客户端切换（组下说明跟随）", async () => {
+  it("AI access pane: MCP row-style info + snippet switches with the client (footnote follows)", async () => {
     const wrapper = mount(SettingsWindow)
     await flushPromises()
     expect(api.mcpInfo).toHaveBeenCalled()

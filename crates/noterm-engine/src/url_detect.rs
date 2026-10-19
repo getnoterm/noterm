@@ -1,14 +1,19 @@
-//! 从服务日志行提取本机访问入口 URL（Phase 3 访问入口识别）。
+//! Extract local access-entry URLs from service log lines (Phase 3 access
+//! entry detection).
 //!
-//! 策略：只认本机可打开的主机（localhost / 127.0.0.1 / 0.0.0.0 / [::1]），
-//! 带框架提示词（Local / Listening / Running on…）的行优先，排除调试器与
-//! 文档服务类干扰行；0.0.0.0 归一化为 localhost（浏览器语义等价、比较稳定）。
-//! 识别准确率评估见 docs/research/access-url-detection.md。
+//! Strategy: only accept hosts openable on this machine (localhost /
+//! 127.0.0.1 / 0.0.0.0 / [::1]); lines carrying framework cue words
+//! (Local / Listening / Running on…) take priority; debugger and doc-server
+//! noise lines are excluded; 0.0.0.0 is normalized to localhost (equivalent
+//! browser semantics, more stable to compare). Accuracy evaluation lives in
+//! docs/research/access-url-detection.md.
 
-/// 本机主机白名单（匹配前已转小写；IPv6 为剥掉方括号后的形式）
+/// Allowlist of local hosts (lowercased before matching; IPv6 in
+/// bracket-stripped form)
 const HOST_ALLOWLIST: [&str; 4] = ["localhost", "127.0.0.1", "0.0.0.0", "::1"];
 
-/// 框架输出"本机入口"时的常见提示词（命中则该行 URL 优先采用）
+/// Common cue words when frameworks print a local entry (a hit gives that
+/// line's URL priority)
 const LINE_HINTS: [&str; 8] = [
     "local",
     "listening",
@@ -20,10 +25,12 @@ const LINE_HINTS: [&str; 8] = [
     "address",
 ];
 
-/// 干扰行排除词：调试器 / 文档 / 热更新等非访问入口的 localhost URL
+/// Noise-line exclusion words: debugger / docs / hot-reload and other
+/// localhost URLs that are not access entries
 const LINE_EXCLUDES: [&str; 5] = ["inspect", "debugger", "devtools", "docs", "hmr"];
 
-/// URL 令牌的终止字符（空格、引号、括号、斜杠、逗号等）
+/// Terminator characters for a URL token (space, quotes, parens, slash,
+/// comma, etc.)
 fn is_url_terminator(b: u8) -> bool {
     matches!(
         b,
@@ -31,11 +38,12 @@ fn is_url_terminator(b: u8) -> bool {
     )
 }
 
-/// 从 URL 令牌（如 "localhost:5173" / "0.0.0.0:8123" / "[::1]:8080"）解析主机与端口，
-/// 主机在白名单内才有效；0.0.0.0 / [::1] / 127.0.0.1 统一归一化为 localhost。
+/// Parse host and port from a URL token (e.g. "localhost:5173" /
+/// "0.0.0.0:8123" / "[::1]:8080"); valid only when the host is in the
+/// allowlist; 0.0.0.0 / [::1] / 127.0.0.1 all normalize to localhost.
 fn parse_host_port(token: &str) -> Option<(String, Option<String>)> {
     let (host, port) = if let Some(rest) = token.strip_prefix('[') {
-        // IPv6 形式 [::1]:8080
+        // IPv6 form [::1]:8080
         let close = rest.find(']')?;
         let port = rest[close + 1..].strip_prefix(':').map(str::to_string);
         (rest[..close].to_string(), port)
@@ -49,14 +57,17 @@ fn parse_host_port(token: &str) -> Option<(String, Option<String>)> {
     if !HOST_ALLOWLIST.contains(&host_lower.as_str()) {
         return None;
     }
-    // 归一化：浏览器语义等价（127.0.0.1 / 0.0.0.0 / [::1] 均指向本机），统一 localhost
+    // Normalization: equivalent browser semantics (127.0.0.1 / 0.0.0.0 /
+    // [::1] all point at this machine), unified as localhost
     Some(("localhost".to_string(), port))
 }
 
-/// 从一行日志中提取访问入口 URL。行内出现多个 URL 时，带提示词的行整行优先，
-/// 同行内按出现顺序取第一个有效者。
+/// Extract an access-entry URL from a single log line. When multiple URLs
+/// appear, lines carrying cue words win as a whole; within a line, the first
+/// valid one in order of appearance is taken.
 pub fn extract_local_url(line: &str) -> Option<String> {
-    // to_ascii_lowercase 字节长度不变，可用小写副本的索引回切原文
+    // to_ascii_lowercase preserves byte length, so indices into the
+    // lowercase copy can slice the original
     let lower = line.to_ascii_lowercase();
     if LINE_EXCLUDES.iter().any(|k| lower.contains(k)) {
         return None;
@@ -187,7 +198,8 @@ mod tests {
 
     #[test]
     fn hinted_line_wins_over_noise() {
-        // 同一行混合外部链接与本机入口：提示词行直接取本机 URL
+        // External link and local entry mixed in one line: the cue-word
+        // line takes the local URL directly
         assert_eq!(
             extract_local_url("Join https://vite.dev! ➜ Local: http://localhost:5173/"),
             Some("http://localhost:5173".into())

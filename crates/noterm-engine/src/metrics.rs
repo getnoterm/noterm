@@ -1,20 +1,26 @@
-//! 详情页「实时体检」数据层：资源采样、访问探活、动态（审计）事件。
+//! Data layer for the detail page's "live health check": resource sampling,
+//! access probes, and activity (audit) events.
 //!
-//! 三类数据共用同一条管线哲学（与日志一致）：引擎持有环形缓冲为主，
-//! 视图只是渲染器——打开即回填完整历史，切页签/返回不丢曲线。
+//! All three share the same pipeline philosophy as logs: the engine owns the
+//! ring buffers as the source of truth and the view is just a renderer —
+//! opening a page backfills the full history, and switching tabs or going
+//! back never loses the curves.
 
 use serde::{Deserialize, Serialize};
 
-/// 资源采样环容量：3s 一帧 × 100 ≈ 近 5 分钟曲线
+/// Resource sample ring capacity: one frame per 3s × 100 ≈ nearly 5 minutes
+/// of curve
 pub const METRICS_RING_CAP: usize = 100;
-/// 探活环容量：约 10s 一次 × 12 ≈ 近 2 分钟条带
+/// Probe ring capacity: roughly one per 10s × 12 ≈ nearly 2 minutes of strips
 pub const PROBE_RING_CAP: usize = 12;
-/// 每项目动态事件在内存环的上限
+/// In-memory ring cap for per-project activity events
 pub const EVENTS_RING_CAP: usize = 200;
-/// 资源树展示的进程数上限（worker 风暴时截断，防面板无限长）
+/// Cap on process rows shown in the resource tree (truncated during worker
+/// storms, keeps the panel from growing unbounded)
 pub const PROC_ROWS_CAP: usize = 32;
 
-/// 一帧资源采样（进程树合计；CPU 为单核百分比之和，可 >100）
+/// One resource sample frame (process-tree totals; CPU is the sum of
+/// single-core percentages, can exceed 100)
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MetricsSample {
     pub ts_ms: u64,
@@ -22,31 +28,35 @@ pub struct MetricsSample {
     pub mem_bytes: u64,
 }
 
-/// 进程树的一行（深度用于前端缩进画树）
+/// One row of the process tree (depth drives the frontend's indented tree)
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcRow {
     pub pid: u32,
     pub name: String,
     pub cpu_percent: f32,
     pub mem_bytes: u64,
-    /// 树深度：领头进程 0，直接子进程 1……
+    /// Tree depth: 0 for the leader, 1 for direct children, ...
     pub depth: u32,
 }
 
-/// 一次访问入口探测结果
+/// One access-entry probe result
 #[derive(Debug, Clone, Serialize)]
 pub struct ProbeRecord {
     pub ts_ms: u64,
-    /// HTTP 语义成功（拿到状态码且请求未出错）；4xx/5xx 也算拿到——
-    /// 「能连上但 500」与「连接被拒」对排查是两种完全不同的信号
+    /// HTTP-level success (a status code came back and the request itself
+    /// didn't error); 4xx/5xx still count as reached — "connects but
+    /// returns 500" and "connection refused" are two very different signals
+    /// when debugging
     pub ok: bool,
     pub status: Option<u16>,
     pub latency_ms: u32,
-    /// 网络层失败原因（连接被拒 / 超时 / DNS 等）；ok=true 时为 None
+    /// Network-layer failure reason (connection refused / timeout / DNS
+    /// etc.); None when ok=true
     pub error: Option<String>,
 }
 
-/// 操作者归因：GUI / 本地 HTTP API / MCP / 引擎自主行为
+/// Operator attribution: GUI / local HTTP API / MCP / engine-autonomous
+/// behavior
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
@@ -56,33 +66,38 @@ pub enum Actor {
     System,
 }
 
-/// 一条动态事件（审计 + 状态合并的时间线）。
-/// 全局事件文件按行存储（含 project_id）；单项目查询原样返回。
+/// One activity event (a timeline merging audit and state changes).
+/// The global event file stores one per line (including project_id);
+/// per-project queries return them as-is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub ts_ms: u64,
     pub project_id: String,
     pub actor: Actor,
-    /// 动作种别：start / stop / restart / crash / exit / learn_url / adopt
+    /// Action kind: start / stop / restart / crash / exit / learn_url / adopt
     pub action: String,
-    /// 补充细节（exit code、端口、失败原因等），展示在动作名之后
+    /// Extra detail (exit code, port, failure reason, etc.), shown after the
+    /// action name
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
-/// 详情页实时体检的一次回填：打开即有完整历史，无需热身
+/// One live-health backfill for the detail page: full history on open, no
+/// warm-up needed
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveDetail {
     pub metrics: Vec<MetricsSample>,
-    /// 最近一次采样的进程树（仅运行中非空）
+    /// Process tree from the latest sample (non-empty only while running)
     pub processes: Vec<ProcRow>,
     pub probes: Vec<ProbeRecord>,
     pub events: Vec<AuditEvent>,
 }
 
-/// 从 sysinfo 进程表按 pgid 遍历进程树：合计 + 带深度的行（BFS 序）。
-/// 一次建 parent → children 索引再遍历：worker 多的服务（webpack 等）
-/// 若逐节点线性扫全表是 O(n²)，采样 tick 每 3s 一次放大明显。
+/// Walk the process tree by pgid from the sysinfo process table: totals +
+/// depth-tagged rows (BFS order). Build the parent → children index once,
+/// then traverse: for services with many workers (webpack etc.), a linear
+/// full-table scan per node would be O(n²), and the 3s sampling tick
+/// amplifies that badly.
 pub(crate) fn sample_tree(
     procs: &sysinfo::System,
     leader: sysinfo::Pid,
@@ -90,7 +105,7 @@ pub(crate) fn sample_tree(
     use std::collections::{HashMap, VecDeque};
 
     if !procs.processes().contains_key(&leader) {
-        return None; // 领头进程已退出：无占用可报
+        return None; // leader has exited: nothing to report
     }
     let mut by_parent: HashMap<sysinfo::Pid, Vec<sysinfo::Pid>> = HashMap::new();
     for (pid, pr) in procs.processes() {
@@ -101,7 +116,8 @@ pub(crate) fn sample_tree(
     let mut cpu = 0f32;
     let mut mem = 0u64;
     let mut rows = Vec::new();
-    // BFS：行序 = 树序（领头在前、子进程按深度展开），前端按 depth 缩进
+    // BFS: row order = tree order (leader first, children expanded by
+    // depth); the frontend indents by depth
     let mut queue = VecDeque::new();
     queue.push_back((leader, 0u32));
     let mut seen = std::collections::HashSet::new();
@@ -138,15 +154,17 @@ pub(crate) fn sample_tree(
     ))
 }
 
-/// 动态事件持久化：全局 JSONL 追加写 + 截半压实 + 启动回填。
-/// 事件量极小（每分钟几条），追加句柄不常驻；IO 失败静默降级，
-/// 持久化永远不影响进程管理主链路（与日志持久化同一原则）
+/// Activity-event persistence: global JSONL append + compact-to-half +
+/// startup backfill. Event volume is tiny (a few per minute), so the append
+/// handle is not kept open; IO failures degrade silently — persistence must
+/// never affect the main process-management flow (same principle as log
+/// persistence)
 pub struct EventLog {
     path: std::path::PathBuf,
     lock: std::sync::Mutex<()>,
 }
 
-/// 事件文件上限：超出即截半压实（保留最新的行）
+/// Event file cap: exceeded → compact to half (keep the newest lines)
 const EVENT_LIMIT_BYTES: u64 = 256 * 1024;
 
 impl EventLog {
@@ -190,12 +208,12 @@ impl EventLog {
                     }
                     out.push_back(ev);
                 }
-                Err(_) => continue, // 手工编辑/格式变更的行静默跳过
+                Err(_) => continue, // silently skip lines from manual edits / format changes
             }
         }
     }
 
-    /// 截半压实：保留文件后半（最新的）行
+    /// Compact to half: keep the second (newest) half of the file's lines
     fn compact(path: &std::path::Path) {
         let Ok(content) = std::fs::read_to_string(path) else {
             return;
@@ -225,7 +243,7 @@ mod tests {
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.contains("\"actor\":\"mcp\""));
-        assert!(!json.contains("detail"), "None detail 不应序列化");
+        assert!(!json.contains("detail"), "None detail must not serialize");
     }
 
     #[test]
@@ -257,13 +275,13 @@ mod tests {
         assert_eq!(out[0].project_id, "p1");
         assert_eq!(out[1].detail.as_deref(), Some("exit 1"));
         assert_eq!(out[3].actor, Actor::System);
-        // 容量截断：只留最新
+        // Capacity truncation: keep only the newest
         let mut capped = std::collections::VecDeque::new();
         log.load_into(&mut capped, 2);
         assert_eq!(capped.len(), 2);
         assert_eq!(capped[0].ts_ms, 1002);
         assert_eq!(capped[1].ts_ms, 2000);
-        // 坏行跳过
+        // Bad lines skipped
         std::fs::write(&path, "not-json\n").unwrap();
         let mut fresh = std::collections::VecDeque::new();
         log.load_into(&mut fresh, 10);

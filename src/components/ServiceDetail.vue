@@ -34,26 +34,26 @@ import { useToastsStore } from "@/stores/toasts"
 
 const props = defineProps<{
   snapshot: ServiceSnapshot
-  /** 当前页签（受控：状态归 App，TitleBar 的页签条与之联动） */
+  /** Current tab (controlled: state owned by App, the TitleBar tab strip follows it) */
   tab: "info" | "logs"
 }>()
 
 const logs = useLogsStore()
 const toasts = useToastsStore()
 
-// ---------- 本地工具（Tools×Projects 依赖索引的项目侧视图） ----------
+// ---------- Local tools (the project-side view of the Tools×Projects dependency index) ----------
 const clitools = useCliToolsStore()
 const localTools = computed(() => clitools.localToolsOf(props.snapshot.config.id))
 
 const emit = defineEmits<{
   "update:tab": [tab: "info" | "logs"]
-  /** 页头动作行（v6 动作归位）：启停/重启交 App 统一执行与失败归因 */
+  /** Header action row: start/stop/restart are handed to App for uniform execution and failure attribution */
   start: []
   stop: []
   restart: []
-  /** 打开编辑弹窗（Configuration 头部「编辑」与环境变量空态链接） */
+  /** Opens the edit dialog (the Configuration header "Edit" and the env-var empty-state link) */
   edit: []
-  /** 跨域跳转（Tools×Projects 依赖索引）：行点击 → App 编排切域直达 */
+  /** Cross-domain jump (Tools×Projects dependency index): row click → App orchestrates the domain switch and direct navigation */
   "open-tool": [toolKey: string]
 }>()
 const activeTab = computed({
@@ -61,9 +61,10 @@ const activeTab = computed({
   set: (v) => emit("update:tab", v),
 })
 
-// ---------- 实时数据单点轮询（原 DetailLiveRail 管线上移） ----------
-// 历史归引擎环所有，挂载即回填完整曲线（无热身平线），3s 轮询同一命令；
-// 页签切换不销毁（info/logs 共用一份），切项目即重置
+// ---------- Live data single-point polling ----------
+// History belongs to the engine ring; mounting backfills the full curve (no
+// warm-up flatline), and the 3s poll uses one command; tab switches don't
+// tear it down (info/logs share one copy), switching projects resets it
 const live = ref<LiveDetail | null>(null)
 let liveTimer: ReturnType<typeof setInterval> | null = null
 
@@ -71,7 +72,7 @@ async function refreshLive() {
   try {
     live.value = await api.liveDetail(props.snapshot.config.id)
   } catch {
-    /* 项目刚被删除等瞬态：下一轮轮询自愈，面板保持旧值不闪 */
+    /* transient states like the project just being deleted: the next poll self-heals, the panel keeps old values without flicker */
   }
 }
 
@@ -92,7 +93,7 @@ watch(
   },
 )
 
-// ---------- 详情页的日志（复用全局流按项目过滤） ----------
+// ---------- Detail-page logs (the global stream reused, filtered by project) ----------
 const recentLogs = computed(() =>
   logs.entries.filter((l) => l.project === props.snapshot.config.id).slice(-200),
 )
@@ -159,7 +160,7 @@ defineExpose({
   },
 })
 
-/** 端口：与卡片同源（访问入口解析） */
+/** Port: same source as cards (parsed from the access URL) */
 const port = computed(() => portOfUrl(props.snapshot.config.url))
 
 const now = useNow()
@@ -175,9 +176,10 @@ const startTime = computed(() => {
   return startedAt ? formatDateTime(startedAt) : null
 })
 
-// ---------- 状态胶囊（原型：进程存活 × 端口可达 合成） ----------
-// running 态合成两信号：最近探活失败 = 运行中但无响应（琥珀）；其余 running
-// = 运行中（绿）。stopped/error/starting 保持原 StatusBadge（语义更细）
+// ---------- Status pill (composed: process alive × port reachable) ----------
+// running composes both signals: latest probe failed = running but no
+// response (amber); any other running = running (green). stopped/error/
+// starting keep the plain StatusBadge (finer semantics)
 const status = computed(() => props.snapshot.state.status)
 const running = computed(() => status.value === "running")
 
@@ -188,9 +190,11 @@ const unreachable = computed(() => {
   return last != null && !last.ok
 })
 
-/** 动作主按钮（原型：唯一主按钮随状态切换）：可访问→打开；无响应→重启；
- *  停止/异常→启动；No UI 运行态无主按钮（「打开」语义整档缺席）。
- *  页签（Info/Logs）随本轮迁 TitleBar，页头只留对象级动作 */
+/** Primary action button (the single primary button follows state):
+ *  reachable → open; no response → restart; stopped/error → start; No UI
+ *  running has no primary button (the "open" semantics don't exist for that
+ *  tier). Tabs (Info/Logs) live in the TitleBar; the header keeps only
+ *  object-level actions */
 const primaryAction = computed<"open" | "restart" | "start" | null>(() => {
   if (running.value) {
     if (unreachable.value) return "restart"
@@ -199,10 +203,10 @@ const primaryAction = computed<"open" | "restart" | "start" | null>(() => {
   return "start"
 })
 
-/** 有「打开」语义：配置了访问入口且非 No UI（open_with 第三档整档缺席） */
+/** Has "open" semantics: an access URL is configured and it's not No UI (the third open_with tier lacks it entirely) */
 const openable = computed(() => !!props.snapshot.config.url && !props.snapshot.config.no_ui)
 
-/** URL 行的「打开」：系统浏览器打开访问入口，失败反馈走项目日志 */
+/** "Open" on the URL row: opens the access URL in the system browser; failure feedback goes to the project log */
 async function openUrl() {
   const url = props.snapshot.config.url
   if (!url) return
@@ -213,7 +217,7 @@ async function openUrl() {
   }
 }
 
-// ---------- 错误块（Runtime 卡内） ----------
+// ---------- Error block (inside the Runtime card) ----------
 const errorHuman = computed(() => failReasonText(props.snapshot.state, { withDetail: false }))
 const errorTech = computed(() => {
   const s = props.snapshot.state
@@ -221,9 +225,11 @@ const errorTech = computed(() => {
   return s.message && s.fail_reason ? s.message : null
 })
 
-// ---------- Configuration 卡行内编辑（2026-10-12 收窄：只有备注即点即编；
-// 命令/路径是重定义字段走弹窗。hover 凹陷预告、聚焦浮白，Enter/失焦保存，
-// Esc 还原。落库走 update_project，projects-changed 事件回流） ----------
+// ---------- Configuration card inline editing (only the note is
+// click-to-edit; command/path are redefining fields and go through the
+// dialog. Hover hints with a recess, focus lifts to white, Enter/blur saves,
+// Esc reverts. Persistence goes through update_project and flows back via
+// the projects-changed event) ----------
 const config = computed(() => props.snapshot.config)
 const editingField = ref<false | "note">(false)
 const editDraft = ref("")
@@ -234,8 +240,9 @@ function startEdit() {
   if (savingField.value) return
   editDraft.value = config.value.note ?? ""
   editingField.value = "note"
-  // 显式聚焦：WKWebView 里点击换入的 input 不保证接住焦点，而 blur 语义
-  // （失焦提交）依赖它先持有焦点
+  // Focus explicitly: in WKWebView an input swapped in by a click isn't
+  // guaranteed to receive focus, and the blur semantics (commit on blur)
+  // depend on it holding focus first
   void nextTick(() => editInputRef.value?.focus())
 }
 
@@ -252,9 +259,11 @@ async function saveEdit() {
   await patchConfig({ note: value || undefined })
 }
 
-/** 失焦兜底：WKWebView 点击非聚焦区域可能不把 DOM 焦点从输入框挪走
- *  （AGENTS.md 焦点链坑同源），blur 不触发、编辑态卡死——捕获段
- *  pointerdown，点在输入框外一律提交（幂等：blur 再到时 field 已空） */
+/** Blur fallback: a WKWebView click on an unfocused area may not move DOM
+ *  focus off the input (same root as the AGENTS.md focus-chain pitfall), so
+ *  blur never fires and the editing state wedges — the capture-phase
+ *  pointerdown commits whenever the click is outside the input (idempotent:
+ *  when blur does arrive later, the field is already cleared) */
 function onDocPointerdownCommit(e: Event) {
   if (editingField.value == null) return
   const target = e.target
@@ -265,7 +274,7 @@ function onDocPointerdownCommit(e: Event) {
 onMounted(() => document.addEventListener("pointerdown", onDocPointerdownCommit, true))
 onBeforeUnmount(() => document.removeEventListener("pointerdown", onDocPointerdownCommit, true))
 
-/** 配置补丁：全量配置 + 局部字段（update_project 全量替换语义）；错误 toast */
+/** Config patch: full config + partial fields (update_project replaces wholesale); errors go to a toast */
 async function patchConfig(
   patch: Partial<Pick<typeof config.value, "command" | "note" | "restart">>,
 ) {
@@ -281,11 +290,11 @@ const restartModel = computed({
   set: (v) => void patchConfig({ restart: v as "never" | "on_failure" | "always" }),
 })
 
-// ---------- 环境变量（打码展示 + 眼睛揭示；复杂编辑走编辑弹窗） ----------
+// ---------- Env vars (masked display + eye toggle; complex edits go through the edit dialog) ----------
 const envMasked = ref(true)
 const envEntries = computed(() => Object.entries(config.value.env))
 
-/** 复制最近输出整段（带时间戳），供贴给 Agent / 同事排查 */
+/** Copy the recent output block (with timestamps) for pasting to an Agent / colleague while debugging */
 const logCopied = ref(false)
 let logCopiedTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -302,8 +311,10 @@ async function copyLogBundle() {
   logCopiedTimer = setTimeout(() => (logCopied.value = false), 1500)
 }
 
-/** 路径中段截断（列表/卡片同款 ~ 缩写）：前段省略号吃掉、末段项目名完整
- *  可读——阅读重心在"这是哪个项目"，不在中间目录层级 */
+/** Middle-truncated path (same ~ abbreviation as list/cards): the leading
+ *  segment is ellipsized away and the trailing project name stays fully
+ *  readable — reading weight is on "which project is this", not the
+ *  intermediate directory levels */
 const pathParts = computed(() => {
   const full = tildePath(props.snapshot.config.path)
   const last = full.lastIndexOf("/")
@@ -314,9 +325,11 @@ const pathParts = computed(() => {
 
 <template>
   <div class="vt-project-card flex h-full min-h-0 w-full flex-col bg-card-bg">
-    <!-- 详情页头：左列身份（名称 + 合成状态胶囊 + 访问入口主链接行），
-         右上动作组（页签 + 状态驱动的主按钮 + 中性次按钮）。
-         动作行在形变切换路径上——落位瞬时；主按钮随状态切换（原型裁定） -->
+    <!-- Detail header: identity in the left column (name + composed status
+         pill + access URL primary link row), action group at the top right
+         (tabs + state-driven primary button + neutral secondary buttons).
+         The action row sits on the morph switch path — it lands instantly;
+         the primary button follows state -->
     <div class="shrink-0 px-6 pt-4 pb-3 lg:px-8">
       <div class="flex items-start justify-between gap-6">
         <div class="min-w-0">
@@ -328,7 +341,7 @@ const pathParts = computed(() => {
             >
               {{ snapshot.config.name }}
             </div>
-            <!-- running 态合成「进程 × 可达」双信号胶囊；其余状态徽章语义更细 -->
+            <!-- running composes the "process × reachable" two-signal pill; other statuses use the finer-grained badge -->
             <span
               v-if="running"
               class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-[3px] text-[12px] font-medium"
@@ -352,8 +365,10 @@ const pathParts = computed(() => {
               {{ t("detail.lastAttempt", { time: formatDateTime(snapshot.state.started_at_ms) }) }}
             </span>
           </div>
-          <!-- 访问入口升为主链接（原型）：标题正下方，可点开；复制走鼠标框选
-               （2026-10-12 裁定：值行一键复制退役）。No UI（无界面服务）整档不出 -->
+          <!-- The access URL is promoted to the primary link: directly under
+               the title, clickable; copying goes through mouse selection
+               (one-click copy on value rows is retired). No UI services
+               don't render it at all -->
           <div
             v-if="openable"
             class="mt-1 flex items-center gap-1.5 font-mono text-[12px]"
@@ -373,8 +388,9 @@ const pathParts = computed(() => {
           data-parity="detail-actions"
           class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-px"
         >
-          <!-- 主按钮随状态切换（2026-10-11 裁定）：可访问→打开；无响应→重启；
-               停止/异常→启动；No UI 运行态无主按钮 -->
+          <!-- Primary button follows state: reachable → open; no response →
+               restart; stopped/error → start; No UI running has no primary
+               button -->
           <button
             v-if="primaryAction === 'open'"
             type="button"
@@ -404,7 +420,7 @@ const pathParts = computed(() => {
             <Play v-else class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("common.start") }}
           </button>
-          <!-- 中性次按钮（停止在前，与动作主次分明） -->
+          <!-- Neutral secondary buttons (stop first, keeping primary/secondary contrast clear) -->
           <template v-if="running">
             <button type="button" class="btn-secondary" :disabled="status === 'starting'" @click="emit('stop')">
               <Square class="h-3.5 w-3.5" aria-hidden="true" />
@@ -442,20 +458,20 @@ const pathParts = computed(() => {
       </div>
     </div>
 
-    <!-- 信息页签：两栏卡片（detail-optimization 原型；Activity 按用户裁定
-         归左栏收尾，不做原型通栏）——左：运行事实 + 配置 + 动态；右：访问
-         体检 + 资源。窄内容区自动换行堆叠 -->
+    <!-- Info tab: two columns of cards — left: runtime facts +
+         configuration + activity; right: access check + resources. Wraps and
+         stacks automatically in narrow content areas -->
     <div
       v-if="activeTab === 'info'"
       data-parity="detail-scroll"
       class="min-h-0 flex-1 select-text overflow-x-hidden overflow-y-auto px-6 pb-8 lg:px-8"
     >
       <div class="flex flex-wrap items-start gap-5">
-        <!-- 左栏：运行事实 → 配置 → 动态 → 本地工具 -->
+        <!-- Left column: runtime facts → configuration → activity → local tools -->
         <div class="flex min-w-[320px] flex-1 flex-col gap-4">
           <section class="dcard">
             <h3 class="mb-1 text-[12.5px] font-semibold text-ink">{{ t("detail.runtime") }}</h3>
-            <!-- 错误块：本地化归因 + 技术细节各一行（可框选，2026-10-12 复制退役） -->
+            <!-- Error block: localized attribution + technical detail, one line each (text-selectable; one-click copy retired) -->
             <div
               v-if="errorHuman"
               class="border-t-[0.5px] border-hairline py-2.5 first:border-t-0"
@@ -497,8 +513,9 @@ const pathParts = computed(() => {
           <section class="dcard">
             <div class="mb-1 flex items-center justify-between">
               <h3 class="text-[12.5px] font-semibold text-ink">{{ t("detail.configuration") }}</h3>
-              <!-- 编辑入口右对齐在卡头行（2026-10-11 裁定）：复杂编辑（路径/
-                   环境变量等）进弹窗；TitleBar ⋯ 菜单另有同名入口 -->
+              <!-- Edit entry right-aligned in the card header row: complex
+                   edits (path/env vars etc.) go to the dialog; the TitleBar ⋯
+                   menu has another entry with the same name -->
               <button
                 type="button"
                 class="text-[12px] font-medium text-ink-muted transition-colors hover:text-ink"
@@ -508,10 +525,13 @@ const pathParts = computed(() => {
                 {{ t("detail.editConfig") }}
               </button>
             </div>
-            <!-- 值行交互语言（2026-10-12 终局裁定）：一键复制退役（复制=全局鼠标
-                 框选）；行内编辑只留低风险字段——备注（即点即编）与自动重启
-                 （下拉）。命令/路径是项目重定义字段，改错直接打断启动，与
-                 路径同口径走弹窗（有存在性校验）；其余值行是可框选纯文本 -->
+            <!-- Value-row interaction language: one-click copy is retired
+                 (copy = global mouse selection); inline editing keeps only
+                 low-risk fields — the note (click to edit) and auto-restart
+                 (dropdown). Command/path are project-redefining fields where
+                 a wrong edit breaks launching outright; they go through the
+                 dialog (with existence validation); the remaining value rows
+                 are selectable plain text -->
             <div class="drow border-t-0">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.command") }}</span>
               <div class="min-w-0 select-text font-mono text-[12px] text-ink">
@@ -520,8 +540,10 @@ const pathParts = computed(() => {
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
-              <!-- 中段截断单行（2026-10-11 裁定，与列表/卡片的 ~ 缩写同一心智）：
-                   前段目录省略号、末段项目名完整；title 兜底全路径。纯文本可框选 -->
+              <!-- Middle-truncated single line (same mental model as the
+                   list/card ~ abbreviation): leading directories ellipsized,
+                   trailing project name intact; title carries the full path
+                   as a fallback. Plain text, selectable -->
               <div class="min-w-0 select-text font-mono text-[12px] text-ink">
                 <span class="flex min-w-0 items-baseline" :title="snapshot.config.path">
                   <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
@@ -529,9 +551,10 @@ const pathParts = computed(() => {
                 </span>
               </div>
             </div>
-            <!-- 自动重启：枚举字段用原生下拉（原型裁定：选项不是文本）。
-                 形制 = macOS 系统设置风格（用户基准图，.nt-select）：常态无框、
-                 箭头坐灰药丸、hover 整体灰底；菜单仍是系统接管 -->
+            <!-- Auto-restart: enum fields use the native dropdown. Styling =
+                 macOS System Settings look (.nt-select): borderless at rest,
+                 arrows on a gray pill, whole-control gray on hover; the menu
+                 is still system-hosted -->
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("dialog.restartLabel") }}</span>
               <div class="relative w-fit">
@@ -603,8 +626,9 @@ const pathParts = computed(() => {
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.tabEnv") }}</span>
               <div class="min-w-0">
-                <!-- 空态不再出「添加变量」链接（2026-10-12 裁定：值行不放动作，
-                     环境变量编辑走卡头「编辑配置」进弹窗） -->
+                <!-- The empty state has no "add variable" link (value rows
+                     carry no actions; env-var editing goes through the card
+                     header's "Edit config" into the dialog) -->
                 <div v-if="envEntries.length === 0" class="text-[12px] text-ink-muted">
                   {{ t("detail.emptyEnv") }}
                 </div>
@@ -637,10 +661,10 @@ const pathParts = computed(() => {
             </div>
           </section>
 
-          <!-- 动态（原型通栏 → 用户裁定归左栏收尾：阅读重心在事实与配置） -->
+          <!-- Activity (closes the left column; reading weight sits on facts and configuration) -->
           <DetailActivityCard :events="live?.events ?? []" />
 
-          <!-- 本地工具（Tools×Projects 依赖索引）：有命中才渲染 -->
+          <!-- Local tools (Tools×Projects dependency index): rendered only on hits -->
           <div v-if="localTools.length > 0" class="dcard">
             <h3 class="mb-1 text-[12.5px] font-semibold text-ink">{{ t("detail.localTools") }}</h3>
             <button
@@ -659,7 +683,7 @@ const pathParts = computed(() => {
           </div>
         </div>
 
-        <!-- 右栏：访问体检 + 资源（数据由本组件单点轮询注入） -->
+        <!-- Right rail: access check + resources (data injected by this component's single-point poll) -->
         <div class="flex w-[clamp(280px,32%,360px)] shrink-0 flex-col gap-4">
           <DetailAccessCard :snapshot="snapshot" :live="live" />
           <DetailResourcesCard :snapshot="snapshot" :live="live" />
@@ -667,7 +691,7 @@ const pathParts = computed(() => {
       </div>
     </div>
 
-    <!-- 日志页签：全高主体 + 搜索/过滤 + 自动跟随 -->
+    <!-- Logs tab: full-height body + search/filter + auto-follow -->
     <div v-else class="relative flex min-h-0 flex-1 flex-col px-6 pb-6 lg:px-8">
       <div class="flex shrink-0 items-center gap-2.5">
         <div

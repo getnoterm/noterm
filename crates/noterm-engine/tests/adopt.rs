@@ -1,7 +1,9 @@
-//! 幸存进程认领（adopt）集成测试。
+//! Integration tests for surviving-process adoption.
 //!
-//! 覆盖：应用重启后接管仍存活的进程组（身份 = pgid 存活 + 工作目录吻合）；
-//! 过期线索清理；目录不吻合不误认；旧格式存档（无 runtime 段）零迁移加载。
+//! Covers: adopting still-live process groups after an app restart (identity
+//! = live pgid + matching working directory); stale hint cleanup; a cwd
+//! mismatch is not adopted; legacy stores (no runtime section) load with
+//! zero migration.
 
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -29,13 +31,13 @@ fn temp_store() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("noterm-adopt-{}.json", new_id()))
 }
 
-/// 进程组是否仍有存活成员（ESRCH ⇒ 全灭）
+/// Whether the process group still has live members (ESRCH ⇒ all dead)
 fn group_alive(pgid: u32) -> bool {
-    // SAFETY: 仅探测信号 0
+    // SAFETY: signal 0 only, no process is actually signalled
     unsafe { libc::killpg(pgid as libc::pid_t, 0) == 0 }
 }
 
-/// 截止时间内轮询状态直到满足条件
+/// Poll state until the predicate holds, within a deadline
 async fn wait_status(
     engine: &Engine,
     id: &str,
@@ -50,14 +52,14 @@ async fn wait_status(
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "等待状态超时：当前 {:?}",
+            "timed out waiting for state; current {:?}",
             st.status
         );
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }
 }
 
-/// 起一个自带进程组的 sleep，返回 (pid, pgid)；杀组用
+/// Spawn a sleep with its own process group; returns (pid, pgid) for group kills
 fn spawn_own_group(seconds: u32) -> std::io::Result<(u32, u32)> {
     spawn_own_group_seconds_in(seconds, "/tmp")
 }
@@ -89,18 +91,31 @@ async fn adopts_surviving_process_after_engine_restart() {
         ServiceStatus::Running
     );
 
-    // start 已落盘认领线索
+    // start has already persisted the adoption hint
     let json = std::fs::read_to_string(&store).unwrap();
-    assert!(json.contains("runtime"), "存档应包含 runtime 线索段");
+    assert!(
+        json.contains("runtime"),
+        "the store should contain the runtime hint section"
+    );
 
-    // 模拟应用重启：新引擎加载同一存档，幸存进程应被自动接管
+    // Simulate an app restart: a fresh engine loads the same store and adopts the surviving process automatically
     let engine_b = Engine::load(store.clone());
     let st = engine_b.state_of("c-sleep").unwrap();
-    assert_eq!(st.status, ServiceStatus::Running, "重启后应显示运行中");
-    assert!(st.pid.is_some(), "接管后应持有进程组 pid");
-    assert!(st.started_at_ms.is_some(), "接管应保留原启动时刻");
+    assert_eq!(
+        st.status,
+        ServiceStatus::Running,
+        "should show running after the restart"
+    );
+    assert!(
+        st.pid.is_some(),
+        "adoption should hold the process group pid"
+    );
+    assert!(
+        st.started_at_ms.is_some(),
+        "adoption should preserve the original start time"
+    );
 
-    // 接管后的进程可正常停止（无 waiter，由 stop_service 代发终态）
+    // The adopted process can be stopped normally (there is no waiter; stop_service emits the terminal state on its behalf)
     engine_b
         .stop("c-sleep", noterm_engine::Actor::Gui)
         .await
@@ -110,19 +125,22 @@ async fn adopts_surviving_process_after_engine_restart() {
         ServiceStatus::Stopped
     );
 
-    // 进程组确实消亡、线索已清
+    // The process group is really gone and the hint is cleared
     let pgid = st.pid.unwrap();
     let rc = unsafe { libc::killpg(pgid as libc::pid_t, 0) };
-    assert_ne!(rc, 0, "停止后进程组应已消亡");
+    assert_ne!(rc, 0, "the process group should be gone after stop");
     let json = std::fs::read_to_string(&store).unwrap();
-    assert!(!json.contains("runtime"), "停止后线索应从存档清除");
+    assert!(
+        !json.contains("runtime"),
+        "the hint should be cleared from the store after stop"
+    );
     let _ = std::fs::remove_file(&store);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_hint_with_dead_group_is_cleaned_without_adopting() {
     let store = temp_store();
-    // 制造一个确定已消亡的进程组：自带组启动后整组杀掉
+    // Create a definitely-dead process group: start it with its own group, then kill the whole group
     let (_pid, pgid) = spawn_own_group(60).unwrap();
     unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -136,18 +154,21 @@ async fn stale_hint_with_dead_group_is_cleaned_without_adopting() {
     assert_eq!(
         engine.state_of("c-gone").unwrap().status,
         ServiceStatus::Stopped,
-        "死组不应被接管"
+        "a dead group must not be adopted"
     );
-    // 过期线索在 load 内已被清理并落盘
+    // The stale hint was already cleaned up and persisted during load
     let json = std::fs::read_to_string(&store).unwrap();
-    assert!(!json.contains("runtime"), "过期线索应从存档清除");
+    assert!(
+        !json.contains("runtime"),
+        "a stale hint should be cleared from the store"
+    );
     let _ = std::fs::remove_file(&store);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cwd_mismatch_is_not_adopted() {
     let store = temp_store();
-    // 用测试进程自己的进程组当"存活但陌生"的组：组内没有成员的 cwd 是下面这个路径
+    // Use the test process's own group as a "live but foreign" group: no member has the cwd below
     let pgid = unsafe { libc::getpgid(0) } as u32;
     let content = format!(
         r#"{{"version":1,"projects":[{{"id":"c-other","name":"c-other","path":"/nonexistent-noterm-test","command":"sleep 60","env":{{}},"restart":"never","tags":[],"stacks":[]}}],"runtime":{{"c-other":{{"pgid":{pgid},"started_at_ms":1234567890}}}}}}"#
@@ -158,10 +179,13 @@ async fn cwd_mismatch_is_not_adopted() {
     assert_eq!(
         engine.state_of("c-other").unwrap().status,
         ServiceStatus::Stopped,
-        "工作目录不吻合的存活进程组不应被接管"
+        "a live process group with a non-matching cwd must not be adopted"
     );
     let json = std::fs::read_to_string(&store).unwrap();
-    assert!(!json.contains("runtime"), "不吻合的线索应作废清除");
+    assert!(
+        !json.contains("runtime"),
+        "a non-matching hint should be discarded and cleared"
+    );
     let _ = std::fs::remove_file(&store);
 }
 
@@ -174,7 +198,7 @@ fn legacy_store_without_runtime_loads() {
     )
     .unwrap();
     let engine = Engine::load(store.clone());
-    assert_eq!(engine.list().len(), 1, "旧格式存档应正常加载");
+    assert_eq!(engine.list().len(), 1, "a legacy store should load fine");
     assert_eq!(
         engine.state_of("c-old").unwrap().status,
         ServiceStatus::Stopped
@@ -182,8 +206,10 @@ fn legacy_store_without_runtime_loads() {
     let _ = std::fs::remove_file(&store);
 }
 
-/// 回归 P2-1：领头进程意外退出后，同组残留成员（孙进程）被 SIGTERM 清理。
-/// `sleep 30 & /usr/bin/false`：shell（领头）退出码非 0，sleep 30 留在同组。
+/// Regression: after the leader process exits unexpectedly, surviving
+/// members of the same group (grandchildren) are cleaned up with SIGTERM.
+/// `sleep 30 & /usr/bin/false`: the shell (leader) exits non-zero and the
+/// `sleep 30` stays in the group.
 #[tokio::test(flavor = "multi_thread")]
 async fn leader_crash_sigterms_surviving_group_members() {
     let engine = Engine::default();
@@ -195,32 +221,39 @@ async fn leader_crash_sigterms_surviving_group_members() {
         .await
         .unwrap();
     let st = engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
-    let pgid = st.pid.expect("Running 态持有 pgid");
+    let pgid = st.pid.expect("Running state carries the pgid");
 
-    // 等 shell 退出（Error）后，孙进程应在组清理信号后消亡
+    // After the shell exits (Error), the grandchild should die from the group cleanup signal
     wait_status(&engine, &id, 5, |s| matches!(s, ServiceStatus::Error)).await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while group_alive(pgid) {
         assert!(
             std::time::Instant::now() < deadline,
-            "残留孙进程未被清理（pgid={pgid}）"
+            "the orphaned grandchild was not cleaned up (pgid={pgid})"
         );
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }
 }
 
-/// 回归 P2-2：被接管进程意外消亡 → 落 Error 并按 RestartPolicy 重启（新会话
-/// 由 waiter 监督，pgid 换新）。对齐原生崩溃语义，NoTerm 重启前后行为一致。
+/// Regression: an adopted process dying unexpectedly → lands in Error and
+/// restarts per RestartPolicy (the new session is supervised by a waiter,
+/// with a fresh pgid). Matches native crash semantics: behaviour stays
+/// identical across a NoTerm restart.
 ///
-/// #[ignore]：开发沙箱会拦截对测试自建进程组的 killpg（连死组探测都返回
-/// EPERM，signal_pg 保守视为存活），死亡无法模拟；真实环境（GUI/CI）可跑。
+/// #[ignore]: the dev sandbox blocks killpg against process groups created
+/// by tests (even dead-group probes return EPERM, which signal_pg
+/// conservatively treats as alive), so death cannot be simulated; it runs
+/// in real environments (GUI/CI).
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "沙箱拦截组信号，死亡不可模拟；真实环境（GUI 手测/CI）可跑"]
+#[ignore = "sandbox blocks group signals, death cannot be simulated; runs in real environments (manual GUI/CI)"]
 async fn adopted_crash_follows_restart_policy() {
     let store = temp_store();
-    // 短命进程（0.5s 后自然退出）：模拟"接管进程自行消亡"，看门狗应落
-    // Error 并按策略重启。不用外部 killpg 制造崩溃——开发沙箱可能拒绝向
-    // 独立进程组发信号（EPERM），signal_pg 会保守视为存活导致测试卡死
+    // Short-lived process (exits naturally after 0.5s): simulates an
+    // "adopted process dying on its own" — the watchdog should land in
+    // Error and restart per policy. No external killpg is used to induce the
+    // crash: the dev sandbox may refuse to signal an independent process
+    // group (EPERM), and signal_pg would conservatively treat it as alive
+    // and hang the test
     let (_pid, pgid) = spawn_own_group_seconds_in(1, "/tmp").expect("spawn sleep");
     let content = format!(
         r#"{{"version":1,"projects":[{{"id":"c-adopted","name":"c-adopted","path":"/tmp","command":"sleep 60","env":{{}},"restart":"on_failure","tags":[],"stacks":[]}}],"runtime":{{"c-adopted":{{"pgid":{pgid},"started_at_ms":1234567890}}}}}}"#
@@ -231,7 +264,7 @@ async fn adopted_crash_follows_restart_policy() {
     assert_eq!(
         engine.state_of("c-adopted").unwrap().status,
         ServiceStatus::Running,
-        "幸存进程应被接管"
+        "the surviving process should be adopted"
     );
     engine.set_restart_delay(100);
 
@@ -240,7 +273,7 @@ async fn adopted_crash_follows_restart_policy() {
         async move { e.run_adopt_watch().await }
     });
 
-    // 进程 ~1s 后自然退出；看门狗（2s 周期）检测后应落 Error 并按策略重启
+    // The process exits naturally after ~1s; the watchdog (2s period) should detect it, land in Error, and restart per policy
     let mut seen: Vec<&'static str> = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
@@ -254,33 +287,38 @@ async fn adopted_crash_follows_restart_policy() {
         if seen.last() != Some(&label) {
             seen.push(label);
         }
-        // 轨迹先出现 error 再回到 running：崩溃落地 + 策略重启完成
+        // The trace must show error first, then running again: the crash landed and the policy restart completed
         if seen.contains(&"error") && seen.last() == Some(&"running") && seen.len() >= 2 {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "状态轨迹：{seen:?}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "status trace: {seen:?}"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let new_pgid = engine
         .state_of("c-adopted")
         .unwrap()
         .pid
-        .expect("重启后持有新 pgid");
-    assert_ne!(new_pgid, pgid, "重启应产生新会话");
+        .expect("should hold the new pgid after the restart");
+    assert_ne!(new_pgid, pgid, "a restart should produce a new session");
 
     watcher.abort();
     let _ = engine.stop("c-adopted", noterm_engine::Actor::Gui).await;
     let _ = std::fs::remove_file(&store);
 }
 
-/// 回归评审 P1-2：接管进程忽略 SIGTERM 时，stop 走 SIGKILL 兜底后必须
-/// 轮询确认组消亡并代发 Stopped——修复前单次探测误判"仍存活"，落入等
-/// waiter 的分支（接管会话没有 waiter），5s 后误报停止超时、状态卡在
-/// Running，且看门狗被 stop_req 永久跳过。
+/// Regression: when an adopted process ignores SIGTERM, stop must escalate
+/// to the SIGKILL fallback, then poll to confirm the group is dead and emit
+/// Stopped itself — before the fix a single probe misjudged it as "still
+/// alive", fell into the branch that waits for a waiter (an adopted session
+/// has no waiter), falsely reported a stop timeout after 5s, left the state
+/// stuck in Running, and made the watchdog skip forever via stop_req.
 #[tokio::test(flavor = "multi_thread")]
 async fn adopted_sigkill_stop_confirms_terminal_state() {
     let store = temp_store();
-    // 忽略 TERM 的单进程 perl（与 lifecycle 的 sigkill_fallback 同款受害进程）
+    // Single-process perl that ignores TERM (the same victim process as sigkill_fallback in lifecycle)
     let mut c = cfg("c-hold");
     c.command =
         "/usr/bin/perl -e '$SIG{TERM} = \"IGNORE\"; $| = 1; print \"ready\\n\"; sleep 60;'".into();
@@ -295,15 +333,15 @@ async fn adopted_sigkill_stop_confirms_terminal_state() {
         engine_a.state_of("c-hold").unwrap().status,
         ServiceStatus::Running
     );
-    // 给 perl 留出安装 SIG_IGN 的时间
+    // Give perl time to install SIG_IGN
     std::thread::sleep(std::time::Duration::from_millis(250));
 
-    // 模拟应用重启：新引擎接管仍在运行的 perl
+    // Simulate an app restart: a fresh engine adopts the still-running perl
     let engine_b = Engine::load(store.clone());
     assert_eq!(
         engine_b.state_of("c-hold").unwrap().status,
         ServiceStatus::Running,
-        "幸存进程应被接管"
+        "the surviving process should be adopted"
     );
     let pgid = engine_b.state_of("c-hold").unwrap().pid.unwrap();
     engine_b.set_stop_grace(std::time::Duration::from_millis(500));
@@ -312,40 +350,46 @@ async fn adopted_sigkill_stop_confirms_terminal_state() {
     engine_b
         .stop("c-hold", noterm_engine::Actor::Gui)
         .await
-        .expect("接管进程的 SIGKILL 停止必须确认成功（而非误报超时）");
+        .expect(
+            "stopping an adopted process via SIGKILL must confirm success (not a false timeout)",
+        );
     assert_eq!(
         engine_b.state_of("c-hold").unwrap().status,
         ServiceStatus::Stopped,
-        "stop 成功后状态必须落到 Stopped"
+        "the state must reach Stopped after a successful stop"
     );
     assert!(
         t0.elapsed() < std::time::Duration::from_secs(4),
-        "KILL 兜底 + 轮询确认应远快于旧的 5s 误报路径: {:?}",
+        "KILL fallback + polled confirmation should be far faster than the old 5s false-timeout path: {:?}",
         t0.elapsed()
     );
 
-    // 组确实消亡
+    // The group is really dead
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while group_alive(pgid) {
         assert!(
             std::time::Instant::now() < deadline,
-            "SIGKILL 后接管进程组仍存活（pgid={pgid}）"
+            "the adopted process group is still alive after SIGKILL (pgid={pgid})"
         );
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
     let _ = std::fs::remove_file(&store);
 }
 
-/// 回归 P2-4：损坏存档先备份为 .bak，返回空引擎而非静默覆盖丢配置。
+/// Regression: a corrupt store is backed up as .bak and an empty engine is returned, rather than silently overwriting and losing the config.
 #[test]
 fn corrupt_store_is_backed_up_as_bak() {
     let store = temp_store();
     std::fs::write(&store, "{ not valid json !!!").unwrap();
     let engine = Engine::load(store.clone());
-    assert_eq!(engine.list().len(), 0, "坏档应返回空引擎");
+    assert_eq!(
+        engine.list().len(),
+        0,
+        "a corrupt store should yield an empty engine"
+    );
     assert!(
         std::fs::read_to_string(store.with_extension("json.bak")).is_ok(),
-        "坏档应保留为 .bak"
+        "a corrupt store should be kept as .bak"
     );
     let _ = std::fs::remove_file(&store);
     let _ = std::fs::remove_file(store.with_extension("json.bak"));
@@ -376,7 +420,7 @@ async fn adopted_pending_restart_respects_stop_and_recreated_id() {
         config.restart = RestartPolicy::OnFailure;
         adopted.update_project(config.clone()).await.unwrap();
         adopted.set_restart_delay(1000);
-        // 原宿主停止真实进程，接管者通过自己的观察任务发现进程退出。
+        // The original host stops the real process; the adopter learns about the exit through its own watch task.
         original.stop(&config.id, Actor::Gui).await.unwrap();
         let watcher = tokio::spawn(Arc::clone(&adopted).run_adopt_watch());
         wait_status(&adopted, &config.id, 5, |s| *s == ServiceStatus::Error).await;
@@ -393,6 +437,9 @@ async fn adopted_pending_restart_respects_stop_and_recreated_id() {
         adopted.remove_project(&config.id).await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(after.status, before.status);
-        assert_eq!(after.seq, before.seq, "旧接管任务在人工操作后继续启动");
+        assert_eq!(
+            after.seq, before.seq,
+            "a stale adoption task kept starting after the manual action"
+        );
     }
 }

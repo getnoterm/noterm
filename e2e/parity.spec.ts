@@ -2,12 +2,16 @@ import { expect, type Locator } from "@playwright/test"
 import { test } from "./fixtures"
 
 /**
- * 一致性契约（parity）：CLI 工具域必须与项目域同规格——2026-09-21 用户
- * 真机验收"设计和交互都和之前的项目有差异"后立的规矩。两域对应元素用
- * data-parity 锚点显式配对（card / card-title / detail-title / detail-scroll /
- * detail-actions / detail-fgrid，2026-09-29 v6 迁移后动作行与信息块同受保护），
- * computed style 逐属性断言：字号/字重/间距/底色/圆角的漂移在这层红掉，
- * 而不是等真机人眼发现。锚点新增 = 在两域组件同时加同名属性。
+ * Parity contract: the CLI tools domain must match the projects domain —
+ * a rule established after real-machine user acceptance found "the
+ * design and interaction differ from the projects side". Corresponding
+ * elements of the two domains are explicitly paired with data-parity
+ * anchors (card / card-title / detail-title / detail-scroll /
+ * detail-actions / detail-fgrid; after the v6 migration the action row
+ * and info block are both covered), asserted computed-style property by
+ * property: drifts in font size/weight/spacing/background/radius go red
+ * here instead of waiting for a human eye on a real machine. Adding an
+ * anchor = adding the same attribute to both domains' components.
  */
 
 async function styles(el: Locator, props: string[]) {
@@ -38,7 +42,7 @@ async function backToGallery(app: MockedApp) {
   await expect(app.page.locator('[data-parity="card"]').first()).toBeVisible()
 }
 
-test("卡片容器与标题：两域同规格", async ({ app }) => {
+test("Card container and title: same spec in both domains", async ({ app }) => {
   const { page } = app
   const cardProps = ["border-radius", "border-width", "border-color", "padding", "background-color"]
   const titleProps = ["font-size", "font-weight", "line-height", "color"]
@@ -52,7 +56,9 @@ test("卡片容器与标题：两域同规格", async ({ app }) => {
   expect(cliTitle).toEqual(projectTitle)
 })
 
-test("详情：标题/滚动区/卡片岛底色两域同规格", async ({ app }) => {
+test("Detail: title/scroll area/card-island background same spec in both domains", async ({
+  app,
+}) => {
   const { page } = app
   const titleProps = ["font-size", "font-weight", "letter-spacing", "line-height", "color"]
   const scrollProps = ["padding-left", "padding-right", "padding-bottom"]
@@ -73,7 +79,7 @@ test("详情：标题/滚动区/卡片岛底色两域同规格", async ({ app })
   expect(cBar).toEqual(pBar)
 })
 
-test("详情动作行两域同规格（项目域 detail-optimization 卡片化后：fgrid 为工具域专属，不再跨域比对）", async ({
+test("Detail action row same spec in both domains (after the projects-domain detail-optimization card-ization: fgrid is tools-domain-only and no longer compared cross-domain)", async ({
   app,
 }) => {
   const { page } = app
@@ -86,32 +92,37 @@ test("详情动作行两域同规格（项目域 detail-optimization 卡片化�
   expect(cActions).toEqual(pActions)
 })
 
-test("详情态交互契约（v6 动作归位）：TitleBar 收敛为记录级管理，对象级高频在页头动作行", async ({
+test("Detail-state interaction contract (v6 action relocation): TitleBar reduced to record-level management; object-level frequent actions in the header action row", async ({
   app,
 }) => {
   const { page } = app
   await openCliDetail(app)
-  // TitleBar 详情态收敛：返回 + 置顶 + ⋯；画廊语境的搜索框退出
+  // TitleBar in detail state is minimal: back + pin + ⋯; the
+  // gallery-context search box steps aside
   await expect(page.getByRole("button", { name: "返回画廊" })).toBeVisible()
   await expect(page.getByTitle("置顶")).toBeVisible()
   await expect(page.getByPlaceholder("搜索")).toBeHidden()
-  // 侧栏全屏让位（对齐项目详情态）
+  // The sidebar yields to full-width content (aligned with the project
+  // detail state)
   await expect(page.getByText("全部工具")).toBeHidden()
-  // 对象级高频动作在页头动作行（图标+文字双编码；gh 有新版本 → 「更新」在场）。
-  // Finder 频率归位对调（2026-09-29）：工具域收 ⋯ 菜单 → 动作行不在场
+  // Object-level frequent actions live in the header action row (icon +
+  // text double-encoded; gh has a new version → "Update" is present).
+  // The Finder frequency swapped homes (v6 relocation): the tools domain
+  // keeps it in the ⋯ menu → not in the action row
   const actions = page.locator('[data-parity="detail-actions"]')
   await expect(actions.getByRole("button", { name: "更新", exact: true })).toBeVisible()
   await expect(actions.getByRole("button", { name: "检查更新", exact: true })).toBeVisible()
   await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toHaveCount(0)
-  // 操作组不再驻标题栏（检查/更新/帮助手册图标钮已迁出）
+  // The operation group no longer lives in the title bar (the
+  // check/update/help icon buttons have moved out)
   await expect(page.locator("header").getByTitle("检查更新")).toHaveCount(0)
   await expect(page.locator("header").getByTitle("更新", { exact: true })).toHaveCount(0)
   await expect(page.locator("header").getByTitle("帮助手册")).toHaveCount(0)
-  // 动作行可用：置顶走 cli_set_user
+  // The action row works: pinning goes through cli_set_user
   await page.getByTitle("置顶").click()
   const calls = await app.invoked()
   const pinCall = calls.find((c) => c.cmd === "cli_set_user")
   expect(pinCall?.args).toMatchObject({ key: "brew:gh:gh", patch: { pinned: true } })
-  // 返回清单
+  // Back to the list
   await backToGallery(app)
 })

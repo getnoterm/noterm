@@ -1,6 +1,6 @@
 [package]
 name = "noterm-mcp"
-description = "NoTerm MCP 瘦客户端（stdio）：经本地 HTTP API 驱动 GUI 引擎，状态权威源唯一"
+description = "NoTerm MCP thin client (stdio): drives the GUI engine over the local HTTP API, single source of truth for state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

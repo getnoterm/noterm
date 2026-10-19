@@ -1,6 +1,7 @@
 /**
- * CLI 工具清单域类型：与 crates/noterm-engine/src/cli/mod.rs 的 serde 形状一一对应
- * （snake_case；新增来源 additive，前端遇到未知来源按 unknown 兜底）。
+ * CLI tool inventory domain types: one-to-one with the serde shapes in
+ * crates/noterm-engine/src/cli/mod.rs (snake_case; new sources are additive —
+ * unknown sources fall back to unknown on the frontend).
  */
 
 export type CliSource =
@@ -19,14 +20,15 @@ export type CliStatus = "update_available" | "up_to_date" | "not_checked" | "ign
 
 export type AttributionKind = "manual" | "manual_ai" | "agent" | "inferred" | "unknown"
 
-/** Agent 识别置信度（引擎扫描产出：manual = 人工标记终局、known = 内置
- *  名录。依赖嗅探已按 2026-09-29 裁定整层删除，引擎不再产出 sniffed） */
+/** Agent detection confidence (produced by the engine scan: manual =
+ *  human-marked and final, known = built-in roster. Dependency sniffing has
+ *  been removed as a whole layer, so the engine no longer emits sniffed) */
 export type AgentConfidence = "manual" | "known"
 
-/** 人工层条目类别（Agent 识别兜底；undefined = 自动识别） */
+/** Manual-layer entry kind (agent-identification fallback; undefined = auto-detected) */
 export type CliKind = "agent" | "tool"
 
-/** 安装归因（人工修正在快照层已覆盖为 manual） */
+/** Install attribution (manual corrections already override to manual at the snapshot layer) */
 export interface Attribution {
   kind: AttributionKind
   agent?: string
@@ -34,83 +36,105 @@ export interface Attribution {
   at_ms?: number
 }
 
-/** 注册表的逐版发布记录（npm time / crates.io versions；brew 与 git 源不产出） */
+/** Per-version release records from the registry (npm time / crates.io versions; brew and git sources don't produce them) */
 export interface VersionPoint {
   version: string
-  /** ISO 8601 发布时间（相对时间由前端计算） */
+  /** ISO 8601 release time (relative times are computed by the frontend) */
   iso_time: string
 }
 
-/** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；每轮扫描重算） */
+/** Project-side view of the Tools×Projects dependency index (carried by the
+ *  cli snapshot; recomputed each scan) */
 export interface ProjectLocalTools {
   project_id: string
   project_name: string
-  /** 该项目依赖里命中全局清单的工具：(身份键, 显示名)，名称序 */
+  /** Tools from this project's dependencies that hit the global inventory:
+   *  (identity key, display name), name-ordered */
   tools: [string, string][]
 }
 
-/** Tools×Projects 依赖索引的工具侧条目：id 是跳转键（项目名会重名/会改，
- *  id 稳定），name 只管展示。旧档 untagged 兼容：id 缺省 = 旧缓存的名字
- *  字符串形态，跳转回落按名解析（下一轮扫描重挂为新形态） */
+/** Tool-side entry of the Tools×Projects dependency index: id is the jump
+ *  key (project names can collide or change, ids are stable), name is
+ *  display only. Legacy untagged-archive compatibility: a missing id means
+ *  the old cache's name-string form, and the jump falls back to name
+ *  resolution (re-attached in the new form on the next scan) */
 export interface UsedByProject {
   id?: string
   name: string
 }
 
-/** 扫描事实 + 人工层合并后的工具条目 */
+/** Tool entry after merging scan facts with the manual layer */
 export interface CliTool {
   key: string
   name: string
   path: string
   source: CliSource
   package?: string
-  /** 同包其余命令名（多 bin 包聚合；主命令是 name，不在此列） */
+  /** Other command names from the same package (multi-bin package
+   *  aggregation; the primary command is name and is not listed) */
   bins?: string[]
   version?: string
   latest?: string
-  /** 上次最新版检查时间（节流依据；与 latest 同生共死） */
+  /** Time of the last latest-version check (throttling basis; lives and dies
+   *  with latest) */
   checked_at_ms?: number
-  /** 归因推断的来源仓库（curl|sh 安装证据；人工层 repo_url 优先） */
+  /** Source repository inferred by attribution (curl|sh install evidence;
+   *  the manual-layer repo_url wins) */
   repository?: string
-  /** 归因捕获的安装命令原文（仓库类工具的复制式升级建议） */
+  /** Raw install command captured by attribution (copy-paste upgrade advice
+   *  for repo-style tools) */
   install_cmd?: string
   installed_at_ms?: number
-  /** Homebrew cask（Caskroom 软链认定）：升级/卸载命令带 --cask */
+  /** Homebrew cask (identified via a Caskroom symlink): upgrade/uninstall
+   *  commands take --cask */
   cask?: boolean
-  /** Agent 识别结论（undefined = 不是 Agent / 人工否决）；引擎快照单点判定 */
+  /** Agent detection verdict (undefined = not an agent / human veto);
+   *  single-point judgment by the engine snapshot */
   agent_confidence?: AgentConfidence
-  /** 独立安装工具的文件大小（字节；undefined = 非独立安装/不可得） */
+  /** File size of a standalone-installed tool (bytes; undefined = not
+   *  standalone / unavailable) */
   file_size?: number
-  /** 独立安装工具的代码签名（undefined = 不可判定，不渲染） */
+  /** Code signature of a standalone tool (undefined = undeterminable, not
+   *  rendered) */
   code_signed?: boolean
-  /** Agent 登录态（引擎 agent_meta 家目录配置探测）：true/false = 已探得
-   *  （已登录/未登录）；undefined = 未适配或配置文件缺失（凭据可能在
-   *  Keychain——未知留尊严，不渲染） */
+  /** Agent sign-in state (probed by the engine's agent_meta from home-dir
+   *  config): true/false = probed (signed in / signed out); undefined = not
+   *  supported or config file missing (credentials may live in the Keychain —
+   *  leave the unknown alone, don't render) */
   login_state?: boolean
-  /** Agent 挂载的 MCP server 名单（配置文件 mcpServers/mcp_servers 键名）：
-   *  空数组 = 读了配置但没有挂载（诚实空态）；undefined = 未适配/无配置文件。
-   *  名单含 "noterm" = 该 Agent 已接入 NoTerm（自举通道，前端出徽标） */
+  /** MCP servers mounted by the agent (mcpServers/mcp_servers keys in its
+   *  config file): empty array = config read but nothing mounted (honest
+   *  empty state); undefined = unsupported / no config file. A list
+   *  containing "noterm" means the agent is wired to NoTerm (bootstrap
+   *  channel, the frontend shows a badge) */
   mcp_servers?: string[]
-  /** 注册表简介（server 查回后写入；undefined = 未查到） */
+  /** Registry description (written after the server fetches it; undefined =
+   *  not fetched) */
   description?: string
-  /** 注册表许可证（同上） */
+  /** Registry license (same as above) */
   license?: string
-  /** 注册表版本历史（server 查回后随检查覆盖；brew/git 源不产出——
-   *  undefined = 未查到或源不支持，不渲染时间线） */
+  /** Registry version history (overwritten along with checks after the
+   *  server fetches it; brew/git sources don't produce it — undefined = not
+   *  fetched or unsupported source, don't render the timeline) */
   version_history?: VersionPoint[]
-  /** 使用该工具（作为项目依赖）的已登记项目（Tools×Projects 依赖索引，
-   *  每轮扫描重算；undefined = 没有项目使用，不渲染区块） */
+  /** Registered projects using this tool as a project dependency
+   *  (Tools×Projects dependency index, recomputed each scan; undefined = no
+   *  project uses it, don't render the block) */
   used_by?: UsedByProject[]
-  /** CLI 未找到（引擎判定：家目录配置还在但命令行程序不在——npm reify
-   *  间隙/卸载残态；serde default false）：行内出 warn 徽标、隐藏更新/卸载
-   *  动作，详情照常可开（login/MCP 等配置事实继续可探）；重装后自动恢复 */
+  /** CLI not found (engine verdict: home-dir config still present but the
+   *  command-line binary is gone — npm reify window / uninstall residue;
+   *  serde default false): show an inline warn badge, hide update/uninstall
+   *  actions, details stay openable (config facts like login/MCP keep
+   *  probing); recovers automatically after reinstall */
   cli_missing?: boolean
-  /** --help 解析出的子命令列表（详情页按需拉取后缓存） */
+  /** Subcommands parsed from --help (fetched on demand by the detail page,
+   *  then cached) */
   attribution: Attribution
 }
 
-/** 版本查询源（与引擎 serde 外部标签形态对齐：单元变体是字符串、
- *  GitRepo 是 {GitRepo:{host,repo}}；server 分组查新消费，前端不消费） */
+/** Version lookup source (aligned with the engine's serde externally-tagged
+ *  shape: unit variants are strings, GitRepo is {GitRepo:{host,repo}};
+ *  consumed by the server's grouped update checks, not by the frontend) */
 export type VersionSource =
   | "NpmRegistry"
   | "CratesIo"
@@ -118,83 +142,103 @@ export type VersionSource =
   | "BrewCaskApi"
   | { GitRepo: { host: string; repo: string } }
 
-/** 快照条目：引擎算好状态与人工层字段，前端直接消费 */
+/** Snapshot entry: status and manual-layer fields are computed by the
+ *  engine, consumed as-is by the frontend */
 export interface CliEntry {
   tool: CliTool
-  /** None/undefined = 无更新源（未配仓库地址的独立安装等），任何状态都是谎话 */
+  /** None/undefined = no update source (e.g. a standalone install without a
+   *  repo URL); any status would be a lie */
   status: CliStatus | null
-  /** 有更新源可查（注册表或 git 仓库；引擎单点判定，前端据此显隐检查类控件） */
+  /** Has an update source to query (registry or git repo; single-point
+   *  verdict by the engine; the frontend shows/hides check controls based on
+   *  this) */
   checkable?: boolean
-  /** 生效的版本查询源（引擎单点解析：人工 repo > 安装通道注册表 > 名录 npm
-   *  身份 > 自动 repo 兜底；server 分组查新消费，前端可忽略） */
+  /** Effective version lookup source (resolved in one place by the engine:
+   *  manual repo > install-channel registry > roster npm identity >
+   *  automatic repo fallback; consumed by the server's grouped update
+   *  checks, ignorable by the frontend) */
   version_source?: VersionSource
-  /** 该查询源的 ident（包名 / "owner/repo"；standalone Agent 为名录 npm 身份） */
+  /** Ident for the lookup source (package name / "owner/repo"; for a
+   *  standalone agent, the roster's npm identity) */
   source_ident?: string
-  /** 生效的版本来源仓库（人工层 repo_url > 自动层推断；None = 未认定） */
+  /** Effective source repository (manual-layer repo_url > automatic-layer
+   *  inference; None = undetermined) */
   repo_url?: string
   note?: string
   pinned: boolean
-  /** 人工层自定义命令（独立工具的自检/自升级通道） */
+  /** Manual-layer custom commands (self-check/self-upgrade channel for
+   *  standalone tools) */
   check_cmd?: string
   update_cmd?: string
-  /** 人工层 Agent 标记（undefined = 自动识别；Some 时 agent_confidence 为终局值） */
+  /** Manual-layer agent mark (undefined = auto-detected; when Some,
+   *  agent_confidence is the final verdict) */
   kind?: CliKind
 }
 
 export interface CliSnapshot {
   tools: CliEntry[]
   seq: number
-  /** 扫描进行中（UI loading 态；空清单 + 扫描中 ≠ 空结果） */
+  /** Scan in progress (UI loading state; empty list + scanning ≠ empty
+   *  result) */
   scanning: boolean
-  /** 进行中的动作（key → update/uninstall/remove；局部 spinner 与禁用态依据） */
+  /** Actions in flight (key → update/uninstall/remove; basis for local
+   *  spinners and disabled states) */
   running_actions?: Record<string, "update" | "uninstall" | "remove">
-  /** Tools×Projects 依赖索引的项目侧视图（项目详情「本地工具」区块） */
+  /** Project-side view of the Tools×Projects dependency index (the "local
+   *  tools" block in project details) */
   project_tools?: ProjectLocalTools[]
 }
 
-/** CLI 清单变更事件（载荷只有 seq，收到后全量重拉） */
+/** CLI inventory change event (payload carries only seq; on receipt,
+ *  refetch everything) */
 export interface CliEvent {
   seq: number
 }
 
-/** 人工修正归因的值（serde externally tagged：unit 变体是裸字符串） */
+/** Value of a manual attribution correction (serde externally tagged: unit
+ *  variants are bare strings) */
 export type ManualAttribution = "mine" | { ai: { agent?: string } }
 
 /**
- * 人工层写补丁（IPC 语义与 serde 对齐）：字段缺省 = 不改动。
- * 「清除」必须用显式语义——`null` 在 IPC 上反序列化为"缺省"（serde
- * double-option 陷阱）：备注清除 = note 传空串；归因清除 = clear_attribution。
+ * Manual-layer write patch (IPC semantics aligned with serde): an absent
+ * field = no change. "Clearing" must use explicit semantics — over IPC `null`
+ * deserializes as "absent" (the serde double-option trap): clearing the note
+ * = pass an empty string for note; clearing attribution = clear_attribution.
  */
 export interface CliUserPatch {
-  /** 空串 = 清除备注 */
+  /** Empty string = clear the note */
   note?: string
   attribution?: ManualAttribution
-  /** true = 清除人工归因（回退自动层） */
+  /** true = clear the manual attribution (fall back to the automatic layer) */
   clear_attribution?: boolean
   ignored?: boolean
   pinned?: boolean
-  /** 自定义检查/升级命令；空串 = 清除 */
+  /** Custom check/update commands; empty string = clear */
   check_cmd?: string
   update_cmd?: string
-  /** 版本来源仓库（github.com/o/r 等，可缺 scheme）；空串 = 清除（回退自动层推断） */
+  /** Version source repo (e.g. github.com/o/r, scheme optional); empty
+   *  string = clear (fall back to automatic-layer inference) */
   repo_url?: string
-  /** 人工 Agent 标记（agent/tool）；清除走 clear_kind */
+  /** Manual agent mark (agent/tool); clearing goes through clear_kind */
   kind?: CliKind
-  /** true = 清除人工 Agent 标记（回退自动识别） */
+  /** true = clear the manual agent mark (fall back to auto detection) */
   clear_kind?: boolean
 }
 
-/** 某工具最近一次动作的输出留档（引擎内存尾巴） */
+/** Archived output of a tool's most recent action (engine-side in-memory
+ *  tail) */
 export interface CliActionLog {
   kind: "check" | "update" | "uninstall" | string
   running: boolean
-  /** 结局（null = 进行中；成功卡随 end 收起，失败卡长驻） */
+  /** Outcome (null = still running; success cards collapse on end, failure
+   *  cards stay) */
   ok: boolean | null
   text: string
   updated_at_ms?: number
 }
 
-/** 动作输出事件（逐块广播；begin 为 running=true 且空文本） */
+/** Action output event (broadcast chunk by chunk; begin is running=true
+ *  with empty text) */
 export interface CliActionLogEvent {
   key: string
   kind: string

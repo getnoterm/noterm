@@ -8,27 +8,37 @@ export type NativeMenuEntry =
       id: string
       label: string
       disabled?: boolean
-      /** 已存在的全局快捷键（如 "CmdOrCtrl+N"）：macOS 在条目右侧渲染字形。
-       *  只标真实注册过的快捷键——菜单里的字形容应与实际键位一致 */
+      /** An existing global shortcut (e.g. "CmdOrCtrl+N"): macOS renders the
+       *  glyph on the right of the item. Only mark shortcuts that are
+       *  actually registered — menu glyphs must match the real key binding */
       accelerator?: string
     }
 
-/** 当前挂着的菜单（含条目实例）：新弹窗前整体关闭上一个，避免菜单资源与
- *  动作通道在注册表里累积。条目实例必须一并 close——tauri 2.12.1 起条目
- *  drop 会反注册其动作通道（remove_menu_channel），留着会泄漏资源表。 */
+/** The currently open menu (including item instances): close the previous
+ *  one entirely before popping a new one, so menu resources and action
+ *  channels don't accumulate in the registry. Item instances must be closed
+ *  too — since tauri 2.12.1, dropping an item unregisters its action channel
+ *  (remove_menu_channel); leaving them around leaks the resource table. */
 let openMenu: { menu: Menu; items: MenuItem[] } | null = null
 
-/** 弹出原生上下文菜单（macOS = NSMenu，系统渲染与交互：vibrancy、键盘导航、
- *  深浅色自适应全部白送）。`at` 缺省在指针当前位置弹出（右键菜单惯例）；
- *  传坐标则锚定该点（按钮菜单：按钮下方、左缘对齐），越出屏幕由系统回收。
- *  动作经 id 回调分发，调用方以闭包捕获上下文。
+/** Pop up a native context menu (macOS = NSMenu, system-rendered and
+ *  system-interactive: vibrancy, keyboard navigation, and dark/light
+ *  adaptation all come for free). Without `at`, pops at the current pointer
+ *  position (right-click menu convention); with coordinates, anchors to that
+ *  point (button menus: below the button, left-edge aligned), and the system
+ *  pulls it back when it overflows the screen. Actions are dispatched
+ *  through the id callback; callers capture context via closures.
  *
- *  条目必须先逐条 `MenuItem.new` 建成实例、再把实例交给 `Menu.new`——
- *  不能直接在 MenuOptions.items 里传带 action 的条目配置：tauri 2.12.1
- *  回归（tauri#16229，修复 #16231 未随 2.12.1 发布）——内联配置条目在
- *  命令收尾被临时 drop，2.12 新增的 remove_menu_channel 会顺手移除刚注册
- *  的动作通道，条目能显示、点击永远落空。分隔线无动作通道，不受影响，
- *  继续用内置 Predefined 形式。升级到含 #16231 的版本后可改回直接传配置。 */
+ *  Entries must be built as instances one by one via `MenuItem.new` and then
+ *  handed to `Menu.new` — entry configs with actions must not be passed
+ *  directly in MenuOptions.items: a tauri 2.12.1 regression (tauri#16229;
+ *  the fix #16231 didn't ship with 2.12.1) — inline-config entries get
+ *  dropped transiently when the command finishes, and the remove_menu_channel
+ *  added in 2.12 removes the just-registered action channel along the way:
+ *  the item renders, but clicks never land. Separators have no action
+ *  channel, are unaffected, and keep using the built-in Predefined form.
+ *  Once upgraded to a release containing #16231, configs can be passed
+ *  directly again. */
 export async function popupNativeMenu(
   entries: NativeMenuEntry[],
   onAction: (id: string) => void,
@@ -40,13 +50,13 @@ export async function popupNativeMenu(
     try {
       await prev.menu.close()
     } catch {
-      /* 上一个已随选中销毁 */
+      /* The previous one already died with the selection */
     }
     for (const item of prev.items) {
       try {
         await item.close()
       } catch {
-        /* 同上 */
+        /* Same as above */
       }
     }
   }

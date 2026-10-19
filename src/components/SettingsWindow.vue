@@ -1,19 +1,24 @@
 <script setup lang="ts">
 /**
- * 设置独立窗口（settings.html 的根组件，2026-10-05 自主窗口模态迁移）。
- * 形制参照 macOS 系统设置（2026-10-15 定稿 docs/design/settings-native.html）：
- * 左侧栏（彩色圆角方块图标 + 系统强调色选中态）+ 右侧内容列（52px 标题
- * 工具栏，滚动后出现分隔线）+ 原生 grouped form（白色圆角分组、行内
- * 「标签在左、控件在右」、组外节标题、组下说明文字）。
- * 数据全部经 Tauri 命令自取（与主窗口零共享——独立 webview 是隔离的 JS
- * 上下文，语言切换经 locale-changed 事件互相跟随）。
+ * Standalone settings window (root component of settings.html). Styled after
+ * macOS System Settings (docs/design/settings-native.html): left sidebar
+ * (colored rounded-square icons + system-accent selection state) + right
+ * content column (52px title toolbar, separator line appears after
+ * scrolling) + native grouped form (white rounded groups, in-row "label
+ * left, control right", section titles outside groups, footnote text below).
+ * All data is fetched over Tauri commands (zero sharing with the main
+ * window — the separate webview is an isolated JS context; language
+ * switching follows both ways via the locale-changed event).
  *
- * **平台扩展性（用户约束：当前只做 macOS 样式，但不得焊死）**：平台差异
- * 全部收敛在根元素 `data-os` 属性 + 组件内少量 CSS——macOS 走 Overlay
- * 标题栏（侧栏顶部 48px 让位红绿灯，tauri.conf 配 trafficLight
- * Position y=24）；Windows 将来只需：tauri.conf 去掉 overlay 三件套（原生
- * 标题栏）+ `[data-os="win"]` 分支调间距，组件结构与语义零改动。禁止在
- * 模板里写死 macOS 专属元素（如固定 80px 让位）。
+ * **Platform extensibility (only the macOS style exists today, but it must
+ * not be welded shut)**: platform differences converge on the root
+ * element's `data-os` attribute + a little CSS inside the component — macOS
+ * uses the Overlay title bar (a 48px strip atop the sidebar yielding to the
+ * traffic lights; tauri.conf sets trafficLightPosition y=24); Windows later
+ * only needs: drop the overlay trio from tauri.conf (native title bar) +
+ * adjust spacing in the `[data-os="win"]` branch, with zero changes to
+ * component structure or semantics. Never hardcode macOS-specific elements
+ * in the template (like a fixed 80px spacer).
  */
 import {
   Check,
@@ -45,10 +50,12 @@ import type { McpInfo } from "@/lib/types"
 
 type Pane = "general" | "terminal" | "network" | "ai"
 
-// pane 图标按语义对位（系统设置式彩色圆角方块）：通用=滑杆（灰）、终端=
-// 终端框（石墨）、网络=Wi-Fi（蓝）、MCP 接入=插头（橙）——渐变值取自
-// settings-native.html 原型；icon 类型锚在 SlidersVertical（其余图标只在
-// 模板/PANES 数据里用，锚它即可避免"仅类型使用"的误判）
+// Pane icons map by semantics (System Settings style colored rounded
+// squares): general=sliders (gray), terminal=terminal frame (graphite),
+// network=Wi-Fi (blue), MCP access=plug (orange) — gradient values come
+// from the settings-native.html prototype; the icon type is anchored on
+// SlidersVertical (the other icons are only used in the template/PANES
+// data, so anchoring there avoids the "type-only usage" misjudgment)
 const PANES: {
   id: Pane
   icon: typeof SlidersVertical
@@ -83,24 +90,27 @@ const PANES: {
 
 const activePane = ref<Pane>("general")
 
-/** pane 标题（工具栏 h1 与 main 的 aria-label 共用） */
+/** Pane title (shared by the toolbar h1 and main's aria-label) */
 const paneTitle = computed(() => PANES.find((p) => p.id === activePane.value)?.label() ?? "")
 
-/** 平台标记（Windows 扩展点）：唯一事实源，CSS 按 [data-os] 分支。
- *  WKWebView 的 UA 恒带平台字样（Macintosh/Windows），platform 字段兜底
- *  未知环境（单测的 happy-dom）——归 win 分支只是少了侧栏顶部让位条，
- *  不影响任何功能语义 */
+/** Platform flag (Windows extension point): the single source of truth; CSS
+ *  branches on [data-os]. WKWebView's UA always carries a platform token
+ *  (Macintosh/Windows), and the platform field covers unknown environments
+ *  (happy-dom in unit tests) — landing in the win branch only loses the
+ *  sidebar's top yielding strip, no functional semantics are affected */
 const os = /mac/i.test(navigator.userAgent) || /mac/i.test(navigator.platform) ? "mac" : "win"
 
-// 窗口标题随语言走（原生标题栏/任务栏/⌘Tab 切换器显示；非 Tauri 环境——
-// 单测/浏览器直开——getCurrentWindow 同步抛错，须 try 兜底）
+// Window title follows the locale (shown in the native title bar/task
+// manager/⌘Tab switcher; in non-Tauri environments — unit tests/direct
+// browser open — getCurrentWindow throws synchronously, so a try guard is
+// required)
 function syncWindowTitle(): void {
   try {
     void getCurrentWindow()
       .setTitle(t("settings.title"))
       .catch(() => {})
   } catch {
-    /* __TAURI_INTERNALS__ 缺失 */
+    /* __TAURI_INTERNALS__ missing */
   }
 }
 watch(
@@ -109,19 +119,19 @@ watch(
   { immediate: true },
 )
 
-// 内容区滚动：标题工具栏出现底部分隔线（原生 scroll-edge 行为）
+// Content scroll: the title toolbar grows a bottom separator (native scroll-edge behavior)
 const scrollEl = ref<HTMLElement | null>(null)
 const scrolled = ref(false)
 function onScroll(): void {
   scrolled.value = (scrollEl.value?.scrollTop ?? 0) > 4
 }
 watch(activePane, () => {
-  // 切 pane 回顶：分隔线状态随之一并复位（下一帧 scroll 事件自然校正）
+  // Switching panes returns to top: the separator state resets with it (the next frame's scroll event corrects naturally)
   if (scrollEl.value) scrollEl.value.scrollTop = 0
   scrolled.value = false
 })
 
-// ---------- 通用：语言 ----------
+// ---------- General: language ----------
 const LOCALE_OPTIONS: { value: Locale; label: string }[] = [
   { value: "zh", label: "中文" },
   { value: "en", label: "English" },
@@ -131,7 +141,7 @@ const localeModel = computed({
   set: (v) => setLocale(v),
 })
 
-// ---------- 终端 ----------
+// ---------- Terminal ----------
 const terminals = ref<TerminalApp[]>([])
 const terminalModel = ref("")
 
@@ -141,7 +151,7 @@ onMounted(async () => {
     terminals.value = list.apps
     terminalModel.value = list.current
   } catch (e) {
-    console.error("终端清单读取失败", e)
+    console.error("failed to load terminal list", e)
   }
 })
 
@@ -149,11 +159,11 @@ async function onTerminalChange() {
   try {
     await api.terminalSetDefault(terminalModel.value)
   } catch (e) {
-    console.error("默认终端设置失败", e)
+    console.error("failed to set default terminal", e)
   }
 }
 
-// ---------- 网络：代理 / 绕过 / 服务（0.9.2；懒加载——pane 激活才拉设置） ----------
+// ---------- Network: proxy / bypass / services (lazy — settings are fetched only when the pane activates) ----------
 type ProxyKind = "auto" | "direct" | "custom"
 
 const network = ref<NetworkSettings | null>(null)
@@ -164,12 +174,16 @@ const bypassModel = ref<string[]>([])
 const bypassInput = ref("")
 const svcModel = ref(false)
 const runningCount = ref(0)
-/** 盘上已落盘的模式（persistNetwork 的 custom 待有效兜底）：地址未提交时
- *  绕过/开关等其余字段照存、模式保持上次保存值——否则把待有效的 Custom
- *  发过去会被 Rust 的地址校验整体拒绝，其他字段的保存全部落空 */
+/** The mode currently persisted on disk (persistNetwork's fallback while a
+ *  custom URL awaits validation): when the address hasn't been submitted,
+ *  the other fields (bypass/toggle) still save while the mode keeps its
+ *  last saved value — otherwise sending a pending-invalid Custom would be
+ *  rejected wholesale by Rust's address validation and the other fields'
+ *  saves would all be lost */
 const savedMode = ref<ProxyMode>({ mode: "auto" })
-/** 变更后的重启提示：null=无；need=需要重启应用新配置；keep=关闭开关，
- *  运行中的服务重启前仍带旧代理环境 */
+/** Post-change restart hint: null=none; need=a restart is required to apply
+ *  the new config; keep=the toggle was turned off and running services keep
+ *  the old proxy environment until restarted */
 const noteKind = ref<"need" | "keep" | null>(null)
 const testing = ref(false)
 const testRes = ref<ProxyTestResult | null>(null)
@@ -185,7 +199,7 @@ async function loadNetwork() {
     const s = await api.networkSettings()
     network.value = s
     proxyKind.value = s.config.mode
-    // config.mode 是字面量联合（NetworkConfig 交集形态），显式构造盘上模式对象
+    // config.mode is a literal union (the NetworkConfig intersection shape); construct the on-disk mode object explicitly
     savedMode.value =
       s.config.mode === "custom" ? { mode: "custom", url: s.config.url } : { mode: s.config.mode }
     if (s.config.mode === "custom") customUrl.value = s.config.url
@@ -193,9 +207,9 @@ async function loadNetwork() {
     svcModel.value = s.config.pass_to_services
     noteKind.value = null
   } catch (e) {
-    console.error("网络设置读取失败", e)
+    console.error("failed to load network settings", e)
   }
-  // 运行中服务数（重启提示与按钮文案）；读失败按 0 处理（提示不出现）
+  // Running service count (restart hint and button copy); a read failure counts as 0 (the hint doesn't appear)
   try {
     const projects = await api.listProjects()
     runningCount.value = projects.filter((p) => p.state.status === "running").length
@@ -204,19 +218,20 @@ async function loadNetwork() {
   }
 }
 
-// pane 激活即加载（不进 onMounted：其它 pane 的访客不付这条命令的钱）
+// Load on pane activation (not in onMounted: visitors of other panes don't pay for this command)
 watch(activePane, (pane) => {
   if (pane === "network") void loadNetwork()
 })
 
-/** URL → 展示用 host:port（去协议与尾斜杠） */
+/** URL → display host:port (strips the scheme and trailing slash) */
 function hostOf(url: string): string {
   return url.replace(/^[a-z0-9]+:\/\//i, "").replace(/\/$/, "")
 }
 const isValidProxyUrl = (v: string) => /^(https?|socks4|socks5h?):\/\//.test(v.trim())
 
-/** 本地推导的状态行（不回查服务端：模式切换即时反映，不等解析）。
- *  dot 语义：蓝=代理生效、灰=直连、琥珀=自定义未落地址 */
+/** Locally derived status line (no server round-trip: mode switches reflect
+ *  immediately, no resolution wait). Dot semantics: blue=proxy active,
+ *  gray=direct, amber=custom with no committed address */
 const statusInfo = computed(() => {
   const kind = proxyKind.value
   if (kind === "direct") {
@@ -240,7 +255,7 @@ const statusInfo = computed(() => {
   return { dot: "", main: t("settings.noProxy"), small: t("settings.directConn") }
 })
 
-/** 组下说明文字：随模式/输入态切换（原型语义） */
+/** Footnote under the group: switches with mode/input state */
 const proxyFooter = computed(() => {
   if (proxyKind.value === "auto") return { err: false, text: t("settings.proxyFtAuto") }
   if (proxyKind.value === "direct") return { err: false, text: t("settings.proxyFtDirect") }
@@ -248,9 +263,11 @@ const proxyFooter = computed(() => {
   return { err: false, text: t("settings.proxyFtHelp") }
 })
 
-/** 保存当前本地态（模式/绕过/服务开关一并落盘；扁平形态见 NetworkConfig）。
- *  custom 地址未提交（空/畸形）时模式保持盘上值——「空地址不落盘」契约的
- *  另一半，绕过/开关的保存不能被地址校验连带拒绝 */
+/** Persist the current local state (mode/bypass/service toggle all land on
+ *  disk; flat shape see NetworkConfig). When the custom address isn't
+ *  submitted (empty/malformed) the mode keeps its on-disk value — the other
+ *  half of the "empty address never persists" contract; bypass/toggle saves
+ *  must not be rejected along with address validation */
 async function persistNetwork() {
   const mode =
     proxyKind.value === "custom"
@@ -271,7 +288,7 @@ async function persistNetwork() {
   }
 }
 
-/** 变更后的重启提示：服务开关开着（变更会传给下次启动）→「需要重启」 */
+/** Post-change restart hint: service toggle on (the change carries into the next launch) → "restart required" */
 function markProxyChanged() {
   testRes.value = null
   noteKind.value = svcModel.value && runningCount.value > 0 ? "need" : null
@@ -281,14 +298,14 @@ async function onProxyKindChange(next: ProxyKind) {
   if (proxyKind.value === next) return
   proxyKind.value = next
   urlBad.value = false
-  // custom 空地址先不落盘（Rust 校验会拒），等地址提交一起存
+  // An empty custom address isn't persisted yet (Rust validation would reject it); it saves together with the address submission
   if (next !== "custom" || isValidProxyUrl(customUrl.value)) {
     await persistNetwork()
   }
   markProxyChanged()
 }
 
-/** 自定义地址提交（回车/失焦）：空=清本地态不落盘；畸形=红框+错误说明 */
+/** Custom address submission (Enter/blur): empty=clears local state without persisting; malformed=red border + error explanation */
 async function saveCustomUrl() {
   const v = customUrl.value.trim()
   if (!v) {
@@ -330,7 +347,7 @@ const testHost = computed(() => {
   return hostOf(network.value?.auto_shell ?? network.value?.auto_system ?? "")
 })
 
-// ---------- 绕过列表（tag 编辑器；localhost 三件套引擎恒补，只读展示） ----------
+// ---------- Bypass list (tag editor; the localhost trio is always engine-appended, shown read-only) ----------
 const LOCKED_BYPASS = ["localhost", "127.0.0.1", "::1"]
 
 async function addBypass() {
@@ -360,12 +377,13 @@ async function onBypassBackspace() {
   }
 }
 
-// ---------- 服务开关 + 批量重启 ----------
+// ---------- Service toggle + batch restart ----------
 async function onSvcToggle() {
   svcModel.value = !svcModel.value
   await persistNetwork()
-  // 开关本身的语义：开着=下次启动带上（需重启应用）；关掉=运行中的仍带
-  // 旧代理环境直到重启——两种提示都在有运行中服务时才有意义
+  // The toggle's own semantics: on=carried into the next launch (restart
+  // required to apply); off=running services keep the old proxy environment
+  // until restarted — both hints only matter while services are running
   noteKind.value = runningCount.value > 0 ? (svcModel.value ? "need" : "keep") : null
 }
 
@@ -380,7 +398,7 @@ async function restartRunning() {
   }
 }
 
-// ---------- 就地 toast（设置窗无全局 toast 通道；原型同款底部胶囊） ----------
+// ---------- In-place toast (the settings window has no global toast channel; bottom pill as in the prototype) ----------
 const toastText = ref("")
 const toastOn = ref(false)
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -391,7 +409,7 @@ function showToast(text: string) {
   toastTimer = setTimeout(() => (toastOn.value = false), 1800)
 }
 
-// ---------- AI 接入：MCP 信息 + 接入配置 ----------
+// ---------- AI access: MCP info + integration config ----------
 const info = ref<McpInfo | null>(null)
 const loadError = ref<string | null>(null)
 
@@ -403,7 +421,7 @@ onMounted(async () => {
   }
 })
 
-// 令牌默认打码；眼睛切换显示全文
+// Token masked by default; the eye toggles the full text
 const tokenVisible = ref(false)
 const tokenDisplay = computed(() => {
   const tok = info.value?.token ?? ""
@@ -411,9 +429,10 @@ const tokenDisplay = computed(() => {
   return tok.length > 12 ? `${tok.slice(0, 6)}…${tok.slice(-4)}` : tok
 })
 
-// 接入片段：只列代表性 Agent 的三种配置形态——Claude Code（CLI add 命令）、
-// Codex（TOML）、其余走 JSON mcpServers（以 Cursor 为代表）；不逐一罗列
-// 各家 Agent（当前提供 stdio 方式，HTTP 方式暂未提供）
+// Integration snippets: only three representative Agent config forms —
+// Claude Code (CLI add command), Codex (TOML), the rest via JSON
+// mcpServers (Cursor as the representative); individual Agents aren't
+// enumerated one by one (stdio is currently provided; HTTP is not yet)
 type SnippetApp = "claude" | "codex" | "cursor"
 const snippetApp = ref<SnippetApp>("claude")
 const SNIPPET_APPS: { value: SnippetApp; label: string }[] = [
@@ -430,8 +449,10 @@ const snippet = computed(() => {
   switch (snippetApp.value) {
     case "claude": {
       const portFlag = port === 19858 ? "" : ` --env NOTERM_API_PORT=${port}`
-      // bin_path 含空格（如 ~/Library/Application Support/...）——shell 形态必须引号包裹，
-      // 否则 claude mcp add 把路径劈成多个参数；toml/json 形态的引号各自成立，不动
+      // bin_path can contain spaces (e.g. ~/Library/Application Support/...)
+      // — the shell form must wrap it in quotes, otherwise claude mcp add
+      // splits the path into multiple arguments; the quotes in the
+      // toml/json forms stand on their own, leave them alone
       return `claude mcp add noterm${portFlag} -- "${bin_path}"`
     }
     case "codex":
@@ -441,15 +462,17 @@ const snippet = computed(() => {
   }
 })
 
-/** 各客户端的接入后说明（原型：片段组下随客户端切换） */
+/** Per-client post-integration note (under the snippet group, switching with the client) */
 const snippetFooter = computed(() => {
   if (snippetApp.value === "claude") return t("settings.snipFtClaude")
   if (snippetApp.value === "codex") return t("settings.snipFtCodex")
   return t("settings.snipFtCursor")
 })
 
-// 复制反馈就地在按钮图标上：成功变对勾 1.5s；失败变红叉 2.5s（窗口内无
-// toast 通道——按钮本身就在视线里，原地变化即反馈）
+// Copy feedback lives on the button icon: success turns into a check for
+// 1.5s; failure turns into a red X for 2.5s (no toast channel in this
+// window — the button is already in view, the in-place change is the
+// feedback)
 const copiedKey = ref<string | null>(null)
 const failedKey = ref<string | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
@@ -467,7 +490,7 @@ async function copyText(text: string, key: string) {
     failedKey.value = key
     if (failedTimer) clearTimeout(failedTimer)
     failedTimer = setTimeout(() => (failedKey.value = null), 2500)
-    console.error("复制失败", e)
+    console.error("copy failed", e)
   }
 }
 
@@ -484,14 +507,15 @@ onBeforeUnmount(() => {
     class="settings-root flex h-screen w-screen flex-col overflow-hidden bg-app-bg text-ink"
   >
     <div class="flex min-h-0 flex-1">
-      <!-- 侧栏（系统设置式）：彩色圆角方块图标 + 选中项系统强调色填充白字 -->
+      <!-- Sidebar (System Settings style): colored rounded-square icons + selected item in system accent fill with white text -->
       <nav
         data-parity="settings-sidebar"
         class="flex w-[200px] shrink-0 flex-col gap-px border-r-[0.5px] border-hairline bg-sidebar-bg p-[10px]"
         :aria-label="t('settings.title')"
       >
-        <!-- macOS：红绿灯让位条（Overlay 标题栏，灯位在 tauri.conf）；Windows
-             原生标题栏不渲染（[data-os="win"] 分支） -->
+        <!-- macOS: traffic-light yielding strip (Overlay title bar, light
+             positions live in tauri.conf); Windows with a native title bar
+             doesn't render it ([data-os="win"] branch) -->
         <div data-tauri-drag-region class="settings-traffic" aria-hidden="true" />
         <button
           v-for="pane in PANES"
@@ -509,7 +533,7 @@ onBeforeUnmount(() => {
         </button>
       </nav>
 
-      <!-- 内容列：52px 标题工具栏（滚动后出分隔线）+ 分组表单滚动区 -->
+      <!-- Content column: 52px title toolbar (separator after scroll) + grouped-form scroll area -->
       <section
         data-parity="settings-content"
         class="flex min-w-0 flex-1 flex-col"
@@ -524,7 +548,7 @@ onBeforeUnmount(() => {
           <h1 class="text-[15px] font-semibold text-ink">{{ paneTitle }}</h1>
         </header>
         <div ref="scrollEl" class="min-h-0 flex-1 overflow-y-auto px-5 pb-6" @scroll="onScroll">
-          <!-- 通用 -->
+          <!-- General -->
           <div v-if="activePane === 'general'" class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-grp">
               <div class="set-row">
@@ -542,14 +566,16 @@ onBeforeUnmount(() => {
             <p class="set-ft">{{ t("settings.languageFt") }}</p>
           </div>
 
-          <!-- 终端 -->
+          <!-- Terminal -->
           <div v-else-if="activePane === 'terminal'" class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-grp">
               <div class="set-row">
                 <label class="set-k" for="terminal-select">{{ t("settings.terminal") }}</label>
-                <!-- 与详情页自动重启同款 .nt-select（2026-10-12 用户基准图）：
-                     常态无框、双箭头坐灰药丸、hover 整体灰底；菜单系统接管。
-                     原生 appearance 由 .nt-select 摘除——此前漏配叠加了两个箭头 -->
+                <!-- Same .nt-select as the detail page's auto-restart:
+                     borderless at rest, double arrows on a gray pill,
+                     whole-control gray on hover; system-hosted menu.
+                     .nt-select removes the native appearance — without it
+                     two sets of arrows stack -->
                 <div class="relative w-fit">
                   <select
                     id="terminal-select"
@@ -571,9 +597,9 @@ onBeforeUnmount(() => {
             <p class="set-ft">{{ t("settings.terminalFt") }}</p>
           </div>
 
-          <!-- 网络 -->
+          <!-- Network -->
           <div v-else-if="activePane === 'network'" class="mx-auto w-full max-w-[560px] pt-1">
-            <!-- 变更提示：有运行中服务时的「重启 N 个」就地行动条 -->
+            <!-- Change hint: an in-place "restart N" action strip while services are running -->
             <div v-if="noteKind" class="set-grp set-note mb-3">
               <div class="set-row">
                 <span class="set-k">
@@ -608,7 +634,7 @@ onBeforeUnmount(() => {
                 />
               </div>
 
-              <!-- Auto 来源透明化：两行各自陈述检出结果，未设置置灰 -->
+              <!-- Auto source transparency: two rows each state their detection result, dimmed when unset -->
               <template v-if="proxyKind === 'auto'">
                 <div class="set-row" :class="network?.auto_shell ? '' : 'off'">
                   <span class="set-k">{{ t("settings.autoShellRow") }}</span>
@@ -640,7 +666,7 @@ onBeforeUnmount(() => {
                 />
               </div>
 
-              <!-- 状态行：色点 + 主陈述 + 来源小字 + 测试连接 -->
+              <!-- Status row: color dot + main statement + source small print + test connection -->
               <div class="set-row">
                 <span class="set-k">{{ t("settings.status") }}</span>
                 <span class="set-v">
@@ -660,7 +686,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <!-- 测试结果：组内就近展开；任何改动即清除 -->
+              <!-- Test result: expands in place inside the group; any change clears it -->
               <div v-if="testRes" class="set-row rs" :class="testRes.ok ? 'ok' : 'no'" role="status">
                 <CircleCheck v-if="testRes.ok" class="h-3.5 w-3.5" aria-hidden="true" />
                 <CircleX v-else class="h-3.5 w-3.5" aria-hidden="true" />
@@ -727,7 +753,7 @@ onBeforeUnmount(() => {
             <p class="set-ft">{{ t("settings.passFt") }}</p>
           </div>
 
-          <!-- AI 接入 -->
+          <!-- AI access -->
           <div v-else class="mx-auto w-full max-w-[560px] pt-1">
             <div class="set-sh">{{ t("settings.mcpInfo") }}</div>
             <div class="set-grp">
@@ -780,8 +806,9 @@ onBeforeUnmount(() => {
 
             <div class="set-sh">{{ t("settings.integration") }}</div>
             <div class="set-grp">
-              <!-- bin_ready=false（staging 未落位，如 dev 未构建 mcp）时不给
-                   假路径——人话提示替代片段区（2026-10-09 分发定稿） -->
+              <!-- When bin_ready=false (staging not in place, e.g. dev
+                   without a built mcp), don't hand out a fake path — a
+                   human-readable hint replaces the snippet area -->
               <p v-if="info && !info.bin_ready" class="set-row text-[12px] leading-relaxed text-ink-muted">
                 {{ t("settings.mcpBinPending") }}
               </p>
@@ -796,8 +823,10 @@ onBeforeUnmount(() => {
                   />
                 </div>
                 <div class="set-row set-code relative">
-                  <!-- pr-10 给右上角悬浮的复制按钮让位：路径长文本换行到首行
-                       尾部时不能钻到按钮底下（真机 720 窗口实测重叠） -->
+                  <!-- pr-10 yields to the copy button floating at the top
+                       right: when a long path wraps to the tail of the first
+                       line it must not slip under the button (overlap
+                       verified on a real 720px window) -->
                   <pre class="flex-1 overflow-x-hidden pr-10 font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap text-ink select-text">{{ snippet }}</pre>
                   <button
                     type="button"
@@ -818,13 +847,13 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <!-- 就地 toast（原型同款底部胶囊） -->
+    <!-- In-place toast (bottom pill as in the prototype) -->
     <div class="set-toast" :class="toastOn ? 'on' : ''" role="status">{{ toastText }}</div>
   </div>
 </template>
 
 <style scoped>
-/* ===== 主题相关的原生质感变量（分组环/分隔线/焦点环/按钮底） ===== */
+/* ===== Theme-dependent native-feel variables (group ring/separator/focus ring/button base) ===== */
 .settings-root {
   --set-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
   --set-btn-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.08);
@@ -850,7 +879,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ===== 侧栏导航：系统设置式彩色方块图标 + 强调色选中 ===== */
+/* ===== Sidebar navigation: System Settings style colored square icons + accent selection ===== */
 .settings-traffic {
   display: none;
 }
@@ -889,13 +918,16 @@ onBeforeUnmount(() => {
   color: #fff;
   box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
 }
-/* 图标绝对定位 + 四向 inset:0 + margin:auto——纯几何居中。WKWebView 的
-   flex 行盒对 svg 子项的居中有引擎歧义（真机图标偏上，Chromium 实测居中），
-   inset/margin 计算不依赖行盒语义，两个引擎结果一致。
-   尺寸取 12px：22px 方块里间隙 = 5px 整数——13px 会产生 4.5px 半像素间隙，
-   WebKit 在 DPR=2 下对半像素位置 snap 不对称（真机实测偏下 ~0.5 逻辑 px，
-   见像素级边缘测量）；同时 lucide 的 2/24 描边在 12px 下恰为 1 逻辑 px 整，
-   描边也免去亚像素模糊 */
+/* Icon absolutely positioned + four-way inset:0 + margin:auto — pure
+   geometric centering. WKWebView's flex line box has engine ambiguity
+   centering svg children (the icon sits high on device, centered in
+   Chromium); inset/margin math doesn't depend on line-box semantics, both
+   engines agree. Size is 12px: the gap inside a 22px square is a whole 5px
+   — 13px would produce a 4.5px half-pixel gap, and WebKit at DPR=2 snaps
+   half-pixel positions asymmetrically (measured ~0.5 logical px low on
+   device, see the pixel-level edge measurement); meanwhile lucide's 2/24
+   stroke at 12px is exactly 1 whole logical px, keeping the stroke free of
+   subpixel blur too */
 .set-nav-tile :is(svg, .lucide) {
   position: absolute;
   inset: 0;
@@ -904,7 +936,7 @@ onBeforeUnmount(() => {
   height: 12px;
 }
 
-/* ===== 内容列：标题工具栏（滚动后出分隔线） ===== */
+/* ===== Content column: title toolbar (separator after scroll) ===== */
 .set-tb {
   transition: box-shadow 0.2s var(--nt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
 }
@@ -912,7 +944,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 0 var(--set-sep);
 }
 
-/* ===== 分组表单：白色圆角分组、行内左标签右控件、行间分隔线 ===== */
+/* ===== Grouped form: white rounded groups, in-row label left control right, separators between rows ===== */
 .set-sh {
   margin: 20px 14px 6px;
   font-size: 12px;
@@ -982,7 +1014,7 @@ onBeforeUnmount(() => {
     0 0 0 2px rgba(255, 149, 0, 0.18);
 }
 
-/* ===== 状态点 ===== */
+/* ===== Status dot ===== */
 .set-dot {
   display: inline-block;
   width: 8px;
@@ -1004,7 +1036,7 @@ onBeforeUnmount(() => {
   background: #ff9500;
 }
 
-/* ===== 分组内文本框（自定义代理地址）：无边框右对齐，聚焦浮起 ===== */
+/* ===== In-group text field (custom proxy address): borderless right-aligned, lifts on focus ===== */
 .set-fld {
   width: 270px;
   height: 26px;
@@ -1040,7 +1072,7 @@ onBeforeUnmount(() => {
   color: var(--nt-status-error-deep);
 }
 
-/* ===== 原生 push button（测试连接 / 重启 N 个服务） ===== */
+/* ===== Native push button (test connection / restart N services) ===== */
 .set-pb {
   display: inline-flex;
   height: 22px;
@@ -1081,7 +1113,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ===== 测试结果行 ===== */
+/* ===== Test result row ===== */
 .set-row.rs {
   align-items: flex-start;
 }
@@ -1100,7 +1132,7 @@ onBeforeUnmount(() => {
   color: var(--nt-ink-secondary);
 }
 
-/* ===== 绕过列表 tag 编辑器 ===== */
+/* ===== Bypass list tag editor ===== */
 .set-tg {
   flex-wrap: wrap;
   gap: 6px;
@@ -1165,7 +1197,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ===== 开关（将代理传递给服务） ===== */
+/* ===== Toggle (pass proxy to services) ===== */
 .set-sw {
   position: relative;
   width: 38px;
@@ -1195,7 +1227,7 @@ onBeforeUnmount(() => {
   transform: translateX(16px);
 }
 
-/* ===== MCP 行：等宽值 + 图标按钮 ===== */
+/* ===== MCP rows: monospace value + icon buttons ===== */
 .set-mv {
   max-width: 320px;
   overflow-wrap: anywhere;
@@ -1226,7 +1258,7 @@ onBeforeUnmount(() => {
   padding: 12px 14px;
 }
 
-/* ===== 就地 toast（底部胶囊） ===== */
+/* ===== In-place toast (bottom pill) ===== */
 .set-toast {
   position: fixed;
   bottom: 24px;

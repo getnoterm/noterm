@@ -2,27 +2,27 @@ import { describe, expect, it } from "vitest"
 import { parseEnvLines, parseTags, validateForm } from "@/lib/form"
 
 describe("parseEnvLines", () => {
-  it("解析 KEY=VALUE 逐行配置", () => {
+  it("parses KEY=VALUE lines", () => {
     expect(parseEnvLines("A=1\nB=two")).toEqual({ A: "1", B: "two" })
   })
 
-  it("跳过空行、注释与无等号行；值中可含等号", () => {
+  it("skips blank lines, comments, and lines without '='; values may contain '='", () => {
     expect(parseEnvLines("\n# 注释\nBAD\nURL=http://x?a=b")).toEqual({
       URL: "http://x?a=b",
     })
   })
 
-  it("键去空白后生效", () => {
+  it("keys take effect after trimming whitespace", () => {
     expect(parseEnvLines("  KEY = value ")).toEqual({ KEY: "value" })
   })
 })
 
 describe("parseTags", () => {
-  it("中英文逗号与顿号都能分隔，去空白去重", () => {
+  it("separates on ASCII/full-width commas and the enumeration comma; trims and dedupes", () => {
     expect(parseTags("前端, 官网、api，前端")).toEqual(["前端", "官网", "api"])
   })
 
-  it("空输入返回空数组", () => {
+  it("empty input returns an empty array", () => {
     expect(parseTags("  ")).toEqual([])
   })
 })
@@ -39,24 +39,24 @@ describe("validateForm", () => {
     tags: ["web", "site"],
   }
 
-  it("缺名称返回 i18n 错误键", () => {
+  it("missing name returns the i18n error key", () => {
     expect(validateForm({ ...base, name: " " })).toEqual({ error: "errors.nameRequired" })
   })
 
-  it("缺路径 / 缺命令返回对应错误键", () => {
+  it("missing path / missing command return their error keys", () => {
     expect(validateForm({ ...base, path: "" })).toEqual({ error: "errors.pathRequired" })
     expect(validateForm({ ...base, command: "" })).toEqual({ error: "errors.commandRequired" })
   })
 
-  it("访问入口必须以 http(s):// 开头", () => {
+  it("access URL must start with http(s)://", () => {
     expect(validateForm({ ...base, url: "localhost:3000" })).toEqual({
       error: "errors.urlFormat",
     })
   })
 
-  it("合法输入解析为规整的项目输入（url/tags 条件展开）", () => {
+  it("valid input parses into a normalized project input (url/tags spread conditionally)", () => {
     const result = validateForm(base)
-    if (!("input" in result)) throw new Error("应为成功结果")
+    if (!("input" in result)) throw new Error("expected a success result")
     expect(result.input).toEqual({
       name: "官网",
       note: "tailr 后端服务",
@@ -73,7 +73,7 @@ describe("validateForm", () => {
       url: "http://localhost:3000",
       openWith: "url",
     })
-    if (!("input" in minimal)) throw new Error("应为成功结果")
+    if (!("input" in minimal)) throw new Error("expected a success result")
     expect(minimal.input).toHaveProperty("url", "http://localhost:3000")
     expect(minimal.input).not.toHaveProperty("tags")
     const noNote = validateForm({ ...base, note: "" })
@@ -81,7 +81,7 @@ describe("validateForm", () => {
   })
 })
 
-describe("validateForm 访问方式档位（open_with 三档映射）", () => {
+describe("validateForm access tiers (open_with three-tier mapping)", () => {
   const base = {
     name: "官网",
     note: "",
@@ -93,29 +93,29 @@ describe("validateForm 访问方式档位（open_with 三档映射）", () => {
     tags: [] as string[],
   }
 
-  it("url 档：url 原样、不带 url_auto（手填永不被学习覆盖）", () => {
+  it("url tier: url kept as-is, no url_auto (hand-entered is never overwritten by learning)", () => {
     const r = validateForm({ ...base, openWith: "url" })
-    if (!("input" in r)) throw new Error("应为成功结果")
+    if (!("input" in r)) throw new Error("expected a success result")
     expect(r.input.url).toBe("http://localhost:5173")
     expect(r.input.url_auto).toBeUndefined()
     expect(r.input.no_ui).toBeUndefined()
   })
 
-  it("auto 档：保留预填的已学 url 并带 url_auto=true（继续跟踪新端口）", () => {
+  it("auto tier: keeps the pre-filled learned url with url_auto=true (keeps tracking new ports)", () => {
     const r = validateForm({ ...base, openWith: "auto" })
-    if (!("input" in r)) throw new Error("应为成功结果")
+    if (!("input" in r)) throw new Error("expected a success result")
     expect(r.input.url).toBe("http://localhost:5173")
     expect(r.input.url_auto).toBe(true)
   })
 
-  it("none 档：no_ui=true、url 整档清除（且不做 URL 格式校验）", () => {
+  it("none tier: no_ui=true, url cleared entirely (and no URL format validation)", () => {
     const r = validateForm({ ...base, openWith: "none", url: "not-a-url" })
-    if (!("input" in r)) throw new Error("应为成功结果")
+    if (!("input" in r)) throw new Error("expected a success result")
     expect(r.input.no_ui).toBe(true)
     expect(r.input.url).toBeUndefined()
   })
 
-  it("url 档仍做格式校验", () => {
+  it("url tier still validates the format", () => {
     expect(validateForm({ ...base, openWith: "url", url: "localhost:3000" })).toEqual({
       error: "errors.urlFormat",
     })

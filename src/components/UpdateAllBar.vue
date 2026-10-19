@@ -1,27 +1,31 @@
 <script setup lang="ts">
 /**
- * Update all 条（0.9.1 ②，视觉权威 docs/design/v5/cli-updateall-install.html v2）：
- * 清单顶部的批量更新条——待命（N 个工具有更新 + accent「全部更新」）→ 运行
- * （正在更新 X…（i/n），按钮 busy）→ 结果常驻一行（成功聚合 from → to；
- * 部分失败聚合失败者与原因）。语义模型由 CliToolsPane 的状态机算好传入，
- * 本组件只管呈现与 i18n 文案组装；点击「全部更新」上抛 run 事件
- * （风险确认 sheet 是 pane 层的闸门，不在本组件内）。
+ * Update-all bar (visual authority:
+ * docs/design/v5/cli-updateall-install.html): a batch-update strip at the
+ * top of the list — standby (N tools have updates + accent "Update all") →
+ * running ("updating X… (i/n)", button busy) → a persistent result line
+ * (successes aggregated from → to; partial failures aggregate the failures
+ * and reasons). The semantic model is computed by CliToolsPane's state
+ * machine and passed in; this component only handles presentation and i18n
+ * copy assembly; clicking "Update all" emits run (the risk-confirmation
+ * sheet is the pane-level gate, not in this component).
  *
- * 反馈语言（UI-RULES §4）：条本身 role=status aria-live=polite，成功零 toast、
- * 结果行接棒；版本对可框选复核（select-text）。
+ * Feedback language (UI-RULES §4): the bar itself is role=status
+ * aria-live=polite; success uses zero toasts — the result line takes over;
+ * version pairs are selectable for verification (select-text).
  */
 import { ArrowDownToLine, CircleAlert, CircleCheck, Loader2 } from "@lucide/vue"
 import { computed } from "vue"
 import { locale, t } from "@/lib/i18n"
 
-/** 结果行的单个版本对（ver 已在模型侧组好「from → to」；无版本可陈只报名） */
+/** A single version pair in the result line (ver is pre-composed "from → to" on the model side; without a version only the name is shown) */
 export interface UpdateAllPair {
   key: string
   name: string
   ver?: string
 }
 
-/** 呈现模型（pane 状态机的四个可见相：待命/运行/成功/部分失败） */
+/** Presentation model (the pane state machine's four visible phases: standby/running/success/partial failure) */
 export interface UpdateAllBarModel {
   phase: "standby" | "running" | "success" | "partial"
   /** standby */
@@ -33,7 +37,7 @@ export interface UpdateAllBarModel {
   total?: number
   /** success */
   pairs?: UpdateAllPair[]
-  /** partial：okCount = 已更新数，failText = 「m 个未成功：…」整段 */
+  /** partial: okCount = updated count, failText = the full "m failed: …" string */
   okCount?: number
   failText?: string
 }
@@ -41,16 +45,16 @@ export interface UpdateAllBarModel {
 const props = defineProps<{ model: UpdateAllBarModel }>()
 const emit = defineEmits<{ run: [] }>()
 
-/** 名单/版本对的分隔符按语言习惯（zh 用顿号/全角逗号，en 用逗号） */
+/** List/version-pair separator follows locale convention (zh uses the enumeration/fullwidth comma, en uses a comma) */
 const nameJoin = computed(() => (locale.value === "en" ? ", " : "，"))
 
 const successCount = computed(() => props.model.pairs?.length ?? 0)
 </script>
 
 <template>
-  <!-- 卡片容器（10px 圆角 hairline，mockup .update-bar 配方）；可见性由父级
-       v-if 决定——只在「可更新」/「Agents」视图且非搜索语境渲染（2026-10-13
-       作用域二次裁定） -->
+  <!-- Card container (10px rounded hairline, mockup .update-bar recipe);
+       visibility is decided by the parent's v-if — rendered only in the
+       "Updatable"/"Agents" views and outside a search context -->
   <div
     role="status"
     aria-live="polite"
@@ -86,8 +90,9 @@ const successCount = computed(() => props.model.pairs?.length ?? 0)
         >{{ model.failText }}</span>
       </template>
     </p>
-    <!-- 待命 = accent 实底主按钮（与工具详情页头「更新」同一裁定）；运行 =
-         busy 转圈禁用；结果态无按钮（结果行即反馈） -->
+    <!-- Standby = solid-accent primary button (same ruling as the tool
+         detail header's "Update"); running = busy spinner disabled; result
+         phases have no button (the result line is the feedback) -->
     <button
       v-if="model.phase === 'standby'"
       type="button"

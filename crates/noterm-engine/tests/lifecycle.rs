@@ -1,12 +1,12 @@
-//! 引擎生命周期集成测试。
+//! Engine lifecycle integration tests.
 //!
-//! 覆盖 Phase 1 验收标准的边界场景：
-//! - 优雅退出：SIGTERM 生效路径
-//! - SIGTERM 被忽略时升级 SIGKILL 兜底
-//! - 进程组整体杀灭，无孤儿残留
-//! - 意外退出归类 Error、正常结束归类 Stopped
-//! - 日志环形缓冲回看
-//! - 配置持久化 roundtrip + 删除运行中项目自动停机
+//! Covers the Phase-1 acceptance edge cases:
+//! - graceful quit: the SIGTERM path
+//! - escalation to a SIGKILL backstop when SIGTERM is ignored
+//! - whole-process-group kill with no orphans left behind
+//! - unexpected exits classified Error, clean exits classified Stopped
+//! - ring-buffer log replay
+//! - config persistence roundtrip + auto-stop when deleting a running project
 
 use std::time::{Duration, Instant};
 
@@ -29,13 +29,13 @@ fn cfg(command: &str) -> ProjectConfig {
     }
 }
 
-/// 进程组是否仍有存活成员（ESRCH ⇒ 全灭）
+/// Whether any process-group member is still alive (ESRCH ⇒ all dead)
 fn group_alive(pgid: u32) -> bool {
-    // SAFETY: 仅探测信号 0
+    // SAFETY: signal 0 only probes
     unsafe { libc::killpg(pgid as libc::pid_t, 0) == 0 }
 }
 
-/// 截止时间内轮询状态直到满足条件
+/// Poll state until the condition holds, within a deadline
 async fn wait_status(
     engine: &Engine,
     id: &str,
@@ -49,7 +49,7 @@ async fn wait_status(
             return st.status;
         }
         if Instant::now() >= deadline {
-            panic!("等待状态超时：当前 {:?}（id {id}）", st.status);
+            panic!("timed out waiting for state, now {:?} (id {id})", st.status);
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -66,16 +66,24 @@ async fn normal_exit_is_stopped_with_code_zero() {
         let st = engine.state_of(&id).unwrap();
         if st.status == ServiceStatus::Stopped {
             assert_eq!(st.exit_code, Some(0));
-            assert!(st.pid.is_none(), "结束后 pid 应清空");
+            assert!(st.pid.is_none(), "pid must be cleared after exit");
             break;
         }
-        // echo 的 waiter 已在 start 内部挂上；此间只可能有 Starting→Running→Stopped
-        assert_ne!(st.status, ServiceStatus::Error, "不应报错：{:?}", st);
-        assert!(Instant::now() < deadline, "未在期限内正常退出");
+        // echo's waiter is attached inside start; only Starting→Running→Stopped can occur here
+        assert_ne!(
+            st.status,
+            ServiceStatus::Error,
+            "no error expected: {:?}",
+            st
+        );
+        assert!(
+            Instant::now() < deadline,
+            "clean exit not observed within the deadline"
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // 正常退出不允许再 stop（幂等语义：明确报 NotRunning）
+    // No further stop after a clean exit (idempotent semantics: a clear NotRunning)
     assert!(matches!(
         engine.stop(&id, noterm_engine::Actor::Gui).await,
         Err(noterm_engine::EngineError::NotRunning)
@@ -97,7 +105,7 @@ async fn unexpected_exit_is_error_with_exit_code() {
     assert!(st.message.as_deref().unwrap_or_default().contains('7'));
 }
 
-/// 非常驻命令（sleep）在用户 stop 时收到 TERM 即刻死亡——优雅退出主路径
+/// A non-daemon command (sleep) dies the moment it receives TERM on stop — the main graceful-quit path
 #[tokio::test(flavor = "multi_thread")]
 async fn graceful_stop_uses_sigterm_and_cleans_group() {
     let engine = Engine::default();
@@ -108,24 +116,29 @@ async fn graceful_stop_uses_sigterm_and_cleans_group() {
     })
     .await;
 
-    let pgid = engine.state_of(&id).unwrap().pid.expect("running 应带 pid");
+    let pgid = engine
+        .state_of(&id)
+        .unwrap()
+        .pid
+        .expect("running must carry a pid");
 
     let t0 = Instant::now();
-    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap(); // grace 用默认值也行，但为了用例速度单独覆盖
+    engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap(); // the default grace works too; covered separately for speed
     assert!(
         t0.elapsed() < Duration::from_secs(2),
-        "TERM 主路径应远快于超时兜底"
+        "the TERM main path must finish far faster than the timeout backstop"
     );
 
     assert!(
         !group_alive(pgid),
-        "进程组内仍有存活成员（孤儿残留！pgid={pgid}）"
+        "process group still has live members (orphans! pgid={pgid})"
     );
 }
 
-/// 忽略 SIGTERM 的服务必须被 SIGKILL 兜底干掉。
+/// A service that ignores SIGTERM must be taken down by the SIGKILL backstop.
 ///
-/// 受害进程用单进程 perl：启动即安装 SIG_IGN，规避解释器慢启动窗口的竞态。
+/// The victim is a single-process perl that installs SIG_IGN at startup,
+/// avoiding the slow-interpreter-startup race window.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigkill_fallback_when_sigterm_ignored() {
     let engine = Engine::default();
@@ -137,7 +150,7 @@ async fn sigkill_fallback_when_sigterm_ignored() {
         .unwrap();
     engine.set_stop_grace(Duration::from_millis(600));
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
-    // 等 Running 并给 perl 留出完成自身初始化的时间
+    // Wait for Running and give perl time to finish its own init
     wait_status(&engine, &id, Duration::from_secs(3), |s| {
         *s == ServiceStatus::Running
     })
@@ -151,28 +164,28 @@ async fn sigkill_fallback_when_sigterm_ignored() {
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
     let elapsed = t0.elapsed();
 
-    // 升级必然晚于 grace；且整体不能拖到外层 5s 终态上限之后太久
+    // The escalation necessarily lands after grace, and the whole thing must not drag much past the outer 5s final-state ceiling
     assert!(
         elapsed >= Duration::from_millis(550),
-        "过早返回说明没走宽限期: {elapsed:?}"
+        "returned too early — the grace period was skipped: {elapsed:?}"
     );
     assert!(
         elapsed < Duration::from_secs(4),
-        "KILL 兜底后应及时落定: {elapsed:?}"
+        "should settle promptly after the KILL backstop: {elapsed:?}"
     );
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while group_alive(pgid) {
         assert!(
             Instant::now() < deadline,
-            "SIGKILL 后进程组仍存活（pgid={pgid}）"
+            "process group still alive after SIGKILL (pgid={pgid})"
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     assert_eq!(engine.state_of(&id).unwrap().status, ServiceStatus::Stopped);
 }
 
-/// shell 同时拉起多个后台子进程：stop 必须整组歼灭，无任何孤儿
+/// A shell spawning several background children: stop must wipe the whole group, no orphans
 #[tokio::test(flavor = "multi_thread")]
 async fn process_group_kill_leaves_no_orphans() {
     let engine = Engine::default();
@@ -187,17 +200,17 @@ async fn process_group_kill_leaves_no_orphans() {
     .await;
 
     let pgid = engine.state_of(&id).unwrap().pid.unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await; // 让子进程确实起来
+    tokio::time::sleep(Duration::from_millis(150)).await; // let the children actually come up
 
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
 
-    // 进程组的生命周期 = 最长存活成员的寿命；
-    // 组消失 ⇔ 所有成员（含三个 sleep）全部死亡 ⇒ 无孤儿
+    // The process group's lifetime = that of its longest-lived member;
+    // group gone ⇔ every member (all three sleeps) dead ⇒ no orphans
     let deadline = Instant::now() + Duration::from_secs(3);
     while group_alive(pgid) {
         assert!(
             Instant::now() < deadline,
-            "组内仍有存活进程（孤儿残留 pgid={pgid}）"
+            "processes still alive in the group (orphans, pgid={pgid})"
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -222,12 +235,15 @@ async fn tail_logs_replays_recent_output() {
         .map(|l| l.text.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(joined.contains("alpha"), "缺少 stdout 回放: {joined}");
+    assert!(joined.contains("alpha"), "stdout replay missing: {joined}");
     assert!(joined.contains("beta"));
-    assert!(joined.contains("$ "), "应记录启动命令本身");
+    assert!(
+        joined.contains("$ "),
+        "the start command itself must be recorded"
+    );
 }
 
-/// 事件顺序冒烟：Starting(pid=None) → Running(pid=Some)，且 start 同步可见
+/// Event-order smoke test: Starting(pid=None) → Running(pid=Some), both visible synchronously from start
 #[tokio::test(flavor = "multi_thread")]
 async fn event_flow_probe() {
     let engine = Engine::default();
@@ -245,7 +261,7 @@ async fn event_flow_probe() {
     assert_eq!(
         seqs,
         vec![1, 2],
-        "事件应为 Starting→Running 有序：{events:?}"
+        "events must be ordered Starting→Running: {events:?}"
     );
     assert_eq!(
         events.iter().map(|e| e.state.status).collect::<Vec<_>>(),
@@ -265,17 +281,17 @@ async fn restart_after_error_is_allowed() {
     })
     .await;
 
-    // Error 态允许再次 start（修复配置/临时故障后的常规操作）
+    // The Error state allows another start (the usual move after fixing config or a transient fault)
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
     let st = wait_status(&engine, &id, Duration::from_secs(3), |s| {
         matches!(s, ServiceStatus::Running | ServiceStatus::Error)
     })
     .await;
-    // exit 1 会立刻再次失败；到达哪个状态都行，关键是 start 没有被拒绝
+    // exit 1 fails again immediately; either resulting state is fine — the point is start was not rejected
     assert!(matches!(st, ServiceStatus::Running | ServiceStatus::Error));
 }
 
-/// 回归：前端新建表单不带 id（由引擎生成），反序列化不得报 missing field `id`
+/// Regression: the frontend create form carries no id (the engine generates one); deserialization must not fail with missing field `id`
 #[test]
 fn config_without_id_deserializes() {
     let json = r#"{
@@ -284,7 +300,7 @@ fn config_without_id_deserializes() {
         "command": "npm run dev",
         "env": {}
     }"#;
-    let cfg: ProjectConfig = serde_json::from_str(json).expect("无 id 也应可反序列化");
+    let cfg: ProjectConfig = serde_json::from_str(json).expect("must deserialize without an id");
     assert_eq!(cfg.id, "");
     assert_eq!(cfg.name, "remotion");
 }
@@ -293,13 +309,13 @@ fn config_without_id_deserializes() {
 async fn add_project_without_id_generates_one() {
     let engine = Engine::default();
     let mut c = cfg("exit 1");
-    c.id.clear(); // 模拟前端表单：id 为空
+    c.id.clear(); // simulate the frontend form: empty id
     let id = engine.add_project(c).await.unwrap();
-    assert!(!id.is_empty(), "引擎应自动生成 id");
+    assert!(!id.is_empty(), "the engine must generate an id");
     assert_eq!(engine.list().len(), 1);
 }
 
-/// P1-2 崩溃自动重启：OnFailure 下意外崩溃被反复拉起，连崩预算耗尽后放弃并留下可读信息
+/// Crash auto-restart: under OnFailure an unexpected crash is repeatedly revived; after the consecutive-crash budget is exhausted it gives up with a readable note
 #[tokio::test(flavor = "multi_thread")]
 async fn on_failure_policy_restarts_until_budget_exhausted() {
     let engine = Engine::default();
@@ -321,14 +337,14 @@ async fn on_failure_policy_restarts_until_budget_exhausted() {
         }
         assert!(
             Instant::now() < deadline,
-            "连崩预算未在期限内耗尽：{:?}",
+            "consecutive-crash budget not exhausted within the deadline: {:?}",
             st
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 }
 
-/// OnFailure 不救"正常退出"：脚本跑完就停，不拉起
+/// OnFailure does not rescue clean exits: the script finishes and stays stopped
 #[tokio::test(flavor = "multi_thread")]
 async fn on_failure_policy_leaves_clean_exit_alone() {
     let engine = Engine::default();
@@ -345,16 +361,16 @@ async fn on_failure_policy_leaves_clean_exit_alone() {
     assert_eq!(
         engine.state_of(&id).unwrap().status,
         ServiceStatus::Stopped,
-        "正常退出不应被自动重启"
+        "a clean exit must not be auto-restarted"
     );
 }
 
-/// Always 策略连"正常退出"也拉起；反复即退同样耗尽预算后放弃（终态 Stopped）
+/// The Always policy revives even clean exits; repeated instant exits likewise exhaust the budget and give up (final state Stopped)
 #[tokio::test(flavor = "multi_thread")]
 async fn always_policy_restarts_clean_exit_but_gives_up_on_loop() {
     let engine = Engine::default();
     engine.set_restart_delay(10);
-    let mut c = cfg("/usr/bin/true"); // macOS 的 true 在 /usr/bin，/bin 下没有
+    let mut c = cfg("/usr/bin/true"); // macOS keeps true in /usr/bin, not /bin
     c.restart = RestartPolicy::Always;
     let id = engine.add_project(c).await.unwrap();
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
@@ -368,14 +384,14 @@ async fn always_policy_restarts_clean_exit_but_gives_up_on_loop() {
         }
         assert!(
             Instant::now() < deadline,
-            "Always 策略未在期限内收口：{:?}",
+            "the Always policy did not settle within the deadline: {:?}",
             st
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 }
 
-/// 主动 stop 永不触发自动重启（即使策略开启）
+/// An explicit stop never triggers auto-restart (even with the policy on)
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_stop_never_triggers_auto_restart() {
     let engine = Engine::default();
@@ -393,11 +409,11 @@ async fn manual_stop_never_triggers_auto_restart() {
     assert_eq!(
         engine.state_of(&id).unwrap().status,
         ServiceStatus::Stopped,
-        "手动停止后不得自动重启"
+        "no auto-restart after a manual stop"
     );
 }
 
-/// 退出清理（P1）：stop_all 并发停掉全部运行中服务，未运行的自动跳过
+/// Exit cleanup: stop_all stops every running service concurrently and silently skips the rest
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_all_stops_every_running_service() {
     let engine = Engine::default();
@@ -418,10 +434,10 @@ async fn stop_all_stops_every_running_service() {
         assert_eq!(
             engine.state_of(&id).unwrap().status,
             ServiceStatus::Stopped,
-            "stop_all 后项目 {id} 应已停止"
+            "project {id} should be stopped after stop_all"
         );
     }
-    // 空引擎上重复调用应安全幂等
+    // Repeated calls on an empty engine must be safe and idempotent
     engine.stop_all().await;
 }
 
@@ -437,7 +453,7 @@ async fn persistence_roundtrip_and_remove_running() {
 
     let reloaded = Engine::load(path.clone());
     let list = reloaded.list();
-    assert_eq!(list.len(), 2, "恢复的项目数量不符");
+    assert_eq!(list.len(), 2, "unexpected number of restored projects");
     assert_eq!(list[0].config.id, a);
     assert_eq!(list[1].config.id, b);
     assert!(
@@ -447,15 +463,22 @@ async fn persistence_roundtrip_and_remove_running() {
             .all(|s| s.state.status == ServiceStatus::Stopped)
     );
 
-    // 删除运行中的项目：先停后删，不留活口
+    // Deleting a running project: stop first, then delete — nothing left running
     reloaded.start(&b, noterm_engine::Actor::Gui).await.unwrap();
     wait_status(&reloaded, &b, Duration::from_secs(3), |s| {
         *s == ServiceStatus::Running
     })
     .await;
     reloaded.remove_project(&b).await.unwrap();
-    assert!(reloaded.state_of(&b).is_err(), "删除后项目应从注册表移除");
-    assert_eq!(reloaded.list().len(), 1, "列表应只剩项目 a");
+    assert!(
+        reloaded.state_of(&b).is_err(),
+        "a deleted project must be gone from the registry"
+    );
+    assert_eq!(
+        reloaded.list().len(),
+        1,
+        "only project a should remain in the list"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -480,12 +503,12 @@ async fn add_project_detects_stacks_from_path() {
         .find(|s| s.config.id == id)
         .unwrap();
     let stacks = &snapshot.config.stacks;
-    assert_eq!(stacks.len(), 2, "应识别出 Node.js 与 Docker");
+    assert_eq!(stacks.len(), 2, "Node.js and Docker should be identified");
     assert_eq!(stacks[0].name, "Node.js");
     assert_eq!(stacks[0].version.as_deref(), Some("22.14.0"));
     assert_eq!(stacks[1].name, "Docker");
 
-    // 更新到无清单的目录后应重新探测为空
+    // After updating to a manifest-less directory, probing should come back empty
     let mut updated = snapshot.config.clone();
     updated.path = "/tmp".into();
     engine.update_project(updated).await.unwrap();
@@ -500,7 +523,7 @@ async fn load_refreshes_stacks_for_legacy_store() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
 
-    // 旧版持久化文件：项目不带 stacks 字段
+    // Legacy persistence file: projects carry no stacks field
     let store_path = dir.join("projects.json");
     let legacy = serde_json::json!({
         "version": 1,
@@ -518,19 +541,20 @@ async fn load_refreshes_stacks_for_legacy_store() {
         .list()
         .into_iter()
         .find(|s| s.config.id == "legacy-1")
-        .expect("项目应被恢复");
+        .expect("the project should be restored");
     assert_eq!(
         snapshot.config.stacks,
         vec![noterm_engine::StackInfo::new("Rust")],
-        "载入时应对旧存档补探测技术栈"
+        "legacy archives should get stacks backfilled at load time"
     );
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 回归 P1-1：输出含无效 UTF-8 的行不再让日志管道哑火。
-/// printf 输出 0xFF 0xFE（非法 UTF-8）后跟正常行，两条都应被记录；
-/// 修复前 lines() 在首行即 InvalidData 退出，后续日志全部丢失。
+/// Regression: lines containing invalid UTF-8 no longer kill the log pipe.
+/// printf emits 0xFF 0xFE (illegal UTF-8) followed by a normal line; both
+/// must be recorded. Before the fix, lines() bailed with InvalidData on the
+/// first line and every subsequent log was lost.
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_utf8_output_does_not_kill_log_pipe() {
     let engine = Engine::default();
@@ -554,34 +578,35 @@ async fn invalid_utf8_output_does_not_kill_log_pipe() {
         .join("\n");
     assert!(
         joined.contains("then good line"),
-        "无效 UTF-8 之后的好行必须仍在（管道未哑火）: {joined}"
+        "the good line after invalid UTF-8 must survive (pipe not dead): {joined}"
     );
     assert!(
         joined.contains("bad:"),
-        "非法字节行应 lossy 保留可读前缀: {joined}"
+        "the illegal-byte line should keep its readable prefix via lossy conversion: {joined}"
     );
 }
 
-/// 回归 P1-2：进程恰在 stop 判定与取 pgid 之间自行退出时，
-/// stop 返回 Ok 且状态为终态，而不是 expect panic。
-/// 短命进程 + 立即 stop 高频制造竞态窗口；循环多次提高命中概率。
+/// Regression: when the process exits on its own exactly between stop's
+/// decision and the pgid lookup, stop returns Ok with a final state instead
+/// of panicking on expect. A short-lived process plus an immediate stop
+/// creates the race window at high frequency; looping raises the hit rate.
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_race_with_self_exit_returns_ok_not_panic() {
     for _ in 0..8 {
         let engine = Engine::default();
         let id = engine.add_project(cfg("/bin/sleep 0.05")).await.unwrap();
         let _ = engine.start(&id, noterm_engine::Actor::Gui).await;
-        // 不等状态：立即请求停止，与进程自然退出赛跑
+        // Don't wait for a state: request the stop immediately, racing the natural exit
         let res = engine.stop(&id, noterm_engine::Actor::Gui).await;
         match res {
             Ok(st) => {
                 assert!(
                     matches!(st.status, ServiceStatus::Stopped | ServiceStatus::Running),
-                    "stop Ok 应返回终态或在途态：{:?}",
+                    "a successful stop must return a final or in-flight state: {:?}",
                     st.status
                 );
                 if st.status == ServiceStatus::Running {
-                    // waiter 尚未落地（宽限等待中），再等它落定
+                    // The waiter hasn't landed yet (in the grace wait); let it settle
                     let final_st = wait_status(&engine, &id, Duration::from_secs(5), |s| {
                         !matches!(s, ServiceStatus::Running | ServiceStatus::Starting)
                     })
@@ -590,19 +615,21 @@ async fn stop_race_with_self_exit_returns_ok_not_panic() {
                 }
             }
             Err(e) => {
-                // NotRunning（进程已先退）也是合法竞态结果
+                // NotRunning (the process exited first) is also a legal race outcome
                 assert!(
                     matches!(e, noterm_engine::EngineError::NotRunning),
-                    "非预期错误：{e:?}"
+                    "unexpected error: {e:?}"
                 );
             }
         }
     }
 }
 
-/// 回归评审 P1-1：不同项目的启停持各自 op 锁、会并发走到 persist，
-/// 交错的 tmp 写入 + rename 曾可能提交被截断的半档（下次启动回退 .bak
-/// = 丢全部项目配置）。持久化互斥后，任何时刻读到的存档都必须是完整 JSON。
+/// Regression: start/stop for different projects hold their own op locks
+/// and can reach persist concurrently; interleaved tmp writes + renames
+/// could once commit a truncated half-archive (falling back to .bak on the
+/// next launch = losing every project config). With persist mutexed, an
+/// archive read at any moment must be complete JSON.
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_lifecycle_keeps_store_valid() {
     let dir = std::env::temp_dir().join(format!("noterm-persist-race-{}", new_id()));
@@ -613,7 +640,7 @@ async fn concurrent_lifecycle_keeps_store_valid() {
     let b = engine.add_project(cfg("/bin/sleep 60")).await.unwrap();
 
     for _ in 0..6 {
-        // 两个项目的 start 并发（各自的 op 锁互不阻塞 → persist 并发）
+        // The two projects' starts run concurrently (independent op locks → concurrent persist)
         let (ea, eb) = (
             std::sync::Arc::clone(&engine),
             std::sync::Arc::clone(&engine),
@@ -628,7 +655,7 @@ async fn concurrent_lifecycle_keeps_store_valid() {
         let _ = sa.await;
         let _ = sb.await;
 
-        // stop 与对方的 start 再交错一轮，抬高 persist 频率
+        // Interleave another round of stops with the other's starts to raise persist frequency
         let (ea, eb) = (
             std::sync::Arc::clone(&engine),
             std::sync::Arc::clone(&engine),
@@ -658,13 +685,13 @@ async fn concurrent_lifecycle_keeps_store_valid() {
 
         let json = std::fs::read_to_string(&path).unwrap();
         serde_json::from_str::<noterm_engine::PersistedStore>(&json)
-            .expect("存档必须是完整 JSON（persist 互斥被破坏）");
+            .expect("the archive must be complete JSON (persist mutex broken)");
     }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 评审 P2：调用方自带 id 撞车 → IdExists（HTTP 层映射 409），而非 NotFound/404
+/// Caller-supplied id collision → IdExists (HTTP 409), not NotFound/404
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_custom_id_conflicts() {
     let engine = Engine::default();
@@ -674,11 +701,11 @@ async fn duplicate_custom_id_conflicts() {
     let err = engine.add_project(c).await.unwrap_err();
     assert!(
         matches!(err, noterm_engine::EngineError::IdExists(_)),
-        "撞 id 应报 IdExists：{err:?}"
+        "an id collision must yield IdExists: {err:?}"
     );
 }
 
-/// 评审 P2：id 会拼进日志文件名与 URL 路径段，非法形式（路径逃逸/分隔符）直接拒绝
+/// The id is embedded in log filenames and URL path segments; illegal forms (path escapes/separators) are rejected outright
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_custom_id_rejected() {
     let engine = Engine::default();
@@ -687,17 +714,17 @@ async fn invalid_custom_id_rejected() {
         c.id = bad.into();
         assert!(
             engine.add_project(c).await.is_err(),
-            "非法 id 应被拒绝：{bad}"
+            "illegal ids must be rejected: {bad}"
         );
     }
     assert_eq!(engine.list().len(), 0);
-    // 合法形式照常放行（引擎自生成的 id 即 16 位 hex）
+    // Legal forms pass as usual (engine-generated ids are 16-hex)
     let mut c = cfg("true");
     c.id = "demo-http_1".into();
     assert_eq!(engine.add_project(c).await.unwrap(), "demo-http_1");
 }
 
-/// 评审 P2：update 与 add 同口径拒绝空名（HTTP API 是第一人格，不能只靠前端表单）
+/// update rejects empty names with the same policy as add (the HTTP API is first-class, not just the frontend form)
 #[tokio::test(flavor = "multi_thread")]
 async fn update_rejects_empty_name() {
     let engine = Engine::default();
@@ -707,12 +734,12 @@ async fn update_rejects_empty_name() {
     c.name = "   ".into();
     let err = engine.update_project(c).await.unwrap_err();
     assert!(
-        err.to_string().contains("项目名称不能为空"),
-        "空名 update 应被拒绝：{err:?}"
+        err.to_string().contains("project name must not be empty"),
+        "an empty-name update must be rejected: {err:?}"
     );
 }
 
-/// 评审 P2：日志行带引擎级单调 seq（前端启动回填与实时流按它去重）
+/// Log lines carry an engine-level monotonic seq (the frontend dedupes startup backfill against the live stream by it)
 #[tokio::test(flavor = "multi_thread")]
 async fn log_lines_carry_monotonic_seq() {
     let engine = Engine::default();
@@ -728,32 +755,39 @@ async fn log_lines_carry_monotonic_seq() {
 
     let lines = engine.tail_logs(&id, 10).unwrap();
     let seqs: Vec<u64> = lines.iter().map(|l| l.seq).collect();
-    assert!(seqs.iter().all(|s| *s > 0), "seq 应从 1 起算：{seqs:?}");
+    assert!(seqs.iter().all(|s| *s > 0), "seq must start at 1: {seqs:?}");
     let mut sorted = seqs.clone();
     sorted.sort_unstable();
-    assert_eq!(seqs, sorted, "回放顺序的 seq 应严格递增：{seqs:?}");
+    assert_eq!(
+        seqs, sorted,
+        "seq must be strictly increasing in replay order: {seqs:?}"
+    );
 }
 
-/// 评审 P3：halt_all 是退出路径的信号级快停——不等终态、组仍须短期内全灭
+/// halt_all is the exit-path signal-level fast stop — no waiting for final states, yet groups must still be wiped out shortly
 #[tokio::test(flavor = "multi_thread")]
 async fn halt_all_kills_running_groups_quickly() {
     let engine = Engine::default();
     let a = engine.add_project(cfg("/bin/sleep 60")).await.unwrap();
     let b = engine.add_project(cfg("/bin/sleep 61")).await.unwrap();
     engine.start(&a, noterm_engine::Actor::Gui).await.unwrap();
-    let pgid_a = engine.state_of(&a).unwrap().pid.expect("running 带 pid");
+    let pgid_a = engine
+        .state_of(&a)
+        .unwrap()
+        .pid
+        .expect("running carries a pid");
     let pgid_b = engine
         .start(&b, noterm_engine::Actor::Gui)
         .await
         .unwrap()
         .pid
-        .expect("start 返回 Running 态");
+        .expect("start returns the Running state");
 
     let t0 = Instant::now();
     engine.halt_all().await;
     assert!(
         t0.elapsed() < Duration::from_secs(2),
-        "halt_all 不应被终态确认拖住: {:?}",
+        "halt_all must not be held up by final-state confirmation: {:?}",
         t0.elapsed()
     );
 
@@ -762,14 +796,14 @@ async fn halt_all_kills_running_groups_quickly() {
         while group_alive(pgid) {
             assert!(
                 Instant::now() < deadline,
-                "halt 后进程组仍存活（pgid={pgid}）"
+                "process group still alive after halt (pgid={pgid})"
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
 }
 
-/// 领头进程响应 TERM，子进程忽略 TERM：停止必须等待整组退出。
+/// The leader honors TERM while a child ignores it: stop must wait for the whole group to exit.
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_waits_for_term_ignoring_descendant() {
     let engine = Engine::default();
@@ -790,19 +824,19 @@ async fn stop_waits_for_term_ignoring_descendant() {
         .iter()
         .any(|l| l.text == "child-ready")
     {
-        assert!(Instant::now() < deadline, "子进程尚未就绪");
+        assert!(Instant::now() < deadline, "child not ready yet");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let result = engine.stop(&id, noterm_engine::Actor::Gui).await;
     let alive = group_alive(pgid);
-    // 断言失败时也清理本用例的进程组。
+    // Clean up this case's process group even when assertions fail.
     if alive {
         unsafe {
             libc::killpg(pgid as i32, libc::SIGKILL);
         }
     }
     assert_eq!(result.unwrap().status, ServiceStatus::Stopped);
-    assert!(!alive, "停止成功后仍有子进程存活");
+    assert!(!alive, "children still alive after a successful stop");
 }
 
 async fn crashing_with_pending_restart(engine: &Engine) -> String {
@@ -828,7 +862,7 @@ async fn stop_cancels_auto_restart_during_backoff() {
     assert_eq!(
         engine.state_of(&id).unwrap().seq,
         seq,
-        "停止后旧任务仍然重启"
+        "the old task still restarts after stopping"
     );
 }
 
@@ -846,7 +880,10 @@ async fn manual_session_supersedes_previous_restart_task() {
     let state = engine.state_of(&id).unwrap();
     engine.remove_project(&id).await.unwrap();
     assert_eq!(state.status, ServiceStatus::Stopped);
-    assert_eq!(state.seq, seq, "旧任务在人工启动并停止后重新启动");
+    assert_eq!(
+        state.seq, seq,
+        "the old task was started anew after a manual start and stop"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

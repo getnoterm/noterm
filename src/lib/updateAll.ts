@@ -1,19 +1,27 @@
 /**
- * 「全部更新」（0.9.1 ②）的纯逻辑：可更新集计算 + 串行推进 + 结果聚合。
- * 与组件解耦（CliToolsPane 只做状态机编排与 i18n 文案组装），状态机可单测。
+ * Pure logic for "update all": updatable-set computation + serial
+ * advancement + outcome aggregation. Decoupled from components (CliToolsPane
+ * only does state-machine orchestration and i18n copy assembly), so the
+ * state machine is unit-testable.
  *
- * 行为权威：0.9.1 迭代规划 §三 §四——确认后逐个串行调用既有单工具更新动作
- * （前端不并发发起；引擎同源队列是第二道兜底，见迭代规划 §二），单个失败
- * 不阻塞后续，from→to 从动作前后 store 里的版本取。
+ * Behavior authority: the iteration plan §3/§4 — after confirmation, the
+ * existing single-tool update action is called serially, one at a time (the
+ * frontend never fires concurrently; the engine's same-origin queue is a
+ * second line of defense, see the iteration plan §2). A single failure
+ * doesn't block the rest; from→to are read from the store's versions before
+ * and after the action.
  */
 import type { CliEntry } from "./cliTypes"
 
-/** 动作来源矩阵的前端镜像（真源在 engine cli/action.rs；与 CliToolsPane 的
- *  UPDATE_SOURCES 同一份语义）——批量更新的资格 = 行内更新按钮的资格 */
+/** Frontend mirror of the action-source matrix (the real source lives in
+ *  engine cli/action.rs; same semantics as CliToolsPane's UPDATE_SOURCES) —
+ *  eligibility for batch update = eligibility of the inline update button */
 const UPDATE_SOURCES = new Set(["homebrew", "npm", "pnpm", "bun", "cargo", "npx"])
 
-/** 单工具更新资格（行内更新按钮同一判定）：包管理器升级通道或自配升级命令；
- *  CLI 缺失（cli_missing）的条目无可更新——配置还在、本体不在 */
+/** Single-tool update eligibility (the same verdict as the inline update
+ *  button): a package-manager upgrade channel or a self-configured update
+ *  command; entries with a missing CLI (cli_missing) have nothing to update
+ *  — config present, binary gone */
 export function canUpdateEntry(entry: CliEntry): boolean {
   if (entry.tool.cli_missing === true) return false
   return (
@@ -24,14 +32,17 @@ export function canUpdateEntry(entry: CliEntry): boolean {
   )
 }
 
-/** 批量更新的可更新集（保持清单顺序 = 执行顺序）。传入哪份清单由调用方定——
- *  2026-10-13 作用域二次裁定：CliToolsPane 传当前侧栏视图清单（批量集 =
- *  视图内可更新条目），本函数只管资格过滤，保持纯函数可测 */
+/** The updatable set for a batch update (list order preserved = execution
+ *  order). Which list to pass is the caller's call — CliToolsPane passes the
+ *  current sidebar view's list (batch set = updatable entries within the
+ *  view); this function only does eligibility filtering and stays a pure,
+ *  testable function */
 export function updateAllBatch(tools: CliEntry[]): CliEntry[] {
   return tools.filter((e) => e.status === "update_available" && canUpdateEntry(e))
 }
 
-/** 批内队列项（确认时刻的快照：key + 展示名 + 动作前版本） */
+/** Queue item within a batch (snapshot at confirmation time: key + display
+ *  name + pre-action version) */
 export interface UpdateAllItem {
   key: string
   name: string
@@ -42,20 +53,23 @@ export function toUpdateAllItem(entry: CliEntry): UpdateAllItem {
   return { key: entry.tool.key, name: entry.tool.name, version: entry.tool.version }
 }
 
-/** 单个工具的批量更新结局（结果行聚合的数据源） */
+/** Batch-update outcome for a single tool (data source for the results row
+ *  aggregation) */
 export interface UpdateAllOutcome {
   key: string
   name: string
-  /** 动作前版本（确认时刻快照） */
+  /** Pre-action version (snapshot at confirmation time) */
   from?: string
-  /** 动作后版本（动作落地刷新后读取；失败 = undefined） */
+  /** Post-action version (read after the action lands and the store
+   *  refreshes; undefined on failure) */
   to?: string
   ok: boolean
-  /** 失败原因短语（原始错误文本；展示层负责本地化兜底） */
+  /** Failure reason phrase (raw error text; the display layer handles the
+   *  localization fallback) */
   reason?: string
 }
 
-/** 错误 → 短语（Error.message / 字符串原样；其余形状不给理由） */
+/** Error → phrase (Error.message / strings as-is; other shapes get no reason) */
 export function errorReason(e: unknown): string | undefined {
   if (e instanceof Error) return e.message
   if (typeof e === "string") return e
@@ -63,9 +77,11 @@ export function errorReason(e: unknown): string | undefined {
 }
 
 /**
- * 串行推进批量更新：逐个 await runOne（不并发），单个失败不阻塞后续；
- * 每个动作完成后经 readVersionAfter 取动作后版本（调用方负责先刷新再读）。
- * onProgress 在每个项开始时回调（0 起始下标，驱动「正在更新 …（i/n）」）。
+ * Advance the batch update serially: await runOne one at a time (no
+ * concurrency); a single failure doesn't block the rest. After each action,
+ * readVersionAfter fetches the post-action version (the caller must refresh
+ * before reading). onProgress fires as each item starts (0-based index,
+ * driving the "updating … (i/n)" display).
  */
 export async function runUpdateAllSerial(
   items: UpdateAllItem[],

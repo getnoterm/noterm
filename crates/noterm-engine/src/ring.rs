@@ -1,4 +1,5 @@
-//! 每服务日志环形缓冲：保住最近 N 行供详情页回看
+//! Per-service log ring buffer: keeps the most recent N lines for
+//! detail-page review
 
 use crate::types::LogLine;
 use std::collections::VecDeque;
@@ -27,12 +28,13 @@ impl RingBuffer {
         q.push_back(line);
     }
 
-    /// 清空（UI「清空」/项目删除时与文件截断配对）
+    /// Clears the buffer (paired with file truncation on UI "Clear" or
+    /// project deletion)
     pub fn clear(&self) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// 取最近 n 行（旧→新）
+    /// Takes the most recent n lines (oldest → newest)
     pub fn last_n(&self, n: usize) -> Vec<LogLine> {
         let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         q.iter().rev().take(n).rev().cloned().collect()

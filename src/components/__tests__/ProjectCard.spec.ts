@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import ProjectCard from "@/components/ProjectCard.vue"
 import type { ServiceSnapshot } from "@/lib/types"
 
-// Tauri IPC mock：invoke 记录调用（启停走 start_service/stop_service）
+// Tauri IPC mock: invoke records calls (start/stop go through start_service/stop_service)
 const invokeMock = vi.hoisted(() =>
   vi.fn(async (cmd: string, _args?: Record<string, unknown>) => {
     switch (cmd) {
@@ -54,19 +54,19 @@ beforeEach(() => {
   invokeMock.mockClear()
 })
 
-describe("ProjectCard 冒烟", () => {
-  it("渲染名称与人话状态；chips 不在卡片上（v5：密集网格不放徽标）", () => {
+describe("ProjectCard smoke tests", () => {
+  it("renders name and plain-language status; chips absent from the card (dense grids carry no badges)", () => {
     const wrapper = mountCard(snapshot())
     expect(wrapper.text()).toContain("官网前端")
     expect(wrapper.text()).toContain("已停止")
-    // 技术栈/标签徽标按 v5 反模式移出卡片，由侧栏分组与详情页承载
+    // Stack/tag badges are kept off cards per the anti-pattern; the sidebar groups and detail page carry them
     expect(wrapper.text()).not.toContain("Node.js")
     expect(wrapper.text()).not.toContain("20.11.0")
     expect(wrapper.text()).not.toContain("web")
     wrapper.unmount()
   })
 
-  it("停止态显示启动按钮，点击走 start_service", async () => {
+  it("stopped shows the start button; clicking goes through start_service", async () => {
     const wrapper = mountCard(snapshot())
     const start = wrapper.find("button")
     await start.trigger("click")
@@ -74,19 +74,19 @@ describe("ProjectCard 冒烟", () => {
     wrapper.unmount()
   })
 
-  it("运行态显示停止与预览，预览调用系统浏览器", async () => {
+  it("running shows stop and open; open calls the system browser", async () => {
     const { openUrl } = await import("@tauri-apps/plugin-opener")
-    // started_at_ms 设为 10s 前：跳过 3s"启动中"展示窗口，预览按钮才出现
+    // started_at_ms set 10s ago: skips the 3s "starting" display window so the open button appears
     const wrapper = mountCard(
       snapshot({ state: { status: "running", seq: 3, started_at_ms: Date.now() - 10_000 } }),
     )
     const buttons = wrapper.findAll("button")
-    // 停止按钮是纯图标控件（实心红），按 title 定位；打开（原"访问"）带文字
+    // The stop button is an icon-only control, located by title; open carries text
     const stop = buttons.find((b) => b.attributes("title") === "停止")
     const visit = buttons.find((b) => b.text().includes("打开"))
     expect(stop).toBeTruthy()
     expect(visit).toBeTruthy()
-    if (!stop || !visit) throw new Error("停止/打开按钮未渲染")
+    if (!stop || !visit) throw new Error("stop/open buttons not rendered")
     await stop.trigger("click")
     expect(invokeMock).toHaveBeenCalledWith("stop_service", { id: "abc123" })
     await visit.trigger("click")
@@ -94,7 +94,7 @@ describe("ProjectCard 冒烟", () => {
     wrapper.unmount()
   })
 
-  it("右键触发 menu 事件并带屏幕坐标", async () => {
+  it("contextmenu triggers the menu event with screen coordinates", async () => {
     const wrapper = mountCard(snapshot())
     await wrapper.trigger("contextmenu", { clientX: 120, clientY: 80 })
     const emitted = wrapper.emitted("menu")
@@ -103,14 +103,14 @@ describe("ProjectCard 冒烟", () => {
     wrapper.unmount()
   })
 
-  it("卡片不持有键盘职责：Enter/方向键由画廊容器统一处理，卡片不劫持", async () => {
+  it("the card holds no keyboard duty: Enter/arrows are handled by the gallery container, the card doesn't hijack them", async () => {
     const wrapper = mountCard(snapshot())
-    // 区域键盘模型（v5）：卡片自身不可聚焦、无按键处理器——
-    // 键盘路径 = 画廊容器方向键选中 + Enter 开详情（App.vue onGalleryKeydown）
+    // Region keyboard model: the card itself is unfocusable with no key handlers —
+    // keyboard path = gallery-container arrow selection + Enter opens detail (App.vue onGalleryKeydown)
     await wrapper.trigger("keydown", { key: "Enter" })
     await wrapper.trigger("keydown", { key: " " })
     expect(wrapper.emitted("open")).toBeUndefined()
-    // 内部按钮 tabindex=-1：Tab 不停靠在卡片元素上（点击照常可用）
+    // Inner buttons are tabindex=-1: Tab never stops on card elements (clicks still work)
     const btn = wrapper.find("button")
     expect(btn.attributes("tabindex")).toBe("-1")
     wrapper.unmount()

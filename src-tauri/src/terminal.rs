@@ -1,17 +1,22 @@
-//! 终端集成：「使用终端打开」（目录语义，2026-09-27 定案）+ 默认终端检测
-//! 与持久化。
+//! Terminal integration: "open in terminal" (directory semantics) plus
+//! default-terminal detection and persistence.
 //!
-//! 放壳层的理由（权限红线）：动作只有 GUI 入口——engine / HTTP / MCP 均无法
-//! 触达；`open -a` 是一次性委托 LaunchServices 的 spawn，没有需要管理的
-//! 生命周期，不进引擎。检测是纯 fs 扫描，基目录参数化以便单测。
+//! Why this lives in the shell layer (permission red line): the action is
+//! GUI-only — engine / HTTP / MCP cannot reach it; `open -a` is a one-shot
+//! LaunchServices-delegated spawn with no lifecycle to manage, so it does
+//! not belong in the engine. Detection is a pure fs scan with
+//! parameterized base dirs for unit testing.
 //!
-//! 候选只认 .app bundle：`open -a` 按 app 名定位，cargo/brew 装的无 bundle
-//! 终端（alacritty/kitty 的常见安装形态）列出来只会是哑选项。Terminal.app
-//! 系统必装，永远在列且为出厂默认（owner 裁定 2026-09-27）。
+//! Candidates are .app bundles only: `open -a` locates apps by name, so
+//! bundle-less terminals installed via cargo/brew (a common install shape
+//! for alacritty/kitty) would only be dead options in the list.
+//! Terminal.app ships with the system, is always listed and is the
+//! factory default.
 
 use std::path::{Path, PathBuf};
 
-/// 候选清单：(bundle 文件名, 展示名)。首项 Terminal 为系统兜底，恒在列。
+/// Candidate list: (bundle file name, display name). The first entry,
+/// Terminal, is the system fallback and is always listed.
 const CANDIDATES: &[(&str, &str)] = &[
     ("Terminal.app", "Terminal"),
     ("iTerm.app", "iTerm2"),
@@ -23,7 +28,8 @@ const CANDIDATES: &[(&str, &str)] = &[
     ("Hyper.app", "Hyper"),
 ];
 
-/// 检测基目录：/Applications、/System/Applications/Utilities、~/Applications
+/// Detection base dirs: /Applications, /System/Applications/Utilities,
+/// ~/Applications
 fn scan_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/Applications"),
@@ -35,17 +41,20 @@ fn scan_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// 一个检测到的终端（设置页下拉的选项）
+/// A detected terminal (an option in the settings page dropdown)
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TerminalApp {
-    /// `open -a` 用的应用名（bundle 文件名去 .app；也是持久化存档值）
+    /// App name used by `open -a` (bundle file name without .app; also
+    /// the persisted value)
     pub id: String,
-    /// 展示名（下拉里显示）
+    /// Display name (shown in the dropdown)
     pub name: String,
 }
 
-/// 检测已安装终端：Terminal 永远在列，其余按 .app 目录存在性，序 = 候选序。
-/// 纯函数（基目录全参数化，单测不受本机真实安装影响）
+/// Detect installed terminals: Terminal is always listed, the rest by
+/// .app directory presence, order = candidate order. Pure function (base
+/// dirs fully parameterized so unit tests are independent of this
+/// machine's real installs)
 fn detect_in(dirs: &[PathBuf]) -> Vec<TerminalApp> {
     CANDIDATES
         .iter()
@@ -57,20 +66,24 @@ fn detect_in(dirs: &[PathBuf]) -> Vec<TerminalApp> {
         .collect()
 }
 
-/// 生产入口：固定三基目录（/Applications、系统 Utilities、~/Applications）
+/// Production entry point: the fixed three base dirs (/Applications,
+/// system Utilities, ~/Applications)
 pub fn detect(home: Option<&Path>) -> Vec<TerminalApp> {
     detect_in(&scan_dirs(home))
 }
 
-/// id 是否在候选白名单。存档/入参的终端 id 都要先过这一关——防存档被改成
-/// flag 注入形状（`open -a -evil`），白名单比字符规则诚实
+/// Whether the id is in the candidate whitelist. Persisted and incoming
+/// terminal ids must pass this gate — it prevents an archive from being
+/// edited into a flag-injection shape (`open -a -evil`); a whitelist is
+/// more honest than character rules
 pub fn is_known(id: &str) -> bool {
     CANDIDATES
         .iter()
         .any(|(f, _)| f.trim_end_matches(".app") == id)
 }
 
-/// 归一化默认终端：未知值（存档损坏/该终端已卸载）回落 Terminal
+/// Normalize the default terminal: unknown values (corrupted archive /
+/// uninstalled terminal) fall back to Terminal
 pub fn normalize(id: &str) -> String {
     if is_known(id) {
         id.to_string()
@@ -79,8 +92,9 @@ pub fn normalize(id: &str) -> String {
     }
 }
 
-/// 在指定终端中新开窗口并定位到 `dir`（目录语义：项目 → 工作目录，
-/// 工具 → 二进制所在目录）。错误走 CmdError 码（前端本地化）
+/// Open a new window in the given terminal at `dir` (directory
+/// semantics: project → working dir, tool → the binary's directory).
+/// Errors use CmdError codes (localized by the frontend)
 pub async fn open_in(app_id: &str, dir: &Path) -> Result<(), crate::CmdError> {
     if !is_known(app_id) {
         return Err(crate::CmdError::coded_detail("unknown_terminal", app_id));
@@ -118,7 +132,8 @@ pub async fn open_in(app_id: &str, dir: &Path) -> Result<(), crate::CmdError> {
 mod tests {
     use super::*;
 
-    /// 检测：候选按目录存在性命中；Terminal 恒在列且排首
+    /// Detection: candidates hit by directory presence; Terminal always
+    /// listed and first
     #[test]
     fn detect_lists_installed_only_with_terminal_first() {
         let dir = std::env::temp_dir().join(format!("nt-term-{}", std::process::id()));
@@ -129,14 +144,25 @@ mod tests {
 
         let found = detect_in(&[home_apps]);
         let ids: Vec<&str> = found.iter().map(|t| t.id.as_str()).collect();
-        // 只喂夹具目录：断言不受本机 /Applications 真实安装影响
-        //（id = bundle 文件名 stem，保留原大小写）
-        assert!(ids.starts_with(&["Terminal"]), "Terminal 恒在列且排首");
-        assert!(ids.contains(&"Warp"), "~/Applications 下的候选命中");
+        // Feed only fixture dirs: assertions are unaffected by what is
+        // really installed in /Applications on this machine
+        // (id = bundle file name stem, original casing kept)
+        assert!(
+            ids.starts_with(&["Terminal"]),
+            "Terminal is always listed and first"
+        );
+        assert!(
+            ids.contains(&"Warp"),
+            "candidates under ~/Applications are detected"
+        );
         assert!(ids.contains(&"Ghostty"));
-        assert!(!ids.contains(&"iTerm"), "未安装的候选不出现");
+        assert!(
+            !ids.contains(&"iTerm"),
+            "uninstalled candidates do not appear"
+        );
 
-        // 展示名跟候选表（iTerm.app → iTerm2 的映射不能漂）
+        // Display names follow the candidate table (the iTerm.app →
+        // iTerm2 mapping must not drift)
         assert_eq!(
             CANDIDATES
                 .iter()
@@ -147,23 +173,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 白名单与归一化：未知/注入形状回落 Terminal
+    /// Whitelist and normalization: unknown/injection shapes fall back to
+    /// Terminal
     #[test]
     fn unknown_ids_fall_back_to_terminal() {
-        assert_eq!(normalize("iTerm"), "iTerm", "已知 id 原样通过");
-        assert_eq!(normalize("-evil"), "Terminal", "flag 形状拒绝");
+        assert_eq!(
+            normalize("iTerm"),
+            "iTerm",
+            "known ids pass through unchanged"
+        );
+        assert_eq!(
+            normalize("-evil"),
+            "Terminal",
+            "flag-shaped ids are rejected"
+        );
         assert_eq!(normalize(""), "Terminal");
         assert_eq!(normalize("不存在"), "Terminal");
         assert_eq!(
             normalize("terminal"),
             "Terminal",
-            "大小写敏感：只有 stem 精确匹配才算已知"
+            "case-sensitive: only an exact stem match counts as known"
         );
         assert!(is_known("Terminal"));
         assert!(!is_known("-evil"));
     }
 
-    /// open_in 的入参校验：未知终端 / 目录不存在都要在 spawn 之前拦下
+    /// open_in input validation: unknown terminal / missing directory must
+    /// be rejected before spawn
     #[tokio::test]
     async fn open_in_validates_before_spawn() {
         let err = open_in("-evil", Path::new("/tmp")).await.unwrap_err();

@@ -1,9 +1,11 @@
-//! crates.io 适配器：`GET {base}/<crate>` →
+//! crates.io adapter: `GET {base}/<crate>` →
 //! `{"crate": {"max_stable_version": "…", "description": "…", "license": "…"},
-//!    "versions": [{"num": "…", "created_at": "…"}, …]}`。
-//! crates.io 政策要求请求带 User-Agent（Registry 构造 client 时已统一设置）。
-//! versions 数组的 (num, created_at) 即逐版发布历史——时间倒序取最近
-//! [`HISTORY_CAP`] 条（数组顺序不假设，按 created_at 排）。
+//!    "versions": [{"num": "…", "created_at": "…"}, …]}`.
+//! crates.io policy requires a User-Agent on requests (set uniformly
+//! when the Registry builds its client). The versions array's (num,
+//! created_at) pairs are the per-release history — newest-first, the
+//! most recent [`HISTORY_CAP`] entries (array order is not assumed;
+//! sorted by created_at).
 
 use std::collections::HashMap;
 
@@ -23,16 +25,19 @@ pub(crate) async fn fetch(
             let url = format!("{base}/{pkg}");
             let resp = http.get(&url).send().await.ok()?;
             match resp.status() {
-                // 404 = 确认 crate 不存在（确定性否定，覆盖旧值）
+                // 404 = the crate is confirmed absent (deterministic
+                // negative, overwrites the old value)
                 reqwest::StatusCode::NOT_FOUND => return Some(None),
                 s if s.is_success() => {}
-                // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
+                // Other statuses (rate limit/5xx/gateway) say nothing
+                // about the truth → failed this round, keep the old value
                 _ => return None,
             }
             let bytes = read_body_capped(resp).await.ok()?;
             let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             let class = &body["crate"];
-            // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
+            // A 200 without a version field is an anomalous response →
+            // failure (not treated as "confirmed absent")
             let version = class["max_stable_version"]
                 .as_str()
                 .or_else(|| class["newest_version"].as_str())?
@@ -54,8 +59,8 @@ pub(crate) async fn fetch(
                 description: class["description"].as_str().map(str::to_string),
                 license: class["license"].as_str().map(str::to_string),
                 history: history.filter(|h| !h.is_empty()),
-                // repository 是纯字符串 URL（crates.io API 形态），归一逻辑
-                // 与 npm 共用（只认 github.com）
+                // repository is a plain string URL (crates.io API shape);
+                // normalization logic is shared with npm (github.com only)
             }))
         }
     })
@@ -66,7 +71,8 @@ pub(crate) async fn fetch(
 mod tests {
     use super::*;
 
-    /// versions 数组 → 时间线：created_at 倒序（输入乱序）、8 条封顶
+    /// versions array → timeline: created_at descending (input is
+    /// shuffled), capped at 8
     #[test]
     fn versions_array_becomes_capped_desc_history() {
         let mut pairs: Vec<(String, String)> = (1..=10)
@@ -80,7 +86,7 @@ mod tests {
         pairs.reverse();
         let hist = recent_history(pairs);
         assert_eq!(hist.len(), 8);
-        assert_eq!(hist[0].version, "0.10.0", "最新在前");
+        assert_eq!(hist[0].version, "0.10.0", "newest first");
         assert_eq!(hist[7].version, "0.3.0");
     }
 }

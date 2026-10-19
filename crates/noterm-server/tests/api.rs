@@ -1,4 +1,5 @@
-//! HTTP API 集成测试：安全面（令牌 / 跨站防护）与 CRUD + 生命周期全流程
+//! HTTP API integration tests: security surface (token / cross-site
+//! protection) and the full CRUD + lifecycle roundtrip.
 
 use axum::{
     Router,
@@ -76,7 +77,8 @@ async fn wrong_token_is_unauthorized() {
 
 #[tokio::test]
 async fn token_in_url_is_ignored() {
-    // 令牌走 URL 参数无效：仍按缺失令牌处理（防 cookie/URL 泄露面）
+    // Tokens via URL parameters do not count: still treated as missing
+    // (closes the cookie/URL leak surface)
     let (status, _) = call(
         "GET",
         "/api/projects?x-noterm-token=test-token",
@@ -104,7 +106,8 @@ async fn cross_site_origin_is_forbidden() {
 
 #[tokio::test]
 async fn origin_prefix_lookalike_is_forbidden() {
-    // 前缀伪装：http://localhost:1420.evil.com 不得命中白名单前缀匹配
+    // Prefix lookalike: http://localhost:1420.evil.com must not pass the
+    // allowlist prefix match
     let (status, _) = call(
         "GET",
         "/api/projects",
@@ -131,7 +134,8 @@ async fn gui_shell_origin_is_allowed() {
 
 #[tokio::test]
 async fn project_crud_and_lifecycle_roundtrip() {
-    // 全程复用同一 Engine 实例（对应生产语义：单一状态权威源）
+    // One shared Engine instance throughout (production semantics: a single
+    // source of truth for state)
     let shared = app();
 
     // add
@@ -154,7 +158,8 @@ async fn project_crud_and_lifecycle_roundtrip() {
     let id = body["data"]["id"].as_str().unwrap().to_string();
     assert!(!id.is_empty());
 
-    // list 包含新项目，且带访问入口解析所需的 url
+    // The list contains the new project, with the url needed for access-URL
+    // resolution
     let (status, body) = call_on(&shared, "GET", "/api/projects", Some(TOKEN), None, None).await;
     assert_eq!(status, StatusCode::OK);
     let projects = body["data"].as_array().unwrap();
@@ -162,7 +167,7 @@ async fn project_crud_and_lifecycle_roundtrip() {
     assert_eq!(projects[0]["config"]["url"], json!("http://localhost:3000"));
     assert_eq!(projects[0]["state"]["status"], json!("stopped"));
 
-    // update（路径 id 权威）
+    // update (the path id is authoritative)
     let (status, body) = call_on(
         &shared,
         "PUT",
@@ -177,7 +182,7 @@ async fn project_crud_and_lifecycle_roundtrip() {
     assert_eq!(body["data"][0]["config"]["name"], json!("demo-2"));
     assert_eq!(body["data"][0]["config"]["id"], json!(id));
 
-    // start → running（真实子进程）；未知 id → 404
+    // start → running (a real child process); unknown id → 404
     let (status, body) = call_on(
         &shared,
         "POST",
@@ -202,7 +207,7 @@ async fn project_crud_and_lifecycle_roundtrip() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], json!("not_found"));
 
-    // logs 可拉取（至少含启动命令回显行）
+    // logs are fetchable (at least the start-command echo line)
     let (status, body) = call_on(
         &shared,
         "GET",
@@ -228,7 +233,7 @@ async fn project_crud_and_lifecycle_roundtrip() {
     assert_eq!(status, StatusCode::OK, "stop body: {body}");
     assert_eq!(body["data"]["status"], json!("stopped"));
 
-    // delete → 列表为空；再删 → 404
+    // delete → empty list; deleting again → 404
     let (status, _) = call_on(
         &shared,
         "DELETE",
@@ -260,7 +265,7 @@ async fn invalid_body_returns_unified_error() {
         "/api/projects",
         Some(TOKEN),
         None,
-        Some(json!({"name": "缺 path 和 command"})),
+        Some(json!({"name": "missing path and command"})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -270,7 +275,8 @@ async fn invalid_body_returns_unified_error() {
 
 #[tokio::test]
 async fn duplicate_id_returns_conflict() {
-    // 复用同一 Engine 实例（call 会每次新建 app，撞不出 id 冲突）
+    // Reuse one Engine instance (call builds a fresh app each time, which
+    // could never produce an id conflict)
     let shared = app();
     let body = json!({
         "id": "dup",
@@ -288,7 +294,8 @@ async fn duplicate_id_returns_conflict() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    // 撞 id 是冲突（409）而不是"不存在"（404）——后者会误导调用方排查方向
+    // A colliding id is a conflict (409), not "not found" (404) — the latter
+    // would mislead the caller's debugging
     let (status, body) = call_on(
         &shared,
         "POST",
@@ -302,7 +309,8 @@ async fn duplicate_id_returns_conflict() {
     assert_eq!(body["error"]["code"], json!("id_exists"));
 }
 
-/// 引擎层校验兜底：非法 id（路径逃逸形式）与空名在 API 层直接 400
+/// Engine-level validation backstop: illegal ids (path-escape forms) and
+/// empty names surface as 400 at the API layer
 #[tokio::test]
 async fn invalid_id_and_empty_name_are_rejected() {
     let (status, _) = call(
@@ -343,7 +351,7 @@ async fn status_reports_engine_info() {
     );
 }
 
-// ---------- WebSocket 推送（裸 TCP 握手，不引入 WS 客户端依赖） ----------
+// ---------- WebSocket push (raw TCP handshake, no WS client dependency) ----------
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -375,13 +383,13 @@ async fn ws_handshake(port: u16, token: Option<&str>) -> TcpStream {
     stream
 }
 
-/// 读 HTTP 响应头（读到 \r\n\r\n 为止）
+/// Read HTTP response headers (until \r\n\r\n)
 async fn read_response_head(stream: &mut TcpStream) -> String {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     loop {
         let n = stream.read(&mut byte).await.unwrap();
-        assert!(n > 0, "连接被对端关闭");
+        assert!(n > 0, "connection closed by peer");
         buf.push(byte[0]);
         if buf.ends_with(b"\r\n\r\n") {
             break;
@@ -390,8 +398,9 @@ async fn read_response_head(stream: &mut TcpStream) -> String {
     String::from_utf8(buf).unwrap()
 }
 
-/// 读一帧服务端文本帧（服务端→客户端不掩码；处理 126 两字节扩展长度；
-/// 控制帧如 keepalive ping 读掉后继续等下一个文本帧）
+/// Read one server text frame (server→client frames are unmasked; handles
+/// the 126 two-byte extended length; control frames such as keepalive pings
+/// are consumed while waiting for the next text frame)
 async fn read_text_frame(stream: &mut TcpStream) -> String {
     loop {
         let mut header = [0u8; 2];
@@ -417,7 +426,10 @@ async fn ws_handshake_without_token_is_rejected() {
     let (port, _engine) = spawn_server().await;
     let mut stream = ws_handshake(port, None).await;
     let head = read_response_head(&mut stream).await;
-    assert!(head.contains("401"), "应拒绝无令牌握手，实际: {head}");
+    assert!(
+        head.contains("401"),
+        "tokenless handshake must be rejected, got: {head}"
+    );
 }
 
 #[tokio::test]
@@ -425,15 +437,16 @@ async fn ws_pushes_snapshot_events_and_logs() {
     let (port, engine) = spawn_server().await;
     let mut ws = ws_handshake(port, Some(TOKEN)).await;
     let head = read_response_head(&mut ws).await;
-    assert!(head.contains("101"), "应完成升级，实际: {head}");
+    assert!(head.contains("101"), "upgrade expected, got: {head}");
 
-    // 首帧：当前全量快照
+    // First frame: the current full snapshot
     let first = read_text_frame(&mut ws).await;
     let v: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(v["type"], "snapshot");
     assert!(v["payload"].is_array());
 
-    // 经同一 Engine 实例（HTTP API 底层同源）启动真实进程，应推送事件与日志
+    // Start a real process through the same Engine instance (the HTTP API's
+    // underlying source); events and logs must be pushed
     let id = engine
         .add_project(ProjectConfig {
             id: String::new(),
@@ -468,25 +481,28 @@ async fn ws_pushes_snapshot_events_and_logs() {
             break;
         }
     }
-    assert!(saw_event, "应收到状态变更推送");
-    assert!(saw_log, "应收到日志行推送");
+    assert!(saw_event, "a status-change push is expected");
+    assert!(saw_log, "a log-line push is expected");
 
-    // 收尾：停掉子进程避免泄漏
+    // Wrap up: stop the child process to avoid leaks
     let _ = engine.stop(&id, noterm_engine::Actor::Gui).await;
 }
 
-/// 回归 P1-3：快照与订阅之间的窗口内事件不得丢失。
-/// 握手一完成（服务端即将发送快照、旧代码此时尚未订阅）立刻触发状态变更，
-/// 断言快照之后仍能收到该事件——先订阅后快照的顺序保证事件必达，
-/// 客户端按 seq 去重即可。
+/// Regression: events inside the window between snapshot and subscription
+/// must not be lost. A state change is triggered the moment the handshake
+/// completes (the server is about to send the snapshot; old code had not
+/// subscribed yet), and the event must still arrive after the snapshot —
+/// the subscribe-before-snapshot ordering guarantees delivery; clients
+/// dedupe by seq.
 #[tokio::test]
 async fn ws_event_during_snapshot_window_is_not_lost() {
     let (port, engine) = spawn_server().await;
     let mut ws = ws_handshake(port, Some(TOKEN)).await;
     let head = read_response_head(&mut ws).await;
-    assert!(head.contains("101"), "应完成升级，实际: {head}");
+    assert!(head.contains("101"), "upgrade expected, got: {head}");
 
-    // 不读快照，先触发变更：抢占"快照已发、订阅未建"的旧窗口
+    // Trigger a change before reading the snapshot: seize the old window
+    // where the snapshot was sent but the subscription not yet established
     let id = engine
         .add_project(ProjectConfig {
             id: String::new(),
@@ -523,10 +539,10 @@ async fn ws_event_during_snapshot_window_is_not_lost() {
             break;
         }
     }
-    assert!(saw_snapshot, "首帧应为快照");
+    assert!(saw_snapshot, "the first frame must be the snapshot");
     assert!(
         saw_project_event,
-        "快照窗口内触发的状态变更必须仍被推送（先订阅后快照）"
+        "a change triggered during the snapshot window must still be pushed (subscribe before snapshotting)"
     );
 
     let _ = engine.stop(&id, noterm_engine::Actor::Gui).await;
@@ -542,7 +558,7 @@ async fn next_snapshot(ws: &mut TcpStream) -> Value {
         }
     })
     .await
-    .expect("未收到配置快照")
+    .expect("no config snapshot received")
 }
 
 #[tokio::test]
@@ -599,7 +615,8 @@ async fn ws_heartbeat_pong_and_client_ping_keep_stream_alive() {
     let mut ws = ws_handshake(port, Some(TOKEN)).await;
     assert!(read_response_head(&mut ws).await.contains("101"));
     next_snapshot(&mut ws).await;
-    // 等待服务端实际的 30s 心跳，随后回复合法、带掩码的空 Pong。
+    // Wait for the server's actual 30s heartbeat, then reply with a valid
+    // masked empty Pong.
     let mut ping = [0u8; 2];
     tokio::time::timeout(Duration::from_secs(35), ws.read_exact(&mut ping))
         .await
@@ -607,7 +624,8 @@ async fn ws_heartbeat_pong_and_client_ping_keep_stream_alive() {
         .unwrap();
     assert_eq!(ping, [0x89, 0]);
     ws.write_all(&[0x8a, 0x80, 1, 2, 3, 4]).await.unwrap();
-    // 客户端 Ping 也应收到 Pong，连接随后仍可接收配置变化。
+    // A client Ping must also get a Pong; the connection keeps receiving
+    // config changes afterwards.
     ws.write_all(&[0x89, 0x80, 1, 2, 3, 4]).await.unwrap();
     let mut pong = [0u8; 2];
     tokio::time::timeout(Duration::from_secs(3), ws.read_exact(&mut pong))

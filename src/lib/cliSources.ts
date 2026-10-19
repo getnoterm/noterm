@@ -2,19 +2,22 @@ import type { CliSource } from "@/lib/cliTypes"
 import type { MessageKey } from "@/lib/i18n"
 
 /**
- * CLI 来源身份元数据（模块 G）的唯一权威表：一源一色不复用，npm 系
- * （npm/pnpm/bun）共用 npm 红——同一身份。此前 CliToolsPane 与
- * ProjectSidebar 各写一份映射，pnpm/bun 在侧栏圆点漂成 plain 灰
- * （2026-09-27 评审修复），三处消费点一律从这里取。
+ * Single authoritative table of CLI source identity metadata: one color per
+ * source, never reused; the npm family (npm/pnpm/bun) shares npm red — one
+ * identity. All consuming components (CliToolsPane, ProjectSidebar, …) must
+ * read from here instead of keeping their own copies.
  *
- * 注意：text-* 与 bg-* 前缀的类名必须逐字写全——Tailwind v4 按源码字面量收集
- * 类名，模板字符串拼接出来的类不会被生成，不能只存一个色名再派生。
+ * Note: text-* and bg-* class names must be spelled out verbatim — Tailwind
+ * v4 collects class names from source literals, and classes assembled from
+ * template strings are never generated, so we can't store one color name and
+ * derive the variants.
  */
 export interface CliSourceMeta {
   label: MessageKey
-  /** 侧栏来源分组的圆点底色（来源身份色的唯一载体——密集处与详情表
-   *  来源行都是纯文本，见 v5 来源色使用注释；npm 红与错误红同族，
-   *  作文字色会被误读为告警，apple-design 审计 2026-09-30） */
+  /** Dot background color for sidebar source groups (the sole carrier of the
+   *  source identity color — dense rows and detail-table source lines are
+   *  plain text, see the v5 source-color usage notes; npm red is kin to the
+   *  error red and would read as a warning if used as text color) */
   dot: string
 }
 
@@ -31,8 +34,9 @@ const META: Record<CliSource, CliSourceMeta> = {
   unknown: { label: "cli.srcUnknown", dot: "bg-src-plain" },
 }
 
-/** 侧栏来源分组的候选序（unknown 不成组：未知来源无筛选价值，
- *  经 cliSourceGroupTag 归入「独立安装」组） */
+/** Candidate order for sidebar source groups (unknown never forms its own
+ *  group: an unknown source has no filtering value, and cliSourceGroupTag
+ *  folds it into the "standalone" group) */
 export const CLI_SOURCE_GROUP_ORDER: readonly CliSource[] = [
   "homebrew",
   "npm",
@@ -45,12 +49,14 @@ export const CLI_SOURCE_GROUP_ORDER: readonly CliSource[] = [
   "standalone",
 ]
 
-/** 来源元数据；引擎将来新增枚举（前端未知字符串）按 unknown 兜底 */
+/** Source metadata; future engine-side enum additions (strings unknown to
+ *  the frontend) fall back to unknown */
 export function cliSourceMeta(source: string): CliSourceMeta {
   return META[source as CliSource] ?? META.unknown
 }
 
-/** 与侧栏来源分组一致的对齐键：src:<tag> 筛选用，unknown 归 standalone */
+/** Alignment key consistent with the sidebar source grouping: used for src:<tag>
+ *  filters, unknown maps to standalone */
 export function cliSourceGroupTag(source: string): string {
   return CLI_SOURCE_GROUP_ORDER.includes(source as CliSource) ? source : "standalone"
 }

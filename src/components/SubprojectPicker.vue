@@ -7,7 +7,7 @@ import { useModalFocus } from "@/lib/modalA11y"
 import type { SubprojectCandidate } from "@/lib/types"
 
 defineProps<{
-  /** 容器目录下探一层得到的可运行子项目候选 */
+  /** Runnable subproject candidates found by descending one level into the container directory */
   candidates: SubprojectCandidate[]
 }>()
 
@@ -16,7 +16,7 @@ const emit = defineEmits<{ close: []; select: [sp: SubprojectCandidate] }>()
 const panelRef = ref<HTMLElement | null>(null)
 const { isTopmost } = useModalFocus(panelRef, () => panelRef.value?.focus())
 
-// Esc 关闭与其它对话框一致；叠层闸门保证表单打开时 Esc 先关表单、回到本选择器
+// Esc closes like the other dialogs; the layering gate makes Esc close the form first while it's open, returning to this picker
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Escape" && isTopmost()) emit("close")
 }
@@ -45,8 +45,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
         </button>
       </div>
 
-      <!-- 候选行卡（对齐列表行语言）：图标锚点 + 名称/来源徽章 + 命令副行，
-           hover 加深边与底色、箭头点亮——替代单行灰条的"无锚点长条" -->
+      <!-- Candidate row card (list-row language): icon anchor + name/source
+           badge + command subline, hover deepens the border and fill and
+           lights the chevron — replaces the anchorless one-line gray strip -->
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         <button
           v-for="sp in candidates"

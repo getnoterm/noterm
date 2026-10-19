@@ -1,14 +1,20 @@
-//! NoTerm 本地 HTTP API 层：Agent / curl / 未来的 `noterm-mcp` 经它驱动引擎。
+//! NoTerm local HTTP API layer: Agents / curl / `noterm-mcp` drive the
+//! engine through it.
 //!
-//! 架构铁律（AGENTS.md / 开发规划 Phase 2 第一优先决策）：`noterm-mcp` 是瘦客户端，
-//! GUI 进程内的 Engine 实例是唯一状态权威源，本 crate 就是它的对外通道。
-//! 独立于 Tauri（纯 Rust + axum），GUI 壳与未来的无头宿主都能挂载同一实现。
+//! Architecture iron rule (AGENTS.md / dev plan Phase 2 top decision):
+//! `noterm-mcp` is a thin client, the Engine instance inside the GUI
+//! process is the single state authority, and this crate is its outward
+//! channel. Tauri-independent (pure Rust + axum) so the GUI shell and
+//! future headless hosts can mount the same implementation.
 //!
-//! 安全面（Phase 2 验收项，仅绑定 127.0.0.1 之外的三道防线）：
-//! - 带 Origin/Referer 且来源不在白名单 → 403（恶意网页无法跨站 fetch 打进来）；
-//! - 令牌只认自定义 header `x-noterm-token`，URL 参数与 cookie 一律无效
-//!   （cookie 会被浏览器自动携带使防护失效）；
-//! - 令牌落盘 0600，仅本机用户可读。
+//! Security surface (beyond binding 127.0.0.1 only — three extra lines of
+//! defense):
+//! - Origin/Referer present but not whitelisted → 403 (a malicious page
+//!   cannot fetch in cross-site);
+//! - the token is only honored in the custom header `x-noterm-token`;
+//!   URL parameters and cookies never work (browsers attach cookies
+//!   automatically, which would defeat the protection);
+//! - the token file is persisted 0600, readable by the local user only.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,12 +37,13 @@ use tokio::sync::broadcast;
 
 pub mod cli_registry;
 
-/// 默认监听端口（可用环境变量 `NOTERM_API_PORT` 覆盖）
+/// Default listen port (overridable via the `NOTERM_API_PORT` env var)
 pub const DEFAULT_PORT: u16 = 19858;
 
 const TOKEN_HEADER: &str = "x-noterm-token";
 
-/// 允许携带的浏览器来源（GUI 壳自身）。curl / Agent 不带 Origin，天然放行。
+/// Browser origins allowed to call in (the GUI shell itself). curl /
+/// Agents send no Origin and pass naturally.
 const ALLOWED_ORIGINS: &[&str] = &[
     "tauri://localhost",
     "http://tauri.localhost",
@@ -45,16 +52,17 @@ const ALLOWED_ORIGINS: &[&str] = &[
     "http://127.0.0.1:1420",
 ];
 
-/// GUI 壳注入的共享状态
+/// Shared state injected by the GUI shell
 #[derive(Clone)]
 pub struct ApiState {
     engine: Arc<Engine>,
     token: Arc<str>,
-    /// CLI 最新版查询的注册表客户端（网络只在这一层；测试/镜像可换 base）
+    /// Registry client for latest-version queries (networking lives only
+    /// here; tests/mirrors can swap the base)
     registry: Arc<cli_registry::Registry>,
 }
 
-// ---------- 统一响应结构 ----------
+// ---------- Unified response shape ----------
 
 #[derive(serde::Serialize)]
 struct ApiErrorBody {
@@ -93,7 +101,8 @@ fn engine_err(e: noterm_engine::EngineError) -> Response {
         EngineError::AlreadyRunning | EngineError::NotRunning | EngineError::Starting => {
             (StatusCode::CONFLICT, "conflict")
         }
-        // 撞 id 是冲突不是"不存在"——404 会误导调用方以为对方项目丢了
+        // An id collision is a conflict, not "not found" — 404 would
+        // mislead the caller into thinking their project vanished
         EngineError::IdExists(_) => (StatusCode::CONFLICT, "id_exists"),
         EngineError::Spawn(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
         EngineError::Io(_) | EngineError::Json(_) => {
@@ -103,10 +112,11 @@ fn engine_err(e: noterm_engine::EngineError) -> Response {
     err(status, code, e.to_string())
 }
 
-// ---------- 鉴权与跨站防护 ----------
+// ---------- Auth and cross-site protection ----------
 
-/// 来源是否在白名单。对 Referer 这类带路径的值做安全前缀匹配：
-/// `http://localhost:1420/xxx` 放行，`http://localhost:1420.evil.com` 拒绝。
+/// Whether the origin is whitelisted. Uses a safe prefix match for values
+/// that carry a path like Referer: `http://localhost:1420/xxx` passes,
+/// `http://localhost:1420.evil.com` is rejected.
 fn origin_allowed(value: &str) -> bool {
     ALLOWED_ORIGINS.iter().any(|o| {
         value
@@ -121,8 +131,9 @@ async fn auth_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    // 跨站防护：浏览器会自动带 Origin/Referer，非白名单来源直接拒绝；
-    // curl / Agent（无浏览器语义）不带这些 header，天然放行。
+    // Cross-site protection: browsers attach Origin/Referer automatically;
+    // non-whitelisted origins are rejected outright. curl / Agents (no
+    // browser semantics) send none of these headers and pass naturally.
     for key in ["origin", "referer"] {
         if let Some(value) = headers.get(key).and_then(|v| v.to_str().ok())
             && !origin_allowed(value)
@@ -135,7 +146,8 @@ async fn auth_middleware(
         }
     }
 
-    // 令牌鉴权：仅认自定义 header（URL 参数与 cookie 不认）
+    // Token auth: only the custom header is honored (never URL parameters
+    // or cookies)
     let provided = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok());
     match provided {
         Some(t) if t == state.token.as_ref() => next.run(request).await,
@@ -147,9 +159,10 @@ async fn auth_middleware(
     }
 }
 
-// ---------- 路由与处理器 ----------
+// ---------- Routes and handlers ----------
 
-/// 组装 API 路由。`engine` 是唯一状态权威源，`token` 为本机令牌。
+/// Assemble the API router. `engine` is the single state authority;
+/// `token` is the local token.
 pub fn build_router(engine: Arc<Engine>, token: String) -> Router {
     let state = ApiState {
         engine,
@@ -225,7 +238,8 @@ async fn update_project(
         Ok(p) => p,
         Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
     };
-    // 路径中的 id 是权威：防止 body 里夹带别的 id 覆盖他人项目
+    // The id in the path is authoritative: prevents a smuggled body id
+    // from overwriting someone else's project
     config.id = id;
     match state.engine.update_project(config).await {
         Ok(()) => ok(json!({ "updated": true })),
@@ -240,8 +254,10 @@ async fn remove_project(State(state): State<ApiState>, Path(id): Path<String>) -
     }
 }
 
-/// 操作者归因：MCP 瘦客户端带 `x-noterm-client: mcp` 标识自己，
-/// 其余 API 调用方（curl / Agent 脚本）归为 api。动态时间线据此区分人机
+/// Actor attribution: the MCP thin client identifies itself with
+/// `x-noterm-client: mcp`; every other API caller (curl / Agent scripts)
+/// counts as api. The activity timeline uses this to tell humans from
+/// machines.
 fn actor_from_headers(headers: &HeaderMap) -> Actor {
     match headers.get("x-noterm-client").and_then(|v| v.to_str().ok()) {
         Some("mcp") => Actor::Mcp,
@@ -286,7 +302,8 @@ async fn restart_project(
     }
 }
 
-/// 实时体检回填：资源采样环 / 进程树 / 探活环 / 动态事件（Agent 可直接读）
+/// Live-health backfill: resource sample ring / process tree / probe
+/// ring / recent events (directly readable by Agents)
 async fn live_detail(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
     match state.engine.live_detail(&id) {
         Ok(detail) => ok(detail),
@@ -313,13 +330,14 @@ async fn tail_logs(
     }
 }
 
-// ---------- CLI 工具清单域（平行域；状态权威源仍是引擎，本层只做通道与联网） ----------
+// ---------- CLI tool inventory domain (a parallel domain; the engine stays the state authority — this layer is only transport and networking) ----------
 
 async fn cli_list(State(state): State<ApiState>) -> Response {
     ok(state.engine.cli_snapshot())
 }
 
-/// 触发一次后台重扫（异步任务，防重入；结果经 cli-event 广播）
+/// Trigger a background rescan (async task, reentrancy-guarded; results
+/// broadcast via cli-event)
 async fn cli_scan(State(state): State<ApiState>) -> Response {
     if state.engine.cli_scanning() {
         return ok(json!({ "started": false, "reason": "scanning" }));
@@ -333,14 +351,16 @@ async fn cli_scan(State(state): State<ApiState>) -> Response {
 
 #[derive(Default, Deserialize)]
 struct CliCheckBody {
-    /// 只查这些身份键；缺省 = 全部（与无 body 的旧调用方兼容）
+    /// Check only these identity keys; default = all (compatible with
+    /// older callers that send no body)
     #[serde(default)]
     keys: Option<Vec<String>>,
 }
 
-/// 查询工具的最新版本（注册表 → 引擎 set_latest → cli-event 广播）。
-/// body 可选指定 `keys`（身份键清单）只查个别工具；缺省查全部。
-/// 异步触发即返回；结果到达经既有事件通道推送。
+/// Query tools' latest versions (registry → engine set_latest → cli-event
+/// broadcast). The body may optionally carry `keys` (identity key list)
+/// to check a subset; the default checks all. Fire-and-forget async;
+/// results arrive over the existing event channel.
 async fn cli_check_updates(
     State(state): State<ApiState>,
     body: Option<Json<CliCheckBody>>,
@@ -349,23 +369,29 @@ async fn cli_check_updates(
     let engine = Arc::clone(&state.engine);
     let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
-        // HTTP 入口走节流（agent 反复触发不能打爆 GitHub 限流）；GUI 手动
-        // 检查经 Tauri 命令直查不节流
+        // The HTTP entry is throttled (agents repeatedly triggering must
+        // not blow through GitHub rate limits); GUI manual checks go
+        // through the Tauri command unthrottled
         check_latest_once(&engine, &registry, keys.as_deref(), false).await;
     });
     ok(json!({ "started": true }))
 }
 
-/// 一次最新版检查：按**版本来源**（VersionSource，与安装来源解耦）分组查询，
-/// 结果写回引擎。**只写确定性答案**（语义见 cli_registry::FetchOutcome）：
-/// 查到 → Some(版本)；确认不存在（404 等明确否定）→ None（显式覆盖——
-/// 重新检查后"没有更新源"是诚实状态）；**查询失败的键不写**——引擎里的
-/// 旧 latest 与旧 checked_at 原样保留，TTL 也就不会把失败工具挡在下次
-/// 重查门外（一次 Wi-Fi 抖动不能把已知最新版抹成"未检查"）。
-/// `keys` 过滤只查个别工具（单工具入口）；None = 全部。
-/// `force=false`（HTTP/agent 触发）时 TTL 节流：checked_at 在 6h 内的跳过，
-/// GitHub 未认证限流 60 次/时/IP，批量端点不能每次全量打过去；GUI 手动
-/// 检查传 force=true 不受限（用户意图明确，单次代价可接受）。
+/// One round of latest-version checks: grouped by **version source**
+/// (VersionSource, decoupled from install source), results written back
+/// into the engine. **Only deterministic answers are written** (semantics
+/// in cli_registry::FetchOutcome): found → Some(version); confirmed
+/// absent (an explicit negative like 404) → None (an explicit overwrite —
+/// "no update source" is an honest state once rechecked). **Keys whose
+/// query failed are not written** — the engine's old latest and old
+/// checked_at stay as-is, so TTL cannot lock a failed tool out of the
+/// next recheck (one Wi-Fi hiccup must not erase a known latest into
+/// "unchecked"). `keys` filters to specific tools (single-tool entry);
+/// None = all. With `force=false` (HTTP/agent triggered) a TTL throttle
+/// applies: tools checked within the last 6h are skipped — GitHub's
+/// unauthenticated limit is 60/hour/IP and the bulk endpoint must not
+/// fire the full set every time; GUI manual checks pass force=true and
+/// are exempt (clear user intent, acceptable one-off cost).
 pub async fn check_latest_once(
     engine: &Arc<Engine>,
     registry: &Arc<cli_registry::Registry>,
@@ -378,9 +404,11 @@ pub async fn check_latest_once(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    // 版本来源 → {ident（包名/仓库）→ 身份键}：解析单点在引擎（快照携带
-    // version_source/source_ident，2026-10-13 GitHub 降级重排后的优先级见
-    // status::version_source——server 不再自己按 CliSource/repo_url 猜）
+    // Version source → {ident (package/repo) → identity keys}: parsing has
+    // a single home in the engine (the snapshot carries
+    // version_source/source_ident; the priorities after the GitHub
+    // demotion rerank live in status::version_source — the server no
+    // longer guesses from CliSource/repo_url itself)
     let mut by_target: HashMap<noterm_engine::VersionSource, HashMap<String, Vec<String>>> =
         HashMap::new();
     for entry in &snapshot.tools {
@@ -409,9 +437,12 @@ pub async fn check_latest_once(
             .push(entry.tool.key.clone());
     }
     let mut latest: HashMap<String, noterm_engine::CliRegistryMeta> = HashMap::new();
-    // 组间也并发（有界）：GitRepo 每个仓库自成一 组，curl 直装的工具多时
-    // 逐组串行 await 会把全量检查拖到分钟级（单组最坏 5s API + 10s
-    // ls-remote）。与单源内的 bounded_fetch 同一并发观：对外至多 4 路在途。
+    // Inter-group concurrency too (bounded): every GitRepo target is its
+    // own group, and awaiting groups serially can drag a full check into
+    // minutes when there are many curl-installed tools (worst case per
+    // group: 5s API + 10s ls-remote). Same concurrency view as
+    // bounded_fetch within a source: at most 4 requests in flight
+    // outward.
     const GROUP_CONCURRENCY: usize = 4;
     let mut set = tokio::task::JoinSet::new();
     for (target, ident_map) in by_target {
@@ -437,10 +468,13 @@ pub async fn check_latest_once(
     }
 }
 
-/// 一组查询结果并入写入集：失败（结果映射里缺席）的 ident 直接跳过——
-/// 旧 latest 与旧 checked_at 原样保留，下次检查自然重查。查到的元数据
-/// 逐字段转成引擎写入值：description/license 的 None = 本次未拿到（引擎
-/// 侧保旧值）；404（确认不存在）只作用于 latest。
+/// Merge one group's results into the write set: idents that failed
+/// (absent from the result map) are skipped outright — old latest and old
+/// checked_at stay as-is and the next check retries them naturally.
+/// Found metadata is converted field by field into engine write values:
+/// None for description/license means "not obtained this round" (the
+/// engine keeps the old value); a 404 (confirmed absent) affects only
+/// latest.
 fn merge_latest(
     latest: &mut HashMap<String, noterm_engine::CliRegistryMeta>,
     ident_map: HashMap<String, Vec<String>>,
@@ -458,9 +492,12 @@ fn merge_latest(
                         latest: Some(pm.version.clone()),
                         description: pm.description.clone(),
                         license: pm.license.clone(),
-                        // 版本历史与 latest 同批同真相源：查到即写（覆盖）；
-                        // 404 分支 default() 的 history=None 同样覆盖——
-                        // 源没了/不存在时留着旧时间线是撒谎
+                        // Version history shares the truth source and
+                        // batch with latest: written (overwritten) when
+                        // found; the 404 branch's default() history=None
+                        // also overwrites — keeping an old timeline when
+                        // the source is gone or never existed would be
+                        // lying
                         history: pm.history.clone(),
                     },
                     None => noterm_engine::CliRegistryMeta::default(),
@@ -483,10 +520,12 @@ struct CliInstallReport {
     agent: Option<String>,
 }
 
-/// Agent 安装上报（MCP 闭环）：只写归因记录，无任何系统写操作。
-/// `agent` 缺省归 "api"；上报字段最小化（不含命令原文与环境快照）。
-/// 字段在服务端统一 trim（与 MCP 路径口径一致）+ 长度上限（持有令牌的
-/// 调用方不该能把任意长字符串持久化进缓存档与 UI）。
+/// Agent install report (closes the MCP loop): writes only an attribution
+/// record, no system mutations of any kind. `agent` defaults to "api";
+/// reported fields are minimal (no raw commands or environment
+/// snapshots). Fields are trimmed server-side (same treatment as the MCP
+/// path) and length-capped (a token holder must not be able to persist
+/// arbitrary-length strings into the cache archive and the UI).
 async fn cli_report_install(
     State(state): State<ApiState>,
     payload: Result<Json<CliInstallReport>, axum::extract::rejection::JsonRejection>,
@@ -495,7 +534,8 @@ async fn cli_report_install(
         Ok(p) => p,
         Err(rej) => return err(StatusCode::BAD_REQUEST, "invalid_body", rej.body_text()),
     };
-    /// 字段规范化失败原因（小枚举——Result 的 Err 变体不该扛整个 Response）
+    /// Reason for field-normalization failure (a small enum — a Result's
+    /// Err variant should not carry a whole Response)
     #[derive(Clone, Copy)]
     enum FieldError {
         Empty,
@@ -517,8 +557,9 @@ async fn cli_report_install(
             }
         }
     }
-    /// 必填字段：trim 后 1..=256 字符（标识符都是短文本，256 足够宽裕；
-    /// 超长拒绝而非截断——截断的包名会认领到错工具）
+    /// Required field: 1..=256 chars after trim (identifiers are short
+    /// text, 256 is generous; overlong values are rejected, not
+    /// truncated — a truncated package name would claim the wrong tool)
     fn norm_required(value: &str) -> Result<String, FieldError> {
         const MAX: usize = 256;
         let t = value.trim();
@@ -530,7 +571,8 @@ async fn cli_report_install(
             Ok(t.to_string())
         }
     }
-    /// 可选字段：空白归一为 None，其余同必填的上限约束
+    /// Optional field: whitespace normalizes to None; otherwise the same
+    /// length cap as required fields
     fn norm_optional(value: Option<&str>) -> Result<Option<String>, FieldError> {
         match value.map(str::trim).filter(|s| !s.is_empty()) {
             None => Ok(None),
@@ -560,26 +602,32 @@ async fn cli_report_install(
     ok(json!({ "recorded": true, "attribution": attribution, "source_hint": report.source }))
 }
 
-// ---------- WebSocket 推送 ----------
+// ---------- WebSocket push ----------
 
-/// 连接即推当前全量快照，之后增量推状态变更（service-event）与日志行（service-log）。
-/// 鉴权复用同一中间件层（握手请求先过 token / Origin 检查才允许升级）。
+/// On connect, push the current full snapshot, then incremental status
+/// changes (service-event) and log lines (service-log). Auth reuses the
+/// same middleware layer (the handshake request must pass the token /
+/// Origin checks before the upgrade is allowed).
 async fn ws_upgrade(State(state): State<ApiState>, websocket: WebSocketUpgrade) -> Response {
     websocket.on_upgrade(move |socket| ws_forward(state, socket))
 }
 
 async fn ws_forward(state: ApiState, mut socket: WebSocket) {
-    // 先订阅后快照：若顺序相反，快照与订阅之间隔着一次网络 await，窗口内的
-    // 状态变更对该客户端永久丢失（安静服务的最后一次翻转再无后续事件纠正）。
-    // 先订阅的代价只是可能收到快照已包含的事件——ServiceState.seq 单调，
-    // 客户端按 seq 丢弃乱序即可。
+    // Subscribe first, snapshot second: the other order puts a network
+    // await between snapshot and subscription, and status changes inside
+    // that window are lost to the client forever (a quiet service's last
+    // flip would never be corrected by a later event). The cost of
+    // subscribing first is at most events the snapshot already contains —
+    // ServiceState.seq is monotonic, so the client just drops out-of-order
+    // messages by seq.
     let mut events = state.engine.subscribe_events();
     let mut logs = state.engine.subscribe_logs();
     let mut configs = state.engine.subscribe_config_events();
     let mut cli_events = state.engine.subscribe_cli_events();
     let mut projects = state.engine.subscribe_projects_changed();
 
-    // 首帧：当前全量快照，客户端无需先拉列表
+    // First frame: the current full snapshot, so the client need not
+    // fetch the list first
     let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
     if socket
         .send(Message::text(snapshot.to_string()))
@@ -591,7 +639,8 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
 
     let mut ping = tokio::time::interval(std::time::Duration::from_secs(30));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // interval 的首个 tick 立即完成：吃掉它，握手后不立刻 ping
+    // The interval's first tick completes immediately: consume it so we
+    // don't ping right after the handshake
     ping.tick().await;
 
     loop {
@@ -600,14 +649,17 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
                 if matches!(changed, Err(broadcast::error::RecvError::Closed)) {
                     break;
                 }
-                // 配置增删改沿用完整快照消息；积压时也通过当前快照恢复。
+                // Config add/remove/edit keeps the full-snapshot message;
+                // backlog recovery also goes through the current snapshot.
                 let snapshot = json!({ "type": "snapshot", "payload": state.engine.list() });
                 if socket.send(Message::text(snapshot.to_string())).await.is_err() {
                     break;
                 }
             }
-            // 半开连接自愈：安静服务可能长时间无事件可推，周期 ping 让对端
-            // 死亡时 send 失败、连接及时回收（浏览器/reqwest 都会自动回 pong）
+            // Half-open connection self-healing: a quiet service may have
+            // nothing to push for a long time; periodic pings make send
+            // fail when the peer dies so the connection is reclaimed
+            // promptly (browsers/reqwest auto-pong)
             _ = ping.tick() => {
                 if socket.send(Message::Ping(vec![].into())).await.is_err() {
                     break;
@@ -620,7 +672,8 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
                         break;
                     }
                 }
-                // 广播积压：丢弃并继续，客户端可经 HTTP 全量拉取自愈
+                // Broadcast backlog: drop and continue; clients self-heal
+                // by fetching in full over HTTP
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -646,7 +699,8 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
             },
             ce = cli_events.recv() => match ce {
                 Ok(ce) => {
-                    // CLI 清单域事件：载荷只有 seq，消费方拉 GET /api/cli 全量
+                    // CLI inventory events: the payload carries only seq;
+                    // consumers fetch GET /api/cli in full
                     let msg = json!({ "type": "cli-event", "payload": ce });
                     if socket.send(Message::text(msg.to_string())).await.is_err() {
                         break;
@@ -657,24 +711,28 @@ async fn ws_forward(state: ApiState, mut socket: WebSocket) {
             },
             incoming = socket.recv() => match incoming {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                // axum 自动回应 Ping；Pong 和数据帧不会结束推送连接。
+                // axum answers Ping automatically; Pong and data frames do
+                // not end the push connection.
                 Some(Ok(_)) => {},
             },
         }
     }
 }
 
-// ---------- 令牌管理与宿主辅助 ----------
+// ---------- Token management and host helpers ----------
 
-/// 生成 256 位随机令牌（优先 /dev/urandom；失败退化为时间熵，macOS 上基本
-/// 不会走到。随机源语义见 noterm_engine::random_bytes_or_time：绝不半随机半零）
+/// Generate a 256-bit random token (prefers /dev/urandom; on failure
+/// falls back to time entropy, which on macOS is essentially never
+/// reached. Random-source semantics in
+/// noterm_engine::random_bytes_or_time: never half-random half-zero)
 pub fn generate_token() -> String {
     let buf = noterm_engine::random_bytes_or_time::<32>();
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 覆盖写入令牌文件（0600，仅本机用户可读）。GUI 重置令牌后调用，
-/// noterm-mcp 二进制下次启动读取即拿到新值。
+/// Overwrite the token file (0600, readable by the local user only).
+/// Called after the GUI resets the token; the noterm-mcp binary picks up
+/// the new value the next time it starts.
 pub fn write_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -696,8 +754,9 @@ pub fn write_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 读取或创建令牌文件（0600，仅本机用户可读）。令牌跨重启稳定，
-/// Agent / MCP 配置一次即可长期使用。
+/// Read or create the token file (0600, readable by the local user only).
+/// The token is stable across restarts, so configuring an Agent / MCP
+/// once works long-term.
 pub fn load_or_create_token(path: &std::path::Path) -> std::io::Result<String> {
     if let Ok(existing) = std::fs::read_to_string(path) {
         let trimmed = existing.trim();
@@ -710,7 +769,8 @@ pub fn load_or_create_token(path: &std::path::Path) -> std::io::Result<String> {
     Ok(token)
 }
 
-/// 绑定 127.0.0.1 并启动服务（GUI 壳 / 无头宿主在后台任务里调用）
+/// Bind 127.0.0.1 and serve (called in a background task by the GUI
+/// shell / headless hosts)
 pub async fn serve(router: Router, port: u16) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router)

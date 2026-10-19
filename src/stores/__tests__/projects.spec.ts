@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ServiceSnapshot } from "@/lib/types"
 import { useProjectsStore } from "@/stores/projects"
 
-// Tauri 命令层与事件层的 mock：store 单测不触碰真实 IPC
+// Mocks for the Tauri command and event layers: store unit tests never
+// touch real IPC
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }))
@@ -42,7 +43,7 @@ beforeEach(() => {
 })
 
 describe("applyEvent", () => {
-  it("新 seq 覆盖旧状态", () => {
+  it("a newer seq overwrites the old state", () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("a", 1, "running")]
     store.applyEvent({ project_id: "a", state: { status: "stopped", seq: 2 } })
@@ -50,14 +51,14 @@ describe("applyEvent", () => {
     expect(store.snapshots[0].state.seq).toBe(2)
   })
 
-  it("乱序旧事件（seq 更小）被丢弃", () => {
+  it("out-of-order stale events (smaller seq) are dropped", () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("a", 5, "running")]
     store.applyEvent({ project_id: "a", state: { status: "stopped", seq: 4 } })
     expect(store.snapshots[0].state.status).toBe("running")
   })
 
-  it("未知项目的事件触发一次全量刷新自愈", async () => {
+  it("an event for an unknown project triggers a full refresh to self-heal", async () => {
     const store = useProjectsStore()
     vi.mocked(api.listProjects).mockResolvedValue([snapshot("b", 1, "running")])
     store.applyEvent({ project_id: "ghost", state: { status: "running", seq: 1 } })
@@ -69,7 +70,7 @@ describe("applyEvent", () => {
 })
 
 describe("applyConfigEvent", () => {
-  it("原地更新访问入口并标记 auto", () => {
+  it("updates the access entry in place and marks it auto", () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("a", 1, "running")]
     store.applyConfigEvent({ project_id: "a", url: "http://127.0.0.1:3000" })
@@ -78,8 +79,8 @@ describe("applyConfigEvent", () => {
   })
 })
 
-describe("增删改", () => {
-  it("add 返回引擎生成的 id 并刷新列表", async () => {
+describe("add/remove/update", () => {
+  it("add returns the engine-generated id and refreshes the list", async () => {
     const store = useProjectsStore()
     vi.mocked(api.listProjects).mockResolvedValue([snapshot("new-id", 0, "stopped")])
     const id = await store.add({ name: "x", path: "/tmp", command: "true", env: {} })
@@ -88,7 +89,7 @@ describe("增删改", () => {
     expect(store.snapshots).toHaveLength(1)
   })
 
-  it("remove 从本地镜像中移除", async () => {
+  it("remove deletes from the local mirror", async () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("a", 1, "stopped"), snapshot("b", 1, "stopped")]
     await store.remove("a")
@@ -98,7 +99,7 @@ describe("增删改", () => {
 })
 
 describe("nameOf", () => {
-  it("项目名优先，未知 id 截断展示，system 原样", () => {
+  it("project name wins; unknown ids display truncated; system passes through", () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("abcdef1234567890", 1, "stopped")]
     expect(store.nameOf("abcdef1234567890")).toBe("项目-abcdef1234567890")

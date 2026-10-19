@@ -1,19 +1,21 @@
 <script setup lang="ts" generic="T extends string">
 import { nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, ref, watch } from "vue"
 
-/** 分段切换组（v5 §6 灰轨 + 白块）：点击后白块滑动到活动项。
- *  白块按活动项实测几何定位（支持不等宽项），挂载/尺寸/选项变化时重测；
- *  tablist 模式提供 ARIA tab 语义与方向键循环导航 */
+/** Segmented control (gray track + white thumb): the thumb slides to the
+ *  active item on click. The thumb is positioned from the active item's
+ *  measured geometry (uneven item widths supported), re-measured on
+ *  mount/resize/option changes; tablist mode provides ARIA tab semantics
+ *  and cyclic arrow navigation */
 const props = withDefaults(
   defineProps<{
     options: { value: T; label: string }[]
     modelValue: T
-    /** 各项均分宽度（flex-1）；默认按内容自适应（轨道 w-fit，不被父容器拉伸） */
+    /** Give every item equal width (flex-1); default sizes to content (track is w-fit, not stretched by the parent) */
     fill?: boolean
-    /** ARIA tablist 语义 + 方向键导航（详情页页签用） */
+    /** ARIA tablist semantics + arrow navigation (for detail-page tabs) */
     tablist?: boolean
     ariaLabel?: string
-    /** 追加到每个按钮的工具类（尺寸/字号等） */
+    /** Utility classes appended to each button (size/font-size etc.) */
     itemClass?: string
   }>(),
   { fill: false, tablist: false, ariaLabel: undefined, itemClass: "" },
@@ -23,7 +25,7 @@ const emit = defineEmits<{ "update:modelValue": [value: T] }>()
 
 const trackRef = ref<HTMLElement | null>(null)
 const btnRefs = ref<HTMLElement[]>([])
-/** 滑块几何（相对轨道）；ready 前不启用过渡，避免首帧滑入 */
+/** Thumb geometry (relative to the track); transitions stay off until ready, avoiding a first-frame slide-in */
 const thumb = ref({ left: 0, width: 0 })
 const ready = ref(false)
 
@@ -63,7 +65,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => ro?.disconnect())
 
-// 活动项/选项变化（含 locale 换文案）后按新几何定位滑块
+// After the active item/options change (including locale-driven label changes), reposition the thumb from the new geometry
 watch([() => props.modelValue, () => props.options], () => nextTick(measure))
 </script>
 

@@ -13,43 +13,54 @@ import type {
 import { api } from "@/lib/commands"
 
 /**
- * CLI 工具清单：引擎侧快照的唯一前端镜像（与 projects store 同构）。
- * 事件只带 seq：收到即全量重拉（清单小，不搞增量协议）；seq 单调丢弃乱序。
+ * CLI tool inventory: the single frontend mirror of the engine-side
+ * snapshot (isomorphic to the projects store). Events carry only seq: on
+ * receipt, refetch everything (the inventory is small — no incremental
+ * protocol); the monotonic seq discards out-of-order events.
  */
 export const useCliToolsStore = defineStore("clitools", () => {
   const tools = ref<CliEntry[]>([])
   const loaded = ref(false)
-  /** Tools×Projects 依赖索引的项目侧视图（快照携带；项目详情「本地工具」
-   *  区块数据源。每轮扫描重算——项目增删改后走下一轮扫描，MVP 不做实时） */
+  /** Project-side view of the Tools×Projects dependency index (carried by
+   *  the snapshot; data source of the "local tools" block in project
+   *  details. Recomputed each scan — project add/remove/update lands with
+   *  the next scan; no real-time updates in the MVP) */
   const projectTools = ref<ProjectLocalTools[]>([])
-  /** 扫描进行中：快照携带（引擎单点），rescan 触发时先乐观置真 */
+  /** Scan in progress: carried by the snapshot (engine single point);
+   *  optimistically set to true when rescan is triggered */
   const scanning = ref(false)
-  /** 进行中的动作（key → 动作；局部 spinner 与禁用态依据） */
+  /** Actions in flight (key → action; basis for local spinners and disabled states) */
   const runningActions = ref<Record<string, "update" | "uninstall" | "remove">>({})
-  /** 最新版检查进行中（TitleBar 语境按钮的 spinner；事件回流即清） */
+  /** Latest-version check in progress (spinner on the TitleBar context
+   *  button; cleared once events flow back) */
   const checking = ref(false)
-  /** 动作输出尾巴（key → {kind, running, ok, text}）：实时事件追加，冷开经
-   *  cliActionLog 补齐；工具消失时随快照清理。可见性不对称：执行中或上次
-   *  失败才出卡，成功卡随 end 收起（结果由徽章位就近呈现） */
+  /** Action output tails (key → {kind, running, ok, text}): appended by
+   *  live events, backfilled on cold open via cliActionLog; cleaned up with
+   *  the snapshot when a tool disappears. Visibility is asymmetric: a card
+   *  shows only while running or when the last run failed — success cards
+   *  collapse on end (results surface next to the badge) */
   const actionLogs = ref<
     Record<string, { kind: string; running: boolean; ok: boolean | null; text: string }>
   >({})
-  /** 用户手动关掉失败卡的 key（下次动作 begin 时复位） */
+  /** Keys of failure cards the user dismissed manually (reset on the next action's begin) */
   const dismissedActionLogs = new Set<string>()
   let inited = false
   let lastSeq = 0
 
-  /** 可更新数量（状态栏计数与侧栏徽标） */
+  /** Updatable count (status-bar counter and sidebar badge) */
   const updatableCount = computed(
     () => tools.value.filter((t) => t.status === "update_available").length,
   )
 
-  /** 识别出的 Agent 条目（工具快照的 agent_confidence 子集；人工 kind 已在
-   *  引擎快照合并为终局值，这里只做子集过滤，判定单点在引擎）。侧栏
-   *  「Agents」分组名录与工具详情的反向索引都以它为身份数据源 */
+  /** Detected agent entries (subset of the tool snapshot's
+   *  agent_confidence; the manual kind is already merged into a final
+   *  verdict by the engine snapshot — this only filters the subset; the
+   *  single point of judgment is the engine). The sidebar "Agents" group
+   *  roster and the tool-detail reverse index both use it as the identity
+   *  data source */
   const agents = computed(() => tools.value.filter((t) => t.tool.agent_confidence != null))
 
-  /** 按来源计数（侧栏来源分组） */
+  /** Count by source (sidebar source groups) */
   const sourceCounts = computed(() => {
     const counts = new Map<string, number>()
     for (const t of tools.value) {
@@ -58,8 +69,9 @@ export const useCliToolsStore = defineStore("clitools", () => {
     return counts
   })
 
-  /** 项目详情「本地工具」：该项目的依赖里命中全局清单的工具（(key, name)[]；
-   *  空 = 无命中，区块不渲染） */
+  /** Project detail "local tools": tools from this project's dependencies
+   *  that hit the global inventory ((key, name)[]; empty = no hits, block
+   *  not rendered) */
   function localToolsOf(projectId: string): [string, string][] {
     return projectTools.value.find((p) => p.project_id === projectId)?.tools ?? []
   }
@@ -71,11 +83,12 @@ export const useCliToolsStore = defineStore("clitools", () => {
     }
   }
 
-  /** 动作输出事件：begin（空文本+running）重置本地尾巴，其余追加；前端
-   *  侧同样保尾巴防长输出撑爆内存 */
+  /** Action output event: begin (empty text + running) resets the local
+   *  tail, everything else appends; the frontend keeps the same tail so
+   *  long outputs don't blow up memory */
   function applyActionLogEvent(ev: CliActionLogEvent) {
     if (ev.running && ev.text === "") {
-      // begin：重置尾巴，同时复位用户的手动关闭
+      // begin: reset the tail and also reset the user's manual dismissal
       dismissedActionLogs.delete(ev.key)
       actionLogs.value[ev.key] = { kind: ev.kind, running: true, ok: null, text: "" }
       return
@@ -90,18 +103,20 @@ export const useCliToolsStore = defineStore("clitools", () => {
     actionLogs.value[ev.key] = { kind: base.kind, running: ev.running, ok: ev.ok, text }
   }
 
-  /** 失败卡的手动关闭（仅影响显示，不动留档） */
+  /** Manual dismissal of a failure card (display-only; the archive stays) */
   function dismissActionLog(key: string) {
     dismissedActionLogs.add(key)
     delete actionLogs.value[key]
   }
 
-  /** 详情页冷开补齐：本地没有尾巴（如刚启动/事件积压丢块）时拉引擎留档 */
+  /** Detail-page cold-open backfill: pull the engine archive when there's
+   *  no local tail (e.g. just started / dropped chunks under event backlog) */
   async function backfillActionLog(key: string) {
     if (actionLogs.value[key]) return
     try {
       const log: CliActionLog | null = await api.cliActionLog(key)
-      // 成功过的留档不建卡（结局已由徽章位呈现）；执行中/失败才露面
+      // Archived successes don't create cards (the outcome already shows
+      // next to the badge); only running/failed ones surface
       if (log && (log.running || log.ok === false)) {
         actionLogs.value[key] = {
           kind: log.kind,
@@ -111,7 +126,7 @@ export const useCliToolsStore = defineStore("clitools", () => {
         }
       }
     } catch {
-      /* 非 Tauri 环境静默 */
+      /* Silent outside Tauri */
     }
   }
 
@@ -125,24 +140,28 @@ export const useCliToolsStore = defineStore("clitools", () => {
 
   async function refresh() {
     const snap: CliSnapshot = await api.cliSnapshot()
-    // 事件驱动的重拉可能与并发的命令回推交错：seq 回退的快照直接丢弃
+    // Event-driven refetches can interleave with concurrent command
+    // push-backs: snapshots with a regressed seq are dropped outright
     if (snap.seq < lastSeq) return
     lastSeq = snap.seq
     tools.value = snap.tools
     projectTools.value = snap.project_tools ?? []
     scanning.value = snap.scanning
     runningActions.value = snap.running_actions ?? {}
-    // 消失工具的动作输出尾巴一并清（不比工具活得久）
+    // Action output tails of vanished tools are cleaned too (they don't
+    // outlive the tool)
     const live = new Set(snap.tools.map((t) => t.tool.key))
     for (const k of Object.keys(actionLogs.value)) {
       if (!live.has(k)) delete actionLogs.value[k]
     }
     loaded.value = true
-    // 任何清单事件回流（含最新版写入）都视作检查动作已落地
+    // Any inventory event flowing back (including latest-version writes)
+    // counts as the check having landed
     if (snap.seq > 0) checking.value = false
   }
 
-  /** 触发后台重扫（防重入；结果经 cli-event 回流，scanning 随快照清零） */
+  /** Trigger a background rescan (re-entry guarded; results flow back via
+   *  cli-event, scanning clears with the snapshot) */
   async function rescan() {
     scanning.value = true
     try {
@@ -152,9 +171,11 @@ export const useCliToolsStore = defineStore("clitools", () => {
     }
   }
 
-  /** 查询最新版本（网络动作显式触发；结果经 cli-event 回流清 checking）。
-   *  传 key 只查该工具（卡片/详情的局部 spinner 由调用方自管，不动全局）；
-   *  缺省查全部（TitleBar ⟳ 走全局 checking） */
+  /** Query latest versions (a network action triggered explicitly; results
+   *  flow back via cli-event and clear checking). Pass key to check only
+   *  that tool (card/detail local spinners are the caller's business — the
+   *  global stays untouched); omit it to check everything (TitleBar ⟳ uses
+   *  the global checking) */
   async function checkUpdates(key?: string) {
     if (!key) checking.value = true
     try {
@@ -163,24 +184,28 @@ export const useCliToolsStore = defineStore("clitools", () => {
       if (!key) checking.value = false
       throw e
     }
-    // 兜底：网络慢于 20s 时别让按钮永远转下去
+    // Fallback: if the network is slower than 20s, don't let the button
+    // spin forever
     setTimeout(() => {
       checking.value = false
     }, 20_000)
   }
 
-  /** 人工层写入后引擎会广播 cli-event，无需本地乐观更新 */
+  /** After a manual-layer write the engine broadcasts cli-event; no local
+   *  optimistic update needed */
   async function setUser(key: string, patch: CliUserPatch) {
     await api.cliSetUser(key, patch)
   }
 
-  /** 执行动作（更新/卸载/独立工具删除）：进度经事件回流（runningActions），
-   *  错误抛给调用方 toast */
+  /** Run an action (update/uninstall/standalone-tool delete): progress
+   *  flows back via events (runningActions); errors throw to the caller
+   *  for a toast */
   async function runAction(key: string, action: "update" | "uninstall" | "remove") {
     await api.cliRunAction(key, action)
   }
 
-  /** 执行人工层自定义命令（检查/升级）；check 返回结果文本供展示 */
+  /** Run a manual-layer custom command (check/update); check returns the
+   *  result text for display */
   async function runUserCommand(key: string, kind: "check" | "update") {
     return api.cliRunUserCommand(key, kind)
   }

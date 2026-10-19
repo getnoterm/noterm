@@ -2,50 +2,50 @@ import { describe, expect, it } from "vitest"
 import { formatDateTime, formatUptime, portOfUrl, shortPath } from "@/lib/utils"
 
 describe("portOfUrl", () => {
-  it("显式端口优先", () => {
+  it("explicit port wins", () => {
     expect(portOfUrl("http://localhost:5173")).toBe("5173")
   })
 
-  it("无端口的协议默认端口", () => {
+  it("protocol default ports when no explicit port", () => {
     expect(portOfUrl("https://example.com")).toBe("443")
     expect(portOfUrl("http://example.com")).toBe("80")
   })
 
-  it("非法与缺失输入返回 null", () => {
+  it("invalid and missing input returns null", () => {
     expect(portOfUrl("not a url")).toBeNull()
     expect(portOfUrl(undefined)).toBeNull()
   })
 })
 
 describe("formatUptime", () => {
-  it("秒 / 分秒 / 时分秒三档", () => {
+  it("three tiers: seconds / minutes-seconds / hours-minutes-seconds", () => {
     expect(formatUptime(1000, 43_000)).toBe("42s")
     expect(formatUptime(0, 304_000)).toBe("5m 04s")
     expect(formatUptime(0, 8_132_000)).toBe("2h 15m 32s")
   })
 
-  it("时钟回拨等负值钳制为 0", () => {
+  it("negative values from clock rollback clamp to 0", () => {
     expect(formatUptime(5_000, 1_000)).toBe("0s")
   })
 })
 
 describe("formatDateTime", () => {
-  it("输出 YYYY-MM-DD HH:mm:ss（本地时区）", () => {
+  it("outputs YYYY-MM-DD HH:mm:ss (local timezone)", () => {
     const d = new Date(2026, 7, 31, 9, 5, 3)
     expect(formatDateTime(d.getTime())).toBe("2026-08-31 09:05:03")
   })
 })
 
 describe("shortPath", () => {
-  it("/Users/<name> 折叠为 ~", () => {
+  it("folds /Users/<name> to ~", () => {
     expect(shortPath("/Users/wuguofeng/code/tailr")).toBe("~/code/tailr")
   })
 
-  it("预算内原样返回", () => {
+  it("returns as-is within budget", () => {
     expect(shortPath("/tmp", 46)).toBe("/tmp")
   })
 
-  it("超长时从头丢段保尾段，前缀 …/", () => {
+  it("when overlong, drops segments from the front keeping the tail, with the …/ prefix", () => {
     const long = "/Users/wuguofeng/workspace/code/lab/tencent-rtc/tencent-im-web-voice-demo"
     const out = shortPath(long, 46)
     expect(out.startsWith("…/")).toBe(true)
@@ -53,7 +53,7 @@ describe("shortPath", () => {
     expect(out.length).toBeLessThanOrEqual(46)
   })
 
-  it("单段超预算时整段保留（交由 CSS 截断兜底）", () => {
+  it("a single segment over budget is kept whole (left to CSS truncation as the fallback)", () => {
     const seg = `/Users/x/${"a".repeat(60)}`
     expect(shortPath(seg, 46)).toBe(`…/${"a".repeat(60)}`)
   })

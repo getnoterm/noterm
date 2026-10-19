@@ -7,7 +7,8 @@ import {
   updateAllBatch,
 } from "@/lib/updateAll"
 
-/** 批量更新纯逻辑的条目构造（与 CliToolsPane.spec 的 entry 同构，此处零依赖组件） */
+/** Entry builder for the batch-update pure logic (isomorphic to
+ * CliToolsPane.spec's entry; zero component dependencies here) */
 function entry(
   partial: { tool?: Partial<CliTool> } & Partial<Omit<CliEntry, "tool">> = {},
 ): CliEntry {
@@ -30,32 +31,32 @@ function entry(
   } as CliEntry
 }
 
-describe("updateAllBatch（可更新集计算）", () => {
-  it("只收 update_available 且有升级通道的条目，保持清单顺序", () => {
+describe("updateAllBatch (updatable-set computation)", () => {
+  it("collects only update_available entries with an upgrade channel, preserving list order", () => {
     const tools = [
-      entry(), // npm + update_available → 收
-      entry({ status: "up_to_date", tool: { key: "npm:a:a", name: "a" } }), // 非可更新 → 不收
+      entry(), // npm + update_available → collected
+      entry({ status: "up_to_date", tool: { key: "npm:a:a", name: "a" } }), // not updatable → not collected
       entry({
         tool: { key: "bin:dws:dws", name: "dws", source: "standalone", package: undefined },
-      }), // 独立无通道 → 不收
+      }), // standalone without a channel → not collected
       entry({
         tool: { key: "bin:tman:tman", name: "tman", source: "standalone", package: undefined },
         update_cmd: "tman self update",
-      }), // 自配升级命令 → 收
-      entry({ tool: { key: "brew:gh:gh", name: "gh", source: "homebrew", package: "gh" } }), // brew → 收
+      }), // self-configured update command → collected
+      entry({ tool: { key: "brew:gh:gh", name: "gh", source: "homebrew", package: "gh" } }), // brew → collected
     ]
     expect(updateAllBatch(tools).map((e) => e.tool.name)).toEqual(["demo", "tman", "gh"])
   })
 
-  it("缺失条目（cli_missing）不进批量——配置在、本体不在，无可更新", () => {
+  it("missing entries (cli_missing) don't join the batch — config present, binary gone, nothing to update", () => {
     const tools = [entry(), entry({ tool: { key: "npm:gm:gm", name: "gm", cli_missing: true } })]
     expect(updateAllBatch(tools).map((e) => e.tool.name)).toEqual(["demo"])
     expect(canUpdateEntry(tools[1])).toBe(false)
   })
 })
 
-describe("runUpdateAllSerial（串行推进）", () => {
-  it("逐个串行：前一个落地才发下一个；onProgress 按下标推进", async () => {
+describe("runUpdateAllSerial (serial advancement)", () => {
+  it("serial one at a time: the next starts only after the previous lands; onProgress advances by index", async () => {
     const items = [
       { key: "k1", name: "a", version: "1.0.0" },
       { key: "k2", name: "b", version: "2.0.0" },
@@ -78,7 +79,9 @@ describe("runUpdateAllSerial（串行推进）", () => {
       (i) => progress.push(i),
     )
     await vi.waitFor(() => expect(order).toEqual(["k1"]))
-    // k1 在途：后续不并发发起（前端不并发是第一道，引擎同源队列是第二道）
+    // k1 in flight: nothing else fires concurrently (frontend
+    // non-concurrency is the first line, the engine's same-origin queue the
+    // second)
     expect(order).toHaveLength(1)
     expect(progress).toEqual([0])
     release()
@@ -87,7 +90,7 @@ describe("runUpdateAllSerial（串行推进）", () => {
     expect(progress).toEqual([0, 1, 2])
   })
 
-  it("单个失败不阻塞后续；from→to 从动作后读回；失败结局带原因不带 to", async () => {
+  it("a single failure doesn't block the rest; from→to read back after the action; failure outcomes carry a reason but no to", async () => {
     const items = [
       { key: "k1", name: "a", version: "1.0.0" },
       { key: "k2", name: "b", version: "2.0.0" },
@@ -103,7 +106,7 @@ describe("runUpdateAllSerial（串行推进）", () => {
     ])
   })
 
-  it("toUpdateAllItem 快照确认时刻的 key/名/版本（from 的来源）", () => {
+  it("toUpdateAllItem snapshots key/name/version at confirmation time (the source of from)", () => {
     expect(toUpdateAllItem(entry())).toEqual({
       key: "npm:demo:demo",
       name: "demo",

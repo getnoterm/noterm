@@ -21,50 +21,58 @@ import type { ServiceStatus } from "@/lib/types"
 const search = defineModel<string>("search", { default: "" })
 
 const props = defineProps<{
-  /** 详情页模式：头部出返回键，标题块换条目名（v6 动作归位后 TitleBar 详情态
-   *  只留记录级管理：置顶（工具域）+ ⋯ 菜单；对象级高频动作在页头动作行） */
+  /** Detail mode: the header shows a back button and the title block swaps
+   *  in the item name (the TitleBar detail state keeps only record-level
+   *  management: pin (tools domain) + the ⋯ menu; high-frequency
+   *  object-level actions live in the detail header action row) */
   detailTitle?: string | null
-  /** 项目详情页签（Info/Logs 驻 TitleBar，2026-10-11 裁定：页头只留对象级
-   *  动作；受控——状态归 App，与 ServiceDetail 的 tab prop 同源） */
+  /** Project detail tabs (Info/Logs live in the TitleBar; the header keeps
+   *  only object-level actions; controlled — state owned by App, same
+   *  source as ServiceDetail's tab prop) */
   detailTab?: "info" | "logs" | null
-  /** 详情项目当前状态（区分项目详情态与工具详情态的分支依据） */
+  /** Detail project's current status (the branch condition between project and tool detail states) */
   detailStatus?: ServiceStatus | null
-  /** 是否有项目（无项目时更多菜单禁用） */
+  /** Whether any projects exist (the more menu is disabled when none) */
   hasProjects: boolean
-  /** 全部项目都在运行（更多菜单据此二选一显示 Stop all / Start all） */
+  /** All projects running (the more menu picks between Stop all / Start all based on this) */
   allRunning?: boolean
-  /** 画廊视图形态：卡片网格 / 列表行 */
+  /** Gallery view form: card grid / list rows */
   viewForm: "card" | "list"
-  /** 批量启停执行中：操作区显示 spinner */
+  /** Batch start/stop in flight: the action area shows a spinner */
   batching?: boolean
-  /** 批量执行进度：逐项播报"正在启动 2/5" */
+  /** Batch progress: per-item announcements like "starting 2/5" */
   batchProgress?: { done: number; total: number; verb: "start" | "stop" } | null
-  /** 内容域语境：projects 隐藏「检查全部更新」显示「＋」；tools 为
-      清单域动作（⟳ 检查全部更新） */
+  /** Content domain context: projects hides "check all updates" and shows
+      "＋"; tools gets the list-domain action (⟳ check all updates) */
   contextDomain?: ContextDomain
-  /** CLI 最新版检查进行中（tools 域 ⟳ 按钮的 spinner；事件回流清零） */
+  /** CLI latest-version check in flight (spinner on the tools ⟳ button; cleared when the event flows back) */
   cliChecking?: boolean
-  /** CLI 工具详情语境（tools 域详情态，v6 收敛后只喂 ⋯ 菜单与置顶钮）：
-   *  高频动作（更新/检查）在页头动作行；2026-09-29 频率归位对调后 Finder
-   *  收进 ⋯ 菜单（工具域低频），此处只剩低频/破坏性项的条件 */
+  /** CLI tool detail context (tools-domain detail state; feeds only the ⋯
+   *  menu and the pin button): high-frequency actions (update/check) live
+   *  in the header action row; Finder is tucked into the ⋯ menu
+   *  (low-frequency in the tools domain), leaving only the conditions for
+   *  low-frequency/destructive items here */
   cliDetail?: {
     name: string
     ignored: boolean
     pinned: boolean
-    /** 有二进制路径 → 「在终端中打开」可用（pending 存根无路径） */
+    /** Has a binary path → "Open in Terminal" is available (pending stubs have no path) */
     canTerminal: boolean
-    /** 有二进制路径 → 「在 Finder 中显示」可用（2026-09-29 频率归位对调：
-     *  工具域 Finder 低频，自动作行收进 ⋯ 菜单） */
+    /** Has a binary path → "Reveal in Finder" is available (Finder is
+     *  low-frequency in the tools domain, so it's kept in the ⋯ menu rather
+     *  than the action row) */
     canReveal: boolean
-    /** 注册表/仓库页可打开 → 「注册表页面」可用 */
+    /** Registry/repo page openable → "Registry page" is available */
     canRegistry: boolean
-    /** 来源支持卸载 → ⋯ 菜单出「卸载…」（两步确认的第二步在页面弹确认框） */
+    /** Source supports uninstall → the ⋯ menu shows "Uninstall…" (step two of the two-step confirmation is the page's confirm dialog) */
     canUninstall: boolean
-    /** 独立工具可删（Standalone/Unknown 且无包语义——引擎侧资格镜像）→ ⋯
-     *  菜单出「删除工具…」（废纸篓语义，两步确认同卸载） */
+    /** Standalone tool is removable (Standalone/Unknown with no package
+     *  semantics — mirrors the engine-side eligibility) → the ⋯ menu shows
+     *  "Remove Tool…" (Trash semantics, two-step confirmation like
+     *  uninstall) */
     canRemove: boolean
-    /** Agent 标记态（2026-09-28 评审 P1-2）：none → 「标记为 Agent」；
-     *  auto（自动识别）→ 「标记为普通工具」；manual → 「恢复自动识别」 */
+    /** Agent mark state: none → "Mark as Agent"; auto (auto-detected) →
+     *  "Mark as regular tool"; manual → "Restore auto-detection" */
     agentState?: "none" | "auto" | "manual"
   } | null
 }>()
@@ -79,12 +87,12 @@ const emit = defineEmits<{
   stopAll: []
   openSettings: []
   setViewForm: [form: "card" | "list"]
-  /** 项目详情 ⋯：在默认终端中打开项目工作目录 */
+  /** Project detail ⋯: open the project working directory in the default terminal */
   openDetailTerminal: []
-  /** 项目详情 ⋯：在 Finder 中显示（2026-10-11 自页头动作行归位菜单） */
+  /** Project detail ⋯: reveal in Finder (in the menu rather than the header action row) */
   revealDetail: []
   deleteDetail: []
-  /** 项目详情页签切换（Info/Logs） */
+  /** Project detail tab switch (Info/Logs) */
   setDetailTab: [tab: "info" | "logs"]
   checkCliUpdates: []
   cliDetailAction: [
@@ -101,16 +109,18 @@ const emit = defineEmits<{
       | "clearKind",
   ]
   rescanCli: []
-  /** 分段控制切域（项目 / 工具） */
+  /** Segmented-control domain switch (projects / tools) */
   switchDomain: [domain: ContextDomain]
 }>()
 
-/** 内容域（两段分段控制的序 = DOM 序） */
+/** Content domains (the segmented control's order = DOM order) */
 export type ContextDomain = "projects" | "tools"
 const DOMAINS: readonly ContextDomain[] = ["projects", "tools"] as const
 
-/** 分段控制 ←/→ 键盘模型（macOS 惯例）：方向键在段间移动并激活（夹取，
- *  不回绕）。焦点跟到目标段按钮（段按钮常驻 DOM，无需等渲染） */
+/** Segmented control ←/→ keyboard model (macOS convention): arrows move
+ *  between segments and activate (clamped, no wrap-around). Focus follows
+ *  to the target segment button (segment buttons stay in the DOM, no
+ *  render wait needed) */
 function onDomainKeydown(e: KeyboardEvent) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return
   e.preventDefault()
@@ -123,18 +133,21 @@ function onDomainKeydown(e: KeyboardEvent) {
   group.querySelector<HTMLButtonElement>(`[data-domain="${next}"]`)?.focus()
 }
 
-// ---------- 原生菜单（macOS NSMenu：系统渲染、vibrancy、键盘导航白送） ----------
+// ---------- Native menus (macOS NSMenu: system rendering, vibrancy, keyboard navigation for free) ----------
 
-/** 按钮锚点：菜单出现在按钮下方 8px、左缘对齐按钮左缘 −8px（对齐备忘录）。
- *  muda 的坐标参照系就是 WebView 视图左上角（内部自行换算 y 翻转与屏幕回收），
- *  所以页面 CSS 坐标直接可用——不能再叠加窗口屏幕位置（会整体偏移一个原点）。
- *  越出屏幕右缘时 AppKit 自动回收，无需自己算翻转。 */
+/** Button anchor: the menu appears 8px below the button, left edge aligned
+ *  with the button's left −8px (matching Notes). muda's coordinate frame is
+ *  the WebView view's top-left corner (it converts the y flip and screen
+ *  clamping internally), so page CSS coordinates work directly — never add
+ *  the window's screen position on top (it would offset everything by one
+ *  origin). AppKit clamps automatically when overflowing the right screen
+ *  edge; no need to compute the flip ourselves. */
 function anchorFor(e: MouseEvent) {
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
   return new LogicalPosition(rect.left - 8, rect.bottom + 8)
 }
 
-/** ＋ 新建：空白表单 / 打开已有项目（走拖拽同款自动检测流程） */
+/** ＋ New: blank form / open existing project (same auto-detect pipeline as drag-and-drop) */
 async function showCreateMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
@@ -149,10 +162,12 @@ async function showCreateMenu(e: MouseEvent) {
   )
 }
 
-/** ⋯ 更多：域感知。项目域 = 视图/设置/批量启停（全跑 → Stop all）；
- *  工具域 = 视图/设置/重新扫描——批量启停是项目语义，清单域没有
- *  "启动"概念（2026-09-21 验收：工具域菜单里出现"全部启动"）。
- *  视图项的快捷键随当前形态标注目标视图（⌘1 画廊 / ⌘2 列表） */
+/** ⋯ More: domain-aware. Projects = view/settings/batch start-stop (all
+ *  running → Stop all); tools = view/settings/rescan — batch start-stop is
+ *  project semantics, the list domain has no notion of "start" (an
+ *  acceptance round once caught "Start all" in the tools menu). The view
+ *  item's shortcut labels the target view per the current form (⌘1 gallery
+ *  / ⌘2 list) */
 async function showMoreMenu(e: MouseEvent) {
   const items: NativeMenuEntry[] =
     props.contextDomain === "tools"
@@ -193,14 +208,19 @@ async function showMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 工具详情态 ⋯ 更多（2026-09-29 v6 收敛；同日 Finder 频率归位对调）：对象级
- *  高频（更新/检查）在页头动作行，菜单只收低频/破坏性/因状态而异——在终端
- *  中打开 / 在 Finder 中显示（工具域低频排查动作，2026-09-29 自动作行收
- *  回菜单——与项目域对调）/ 注册表页面 / 忽略更新检查（↔取消忽略）/
- *  Agent 标记（三态各一项）/ 卸载… / 删除工具…（独立工具，废纸篓语义；
- *  两个破坏性动作均两步确认，第一步意图在此、页面弹确认框；路径复制走
- *  鼠标框选不设菜单项——2026-10-12 一键复制全局退役）。Agent 标记按当前
- *  条目态条件出一项（2026-09-28 评审 P1-2）：与清单右键同一写入口 */
+/** Tool detail ⋯ More: high-frequency object-level actions (update/check)
+ *  live in the header action row; the menu collects only
+ *  low-frequency/destructive/state-dependent items — open in terminal /
+ *  reveal in Finder (low-frequency triage actions in the tools domain, kept
+ *  in the menu rather than the action row — the mirror of the projects
+ *  domain) / registry page / ignore update checks (↔ unignore) / Agent
+ *  mark (one item per state) / Uninstall… / Remove Tool… (standalone
+ *  tools, Trash semantics; both destructive actions use two-step
+ *  confirmation — the intent here is step one, the page pops the confirm
+ *  dialog; path copying goes through mouse selection and has no menu item —
+ *  one-click copy was retired globally). The Agent mark item is chosen
+ *  conditionally by the entry's current state: same write path as the list
+ *  context menu */
 async function showCliDetailMoreMenu(e: MouseEvent) {
   const d = props.cliDetail
   const items: NativeMenuEntry[] = [
@@ -229,7 +249,7 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
       label: t((d?.ignored ?? false) ? "cli.unignoreUpdates" : "cli.ignoreUpdates"),
     },
   ]
-  // Agent 标记（cli-user.json kind；终局覆盖扫描识别）
+  // Agent mark (cli-user.json kind; the final override over scan detection)
   if (d) {
     const kindItem: NativeMenuEntry =
       d.agentState === "manual"
@@ -245,17 +265,21 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
       { type: "item", id: "uninstall", label: t("cli.uninstallMenu") },
     )
   }
-  // 独立工具删除（P1 循环 C）：与卸载互斥的破坏性动作（资格条件天然不相交
-  // ——可卸载 = 有包语义来源；可删 = Standalone/Unknown 且无包语义），沉底；
-  // 两步确认的第二步在页面弹确认框。红字形制受原生 NSMenu（tauri Menu API）
-  // 不支持——与项目域「删除…」同款纯文字，形制差异由确认框 danger 承担
+  // Standalone tool removal: a destructive action mutually exclusive with
+  // uninstall (the eligibility conditions are naturally disjoint —
+  // uninstallable = has a package-backed source; removable = Standalone/
+  // Unknown with no package semantics), placed last; step two of the
+  // two-step confirmation is the page's confirm dialog. Red text isn't
+  // supported by the native NSMenu (tauri Menu API) — plain text like the
+  // projects domain's "Delete…", with the danger carried by the
+  // confirmation dialog
   if (d?.canRemove) {
     items.push({ type: "separator" }, { type: "item", id: "remove", label: t("cli.removeMenu") })
   }
   await popupNativeMenu(
     items,
     (id) => {
-      // 回调签名是宽 string；窄化到 emit 的联合类型
+      // The callback signature is a wide string; narrow it to the emit union type
       emit(
         "cliDetailAction",
         id as
@@ -275,9 +299,10 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 项目详情态 ⋯ 更多（2026-09-29 v6 收敛；Finder 2026-10-12 自页头动作行
- *  归位菜单）：菜单收低频/破坏性——终端打开 / 在 Finder 中显示 / 编辑配置 /
- *  删除…（路径复制走鼠标框选不设菜单项，与工具域对称——§3.1） */
+/** Project detail ⋯ More: the menu collects low-frequency/destructive items —
+ *  open in terminal / reveal in Finder / edit config / Delete… (path
+ *  copying goes through mouse selection and has no menu item, symmetric
+ *  with the tools domain — UI-RULES §3.1) */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
@@ -298,16 +323,19 @@ async function showDetailMoreMenu(e: MouseEvent) {
   )
 }
 
-/** 工具条按钮点击后交还焦点：WKWebView 里鼠标点击会留焦点在按钮上，此后
- *  焦点被弹层/窗口带走、再经 Esc（键盘路径）还回来时 :focus-visible 会误判
- *  为键盘来源，给鼠标点的按钮挂上蓝色焦点环。e.detail=0 是键盘 Enter 激活的
- *  合成 click——那才是真键盘来源，不能抢（与 ProjectListRow.runAction 同款坑） */
+/** Return focus after a toolbar button click: in WKWebView a mouse click
+ *  leaves focus on the button; once an overlay/window takes it away and Esc
+ *  (the keyboard path) gives it back, :focus-visible misjudges the origin
+ *  as keyboard and hangs a blue focus ring on the mouse-clicked button.
+ *  e.detail=0 marks the synthetic click from keyboard Enter — that's the
+ *  genuine keyboard origin and must not be stolen (same pitfall as
+ *  ProjectListRow.runAction) */
 function onToolbarClick(e: MouseEvent) {
   if (e.detail === 0) return
   ;(e.target as HTMLElement).closest("button")?.blur()
 }
 
-// 搜索框：清除按钮 + Esc 清空；⌘F 由 App 经 focusSearch 聚焦
+// Search box: clear button + Esc to empty; ⌘F focuses it from App via focusSearch
 const searchInput = ref<HTMLInputElement | null>(null)
 
 function clearSearch() {
@@ -319,8 +347,10 @@ defineExpose({
   focusSearch: () => searchInput.value?.focus(),
 })
 
-// 搜索框失焦兜底：工具条是 data-tauri-drag-region，点击被原生层接管做窗口拖动，
-// webview 的默认失焦被吞——捕获段全局 pointerdown，点在搜索容器外就主动 blur。
+// Search box blur fallback: the toolbar is a data-tauri-drag-region, clicks
+// are taken over by the native layer for window dragging, and the webview's
+// default blur is swallowed — a capture-phase global pointerdown blurs
+// proactively when the click lands outside the search container.
 const searchBoxRef = ref<HTMLElement | null>(null)
 
 function onDocPointerdownBlur(e: Event) {
@@ -339,15 +369,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- 全宽工具条整体提为一个 VT 图层（v5：toolbar 通条，两态等高等底色）。
-       铁律：两态切换的元素一律瞬时落位，禁止携带 CSS/Vue 过渡——
-       View Transition 期间真实 DOM 被快照覆盖，在途过渡不可见，还会让
-       新快照截到过渡起点，揭幕瞬间硬切（pop 的根因）。动画全交给快照。
-       注意：view-transition-name 会让本容器成为独立 stacking context，
-       层级必须由本容器自己扛（relative z-40）。 -->
+  <!-- The full-width toolbar is lifted into one VT layer (both states share
+       height and background). Iron rule: elements that switch between the
+       two states must land instantly, carrying no CSS/Vue transitions —
+       during a View Transition the real DOM is covered by snapshots, in-flight
+       transitions are invisible, and they also make the new snapshot capture
+       the transition's start state, causing a hard cut at the reveal (the
+       root cause of the pop). All animation belongs to the snapshots.
+       Note: view-transition-name makes this container its own stacking
+       context; it must carry its own z-order (relative z-40). -->
   <div class="vt-header relative z-40">
-    <!-- 通条工具行（v5 project-list.html）：红绿灯悬左上（16..68，pl-80 让位），
-         侧栏开关紧随；（详情态）返回键；右侧动作/搜索保持现状 -->
+    <!-- Full-width toolbar row (project-list.html): traffic lights hang at
+         the top left (16..68, pl-80 yields), the sidebar toggle right after;
+         (detail state) the back button; right-side actions/search stay put -->
     <header
       data-tauri-drag-region="deep"
       class="relative z-40 flex h-[52px] shrink-0 items-center gap-1 border-b-[0.5px] pr-4 pl-[80px]"
@@ -358,8 +392,10 @@ onBeforeUnmount(() => {
       "
       @click="onToolbarClick"
     >
-      <!-- 工具栏区域模型：画廊态唯一 Tab 停靠点是搜索框（⌘F 同落点），
-           其余按钮 tabindex=-1（点击照常可用）——Tab 只切区域不进元素 -->
+      <!-- Toolbar region model: in gallery state the only Tab stop is the
+           search box (⌘F lands there too); the other buttons are
+           tabindex=-1 (clicks still work) — Tab switches regions, never
+           enters elements -->
       <button
         type="button"
         class="icon-btn"
@@ -371,8 +407,9 @@ onBeforeUnmount(() => {
         <PanelLeft class="h-4 w-4" />
       </button>
 
-      <!-- 返回键固定位（w-7 = icon-btn 宽）：详情态出返回键，画廊态留空——
-           分段控制与右区动作不随态跳位（2026-09-21 验收定案） -->
+      <!-- Fixed back-button slot (w-7 = icon-btn width): the detail state
+           shows the back button, the gallery state leaves it empty — the
+           segmented control and right-side actions never jump with state -->
       <div class="flex w-7 shrink-0 justify-center">
         <button
           v-if="detailTitle"
@@ -387,12 +424,16 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 域切换分段控制（常驻左区，详情态也可直接切域：切走即收详情）。
-           图标语义与侧栏一致（Folder=项目，Wrench=工具）；激活段白底浮起，
-           切换时滑块平移（全局缓动 --ease-smooth，位移 = 段序×30px）。
-           提示随工具栏约定走 :title（附 ⌘P/⌘T 快捷键提示，App 全局 keydown
-           的镜像）。键盘模型（macOS 分段控制惯例）：Tab 进组、←/→ 移动并
-           激活——这是进入工具域的唯一键盘入口 -->
+      <!-- Domain-switch segmented control (permanent left area; in detail
+           state it can still switch domains directly: switching away closes
+           the detail). Icon semantics match the sidebar (Folder=projects,
+           Wrench=tools); the active segment floats on white, and the thumb
+           translates on switch (global easing --ease-smooth, offset =
+           segment index ×30px). Hints follow the toolbar convention via
+           :title (with ⌘P/⌘T shortcut hints, mirroring App's global
+           keydown). Keyboard model (macOS segmented-control convention):
+           Tab enters the group, ←/→ moves and activates — this is the only
+           keyboard entry into the tools domain -->
       <div
         class="relative flex h-8 shrink-0 items-center gap-0.5 rounded-[8px] bg-fill p-[2px]"
         role="group"
@@ -435,7 +476,7 @@ onBeforeUnmount(() => {
 
       <div class="min-w-4 flex-1" data-tauri-drag-region />
 
-      <!-- 批量启停执行中：可见进度反馈（spinner + 逐项计数） -->
+      <!-- Batch start/stop in flight: visible progress feedback (spinner + per-item count) -->
       <div v-if="batching" class="flex shrink-0 items-center gap-1.5 pr-1">
         <Loader2 class="h-4 w-4 shrink-0 animate-spin text-ink-muted" />
         <span v-if="batchProgress" class="text-[11px] whitespace-nowrap text-ink-secondary">
@@ -448,11 +489,14 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <!-- 项目详情态：Info/Logs 页签驻 TitleBar（2026-10-11 裁定，对齐原型
-           工具栏位次——页头只留对象级动作）+ ⋯（Finder/终端/编辑/删除…）。
-           页签复用 SegGroup（tablist 模式）：滑块动效/键盘模型与全部分段
-           控件同语言（自绘按钮此前无滑块，切页签是硬切——2026-10-11 验收）。
-           cliDetail 态无页签，只 ⋯，走下方分支 -->
+      <!-- Project detail state: Info/Logs tabs live in the TitleBar
+           (matching the prototype's toolbar placement — the header keeps
+           only object-level actions) + ⋯ (Finder/terminal/edit/delete…).
+           The tabs reuse SegGroup (tablist mode): the thumb animation and
+           keyboard model speak the same language as every segmented control
+           (hand-drawn buttons had no thumb and switching tabs was a hard
+           cut). The cliDetail state has no tabs, just ⋯, via the branch
+           below -->
       <div v-if="detailTitle && detailStatus" class="flex shrink-0 items-center gap-2">
         <SegGroup
           :model-value="detailTab ?? 'info'"
@@ -469,8 +513,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 工具详情态（v6 收敛）：记录级管理 = 置顶外线 + ⋯（终端/注册表/忽略/
-           Agent 标记/卸载…）；更新/检查/Finder 已迁页头动作行 -->
+      <!-- Tool detail state: record-level management = pin outlined + ⋯
+           (terminal/registry/ignore/Agent mark/uninstall…); update/check/
+           Finder have moved to the header action row -->
       <div v-else-if="detailTitle && cliDetail" class="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
@@ -485,8 +530,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 画廊态：＋新建 / ···更多（视图/设置/批量启停收在菜单）；
-           工具域语境：＋ 让位给「检查全部更新」（联网显式入口） -->
+      <!-- Gallery state: ＋ new / ··· more (view/settings/batch start-stop
+           tucked into the menu); tools-domain context: ＋ yields to "check
+           all updates" (an explicit networked entry) -->
       <div v-if="!detailTitle" class="flex shrink-0 items-center gap-0.5">
         <button
           v-if="contextDomain === 'projects'"
@@ -522,8 +568,10 @@ onBeforeUnmount(() => {
           <MoreHorizontal class="h-4 w-4" />
         </button>
 
-        <!-- 搜索（画廊态）：失焦灰底凹陷轨道，聚焦浮起白底 + accent 外圈
-             （与 .field-input 聚焦态同语言：边框透明避免双线） -->
+        <!-- Search (gallery state): recessed gray track when unfocused,
+             lifts to white + accent halo on focus (same language as
+             .field-input's focus state: the border goes transparent to
+             avoid double lines) -->
         <div
           ref="searchBoxRef"
           class="ml-1.5 flex h-[28px] w-[180px] items-center gap-1.5 rounded-[6px] border-[0.5px] border-hairline bg-fill px-2.5 transition-colors focus-within:border-transparent focus-within:bg-card-bg focus-within:shadow-[0_0_0_2px_var(--nt-accent)]"
@@ -544,7 +592,7 @@ onBeforeUnmount(() => {
             class="w-full border-none bg-transparent py-1 text-[12.5px] leading-none text-ink outline-none placeholder:text-ink-muted"
             @keydown.esc.prevent="clearSearch"
           />
-          <!-- 清除按钮：有输入时出现，不留死胡同；Tab 不停靠（区域模型，点击照常） -->
+          <!-- Clear button: appears when there's input, no dead ends; not a Tab stop (region model, clicks still work) -->
           <button
             v-if="search"
             type="button"

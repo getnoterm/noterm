@@ -1,8 +1,11 @@
-//! CLI 域持久化：cache（可全量重建）与 user（人工层，永不重建）两个独立文件。
+//! CLI-domain persistence: two separate files — cache (fully rebuildable)
+//! and user (the manual layer, never rebuilt).
 //!
-//! 分离的理由：扫描结果全部可再生，人工标注是唯一需要保护的状态——
-//! 两个文件分开，"删 cache 重扫"永远是安全操作。写入走 tmp + rename，
-//! 与引擎 projects.json 同一防半档策略。
+//! Why the split: scan results are entirely regenerable, while manual
+//! annotations are the only state that needs protection — with the two files
+//! apart, "delete cache and rescan" is always a safe operation. Writes go
+//! through tmp + rename, the same torn-file protection as the engine's
+//! projects.json.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -11,8 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{CliTool, CliUserEntry};
 
-/// 当前存档 schema 版本。加载侧校验：不认识的版本走 [`quarantine`] 隔离
-/// 后降级为空——不做跨版本静默混读（字段恰好兼容时语义漂移无告警）。
+/// Current archive schema version. Checked on load: unrecognized versions go
+/// through [`quarantine`] and degrade to empty — no silent cross-version
+/// mixed reads (when fields happen to stay compatible, semantic drift would
+/// go unreported).
 pub(crate) const FILE_VERSION: u32 = 1;
 
 /// cli-cache.json
@@ -29,24 +34,28 @@ pub struct CliUserFile {
     pub entries: std::collections::HashMap<String, CliUserEntry>,
 }
 
-/// cli-action-logs.json（2026-10-05：动作输出留档落盘，终态时机写入；
-/// 可再生数据——坏档隔离即可，不设"永不重建"约束）
+/// cli-action-logs.json: persisted action output, written at terminal-state
+/// moments; regenerable data — quarantining a corrupt file is enough, no
+/// "never rebuild" constraint
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CliActionLogsFile {
     pub version: u32,
     pub logs: std::collections::HashMap<String, super::CliActionLog>,
 }
 
-/// 坏档/未知版本隔离：改名 `<原名>.corrupt` 保留现场（尽力而为，失败
-/// 忽略——隔离失败不该阻断"降级为空继续服务"）。对齐 projects.json 的
-/// .bak 精神：先保住数据再降级，静默覆盖等于永久丢失（user 层是
-/// "永不重建"的人工标注）。
+/// Quarantine for corrupt files / unknown versions: renamed to
+/// `<original>.corrupt` to preserve the scene (best effort, failures ignored
+/// — a failed quarantine must not block "degrade to empty and keep
+/// serving"). Aligned with the .bak spirit of projects.json: save the data
+/// before degrading; silently overwriting it means permanent loss (the user
+/// layer holds "never rebuilt" manual annotations).
 pub(crate) fn quarantine(path: &Path) {
     let _ = std::fs::rename(path, path.with_extension("json.corrupt"));
 }
 
-/// tmp + rename 原子写（serialize 失败/IO 失败都只返回 Err，不 panic——
-/// CLI 域持久化失败不该拖垮任何主流程）
+/// Atomic tmp + rename write (serialize failure / IO failure both just
+/// return Err, never panic — a CLI-domain persistence failure must not take
+/// down any main flow)
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|e| std::io::Error::other(format!("序列化失败: {e}")))?;
@@ -136,7 +145,7 @@ mod tests {
             Some("GitHub CLI")
         );
         assert!(user2.entries["brew:gh:gh"].pinned);
-        // tmp 文件不残留
+        // No tmp file left behind
         assert!(!dir.join("cli-cache.json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -145,13 +154,18 @@ mod tests {
     fn user_file_skips_empty_defaults() {
         let entry = CliUserEntry::default();
         let json = serde_json::to_string(&entry).unwrap();
-        assert_eq!(json, "{}", "全默认条目序列化为空对象，存档不膨胀");
+        assert_eq!(
+            json, "{}",
+            "all-default entry serializes to an empty object, archive stays lean"
+        );
     }
 
-    /// 旧档兼容（2026-09-29 used_by 形状升级）：P1 循环 B 修复前的
-    /// cli-cache.json 里 used_by 是纯名字符串数组——untagged 反序列化收进
-    /// Name 形态（id 未知，跳转按名兜底），不拒档不丢数据；同批也能混读
-    /// 新旧两种元素形态（additive）
+    /// Legacy-archive compatibility for the used_by shape upgrade: old
+    /// cli-cache.json files store used_by as a plain array of name strings —
+    /// untagged deserialization takes them into the Name variant (id unknown,
+    /// navigation falls back by name), neither rejecting the file nor losing
+    /// data; old and new element shapes can also be mixed in one array
+    /// (additive)
     #[test]
     fn cache_loads_legacy_string_used_by() {
         let json = r#"{
@@ -175,7 +189,7 @@ mod tests {
                     name: "新档项目".into()
                 },
             ]),
-            "旧名字符串进 Name 形态、新对象进 Project 形态，同批混读"
+            "legacy name strings land in the Name variant, new objects in Project, mixed in one batch"
         );
         assert_eq!(
             cache.tools[0].used_by.as_deref().unwrap()[0].name(),

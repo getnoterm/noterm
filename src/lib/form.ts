@@ -1,7 +1,7 @@
 import type { MessageKey } from "@/lib/i18n"
 import type { NewProjectInput, RestartPolicy } from "./types"
 
-/** 表单里环境变量以 "KEY=VALUE" 逐行填写，这里解析为 Record */
+/** Env vars are entered line by line as "KEY=VALUE" in the form; parse them into a Record here */
 export function parseEnvLines(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const line of raw.split("\n")) {
@@ -16,7 +16,8 @@ export function parseEnvLines(raw: string): Record<string, string> {
   return out
 }
 
-/** 标签按逗号（中英文）/ 顿号分隔，去空白与重复 */
+/** Tags are separated by commas (ASCII or full-width) or the enumeration
+ *  comma; trimmed and deduplicated */
 export function parseTags(raw: string): string[] {
   const seen = new Set<string>()
   for (const part of raw.split(/[,，、]/)) {
@@ -26,13 +27,17 @@ export function parseTags(raw: string): string[] {
   return [...seen]
 }
 
-/** 校验结果：error 为 i18n 文案键（调用方经 t() 渲染，保持本模块无 UI 依赖） */
+/** Validation result: error is an i18n message key (the caller renders it
+ *  via t(), keeping this module free of UI dependencies) */
 export type FormValidation = { error: MessageKey } | { input: NewProjectInput }
 
-/** 校验新建项目表单，返回错误键或解析后的输入。tags 已由 TagInput 在提交时
- * 切分规整（parseTags 语义），这里只透传；openWith 档位映射 url/url_auto/
- * no_ui——auto 档 form.url 是预填保留的已学入口（url_auto=true 继续跟踪新
- * 端口），url 档手填（永不覆盖），none 档整档无访问语义 */
+/** Validate the new-project form, returning an error key or the parsed
+ * input. tags are already split and normalized by TagInput at submit time
+ * (parseTags semantics) and merely passed through; the openWith tier maps
+ * to url/url_auto/no_ui — in the auto tier form.url is the pre-filled
+ * learned entry kept in place (url_auto=true keeps tracking new ports), the
+ * url tier is hand-entered (never overwritten), and the none tier carries
+ * no access semantics at all */
 export function validateForm(form: {
   name: string
   note: string

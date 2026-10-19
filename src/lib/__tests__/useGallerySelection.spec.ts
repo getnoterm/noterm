@@ -8,7 +8,7 @@ function setup(ids: string[] = IDS) {
 }
 
 describe("useGallerySelection", () => {
-  it("Cmd 点选增减成员并移动锚点", () => {
+  it("Cmd click toggles membership and moves the anchor", () => {
     const s = setup()
     s.toggleSelect("a")
     s.toggleSelect("b")
@@ -17,24 +17,24 @@ describe("useGallerySelection", () => {
     expect(s.selectedIds.value).toEqual(["b"])
   })
 
-  it("Shift 点选取锚点到当前项的连续范围；锚点随每次范围选中移动", () => {
+  it("Shift click takes the contiguous range from the anchor to the clicked item; the anchor moves with each range selection", () => {
     const s = setup()
-    s.toggleSelect("a") // 锚点 a
+    s.toggleSelect("a") // anchor a
     s.rangeSelectTo("c")
     expect(s.selectedIds.value).toEqual(["a", "b", "c"])
-    // 锚点已移到 c：反向范围取 c..b
+    // anchor has moved to c: the reverse range takes c..b
     s.rangeSelectTo("b")
     expect(s.selectedIds.value).toEqual(["b", "c"])
   })
 
-  it("锚点不在当前行序（被筛掉）时退化为单点切换（并入当前选中）", () => {
+  it("an anchor outside the current row order (filtered out) degrades to a single-point toggle (merged into the current selection)", () => {
     const s = setup(["x", "y"])
-    s.toggleSelect("a") // a 已不在可见集合
+    s.toggleSelect("a") // a is no longer in the visible set
     s.rangeSelectTo("y")
     expect(s.selectedIds.value).toEqual(["a", "y"])
   })
 
-  it("selectSingle 游标/选中/锚点一起归位", () => {
+  it("selectSingle settles cursor/selection/anchor together", () => {
     const s = setup()
     s.toggleSelect("a")
     s.toggleSelect("b")
@@ -45,7 +45,7 @@ describe("useGallerySelection", () => {
     expect(s.selectedIds.value).toEqual(["a", "b", "c", "d"])
   })
 
-  it("selectAllRows 全选并落锚点在首项；clearSelection 清空", () => {
+  it("selectAllRows selects all and anchors on the first item; clearSelection empties", () => {
     const s = setup()
     s.selectAllRows()
     expect(s.selectedIds.value).toEqual(IDS)

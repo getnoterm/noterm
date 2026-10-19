@@ -5,9 +5,10 @@ import { t } from "@/lib/i18n"
 import type { LiveDetail, ServiceSnapshot } from "@/lib/types"
 
 /**
- * 详情右栏「访问体检」卡（detail-optimization 原型）：主数值（可访问/无响应/
- * 未运行）+ 次级详情（HTTP 状态 · 延迟 / 失败原因）+ 最近 12 次探活的分段条。
- * 数据由 ServiceDetail 单点轮询 live_detail 注入，组件纯渲染。
+ * "Access check" card in the detail right rail: main value (reachable / no
+ * response / not running) + secondary detail (HTTP status · latency / failure
+ * reason) + a segmented bar of the last 12 probes. Data is injected by
+ * ServiceDetail's single-point live_detail poll; this component only renders.
  */
 
 const props = defineProps<{ snapshot: ServiceSnapshot; live: LiveDetail | null }>()
@@ -22,8 +23,9 @@ const latest = computed(() => {
   return p.length > 0 ? p[p.length - 1] : null
 })
 
-/** 三态主数值：可访问（最近一次 ok）/ 无响应（最近一次失败）/ 未运行；
- *  No UI（无界面服务）整档不出探活（引擎跳过探测），显示未配置 */
+/** Three-state main value: reachable (last probe ok) / no response (last
+ *  probe failed) / not running; No UI services are never probed (the engine
+ *  skips detection) and show "not configured" */
 const main = computed(() => {
   if (noUi.value) {
     return { label: t("detail.noUi"), sub: t("detail.noChecks"), tone: "down" as const }
@@ -47,7 +49,7 @@ const main = computed(() => {
   }
 })
 
-/** 分段着色：ok 绿；HTTP 层失败琥珀（服务在应答）；连接层失败红 */
+/** Segment colors: ok green; HTTP-layer failure amber (the service is answering); connection-layer failure red */
 function segClass(ok: boolean, status?: number): string {
   if (ok) return "bg-status-running"
   return status != null ? "bg-status-warning" : "bg-status-error"
@@ -70,8 +72,10 @@ function segTitle(p: { ok: boolean; status?: number; latency_ms: number; error?:
       {{ t("detail.accessCheck") }}
       <InfoTip :text="t('detail.accessTip')" />
     </h3>
-    <!-- 主数值独占一行；说明区整块落下一行、超长折行（2026-10-12 用户裁定，
-         不截断）——右栏窄卡里内联截断丢信息，折行是诚实的展示 -->
+    <!-- Main value on its own line; the explanation drops to the next line
+         and wraps when long (never truncated) — inline truncation in the
+         narrow right-rail card loses information; wrapping is the honest
+         presentation -->
     <div>
       <span
         class="flex items-center gap-1.5 whitespace-nowrap text-[17px] font-semibold leading-tight"
@@ -102,7 +106,7 @@ function segTitle(p: { ok: boolean; status?: number; latency_ms: number; error?:
         >{{ main.sub }}</span
       >
     </div>
-    <!-- 分段条：每段一次探活（旧→新）；未运行时整条灰轨（诚实的空仪表） -->
+    <!-- Segment bar: one segment per probe (old → new); when not running the whole track is gray (an honest empty gauge) -->
     <div class="mt-3 flex h-[5px] gap-[3px]" role="img" :aria-label="t('detail.accessCheck')">
       <template v-if="segments.length > 0">
         <span

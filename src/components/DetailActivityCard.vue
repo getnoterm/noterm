@@ -5,10 +5,12 @@ import { locale, t } from "@/lib/i18n"
 import type { AuditActor, AuditEvent } from "@/lib/types"
 
 /**
- * 「动态」卡（detail-optimization 原型的 Activity）：谁、什么时候、做了什么。
- * **按用户裁定放在左栏而非原型的通栏**（阅读重心在配置与运行事实，动态是
- * 附录；窄栏下条目折两行：上=时间+来源+动作，下=细节）。来源徽章里
- * api/mcp 是 Agent 通道——蓝底是产品差异化信息，不与 GUI/System 同灰。
+ * "Activity" card: who, when, did what. Lives in the left column rather than
+ * a full-width band (reading weight sits on configuration and runtime facts;
+ * activity is an appendix; in the narrow column entries wrap to two lines:
+ * top = time + source + action, bottom = detail). The api/mcp source badges
+ * are Agent channels — the blue fill is product-differentiating information
+ * and doesn't share the gray of GUI/System.
  */
 
 interface Props {
@@ -26,8 +28,10 @@ const hiddenCount = computed(() =>
   expanded.value ? 0 : Math.max(0, sorted.value.length - COLLAPSED),
 )
 
-/** 日期分组（新→旧）；今天/昨天用人话，其余 MM/DD。Intl 语言随 App
- *  locale ref（computed 内读取，切换语言即重排——zh-CN/en-US 各自惯例） */
+/** Date grouping (new → old); today/yesterday in plain words, the rest as
+ *  MM/DD. Intl language follows the App locale ref (read inside the computed,
+ *  so switching language regroups — zh-CN/en-US each keep their own
+ *  conventions) */
 const groups = computed(() => {
   const out: { label: string; items: AuditEvent[] }[] = []
   const fmt = new Intl.DateTimeFormat(locale.value === "en" ? "en-US" : "zh-CN", {
@@ -53,8 +57,9 @@ const groups = computed(() => {
 })
 
 function timeOf(ts: number): string {
-  // 24 小时制：窄时间列（38px）装不下 en-US 默认 12 小时制的 " PM" 后缀，
-  // 会挤进来源徽章（2026-10-12 用户截图实证）；h23 两语言都紧凑无歧义
+  // 24-hour clock: the narrow time column (38px) can't fit en-US's default
+  // 12-hour " PM" suffix — it would crowd into the source badge (verified by
+  // screenshot); h23 is compact and unambiguous in both languages
   return new Date(ts).toLocaleTimeString(locale.value === "en" ? "en-US" : "zh-CN", {
     hour: "2-digit",
     minute: "2-digit",
@@ -62,7 +67,7 @@ function timeOf(ts: number): string {
   })
 }
 
-/** 来源徽章：gui=界面、system=系统（中性灰）；api/mcp 是 Agent 通道（蓝） */
+/** Source badge: gui=interface, system=system (neutral gray); api/mcp are Agent channels (blue) */
 function sourceOf(actor: AuditActor): { label: string; agent: boolean } {
   switch (actor) {
     case "gui":

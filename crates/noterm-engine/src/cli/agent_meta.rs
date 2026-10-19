@@ -1,35 +1,47 @@
-//! Agent 元数据探测（P1 循环 A）：登录态 + MCP 挂载名单。
+//! Agent metadata probing: login state + MCP mount list.
 //!
-//! **纯本地文件读取**（std::fs + serde_json 解析），零子进程零网络——探测
-//! 对象是各家 Agent 写在家目录的配置/凭据文件，与安装形态无关（npm 装的
-//! `@anthropic-ai/claude-code` 与 curl|sh 落下的裸 bin `claude` 读写同一份
-//! `~/.claude.json`——名录里同一家的一切身份形态共用同一个适配器，见
-//! [`super::agent::meta_kind`] 的映射）。
+//! **Pure local file reads** (std::fs + serde_json parsing), zero
+//! subprocesses, zero network — the probe targets the config/credential
+//! files each agent writes to the home directory, independent of install
+//! shape (npm-installed `@anthropic-ai/claude-code` and the curl|sh bare
+//! bin `claude` read and write the same `~/.claude.json` — every identity
+//! shape of the same agent in the list shares one adapter, see the
+//! mapping in [`super::agent::meta_kind`]).
 //!
-//! 适配器（主流 3 家 + 自举通道）：
-//! - **Claude Code**：登录态 `~/.claude/.credentials.json` 存在即已登录；
-//!   **文件缺失不判未登录**——凭据也可能存在 macOS Keychain（Claude Code
-//!   双通道），拿不到就是 None=未知（诚实原则，不猜）。MCP 名单 =
-//!   `~/.claude.json` 顶层 `mcpServers` 对象的键名。
-//! - **Codex**：登录态 `~/.codex/auth.json` 存在且为非空对象即已登录
-//!   （存在但空对象 = 明确的登出态）；MCP 名单 = `~/.codex/config.toml` 的
-//!   `[mcp_servers.<name>]` 小节头——手写最小 TOML 解析（逐行扫小节头），
-//!   **不引入 toml crate**（引擎依赖从简）；局限：行内表
-//!   （`mcp_servers.x = {...}`）与数组表（`[[mcp_servers.x]]`）写法不覆盖
-//!   （Codex 官方文档只用小节头形态，可接受）。
-//! - **Gemini CLI**：登录态 `~/.gemini/oauth_creds.json` 存在即已登录；
-//!   MCP 名单 = `~/.gemini/settings.json` 的 `mcpServers` 键名。
-//! - **自举通道（第 4 路，覆盖其余一切）**：上述名单**含名为 `noterm` 的
-//!   条目** = 该 Agent 已接入 NoTerm——这是我们自己挂进去的 MCP server，
-//!   我们自己就是权威的数据点，不依赖任何第三方配置格式的解析完整性。
-//!   前端据此在对应行出「已接入 NoTerm」徽标。
+//! Adapters (the big 3 + the bootstrap channel):
+//! - **Claude Code**: logged in when `~/.claude/.credentials.json`
+//!   exists; **a missing file does not mean logged out** — credentials
+//!   may also live in the macOS Keychain (Claude Code's dual channel);
+//!   unobtainable means None = unknown (honesty principle, no guessing).
+//!   MCP list = the key names of the top-level `mcpServers` object in
+//!   `~/.claude.json`.
+//! - **Codex**: logged in when `~/.codex/auth.json` exists and is a
+//!   non-empty object (present but empty object = an explicit logged-out
+//!   state); MCP list = the `[mcp_servers.<name>]` section headers in
+//!   `~/.codex/config.toml` — hand-written minimal TOML parsing
+//!   (line-by-line section-header scan), **no toml crate** (keeping
+//!   engine dependencies lean); limitation: inline tables
+//!   (`mcp_servers.x = {...}`) and array tables (`[[mcp_servers.x]]`)
+//!   are not covered (Codex official docs only use the section-header
+//!   form — acceptable).
+//! - **Gemini CLI**: logged in when `~/.gemini/oauth_creds.json` exists;
+//!   MCP list = the `mcpServers` keys of `~/.gemini/settings.json`.
+//! - **Bootstrap channel (the 4th path, covering everything else)**: the
+//!   above lists **containing an entry named `noterm`** = that agent is
+//!   connected to NoTerm — this is the MCP server we mount ourselves, so
+//!   we are the authoritative data point, dependent on no third-party
+//!   config format's parse completeness. The frontend shows an
+//!   "integrated with NoTerm" badge on that row based on this.
 //!
-//! 语义约定（诚实原则，UI-RULES §4/§6）：
-//! - 文件不存在 = 对应字段 None（未知留尊严，不渲染，禁"未检查"式引导语）；
-//!   `Some(vec![])` = 读了配置但没有任何挂载（诚实空态）。
-//! - **每轮探测直接覆盖**（登录态会轮换、MCP 挂载随时增删——与 codesign
-//!   的保旧语义相反：签名对的是不变的二进制文件，配置对的是随时可变的
-//!   会话态，旧值无保留价值）。
+//! Semantic conventions (honesty principle, UI-RULES §4/§6):
+//! - Missing file = the field is None (the unknown is left dignified, not
+//!   rendered, and "not checked"-style prompt copy is forbidden);
+//!   `Some(vec![])` = config read but no mounts (honest empty state).
+//! - **Each probe round overwrites directly** (login states rotate and
+//!   MCP mounts change at any time — the opposite of codesign's keep-old
+//!   semantics: a signature targets an immutable binary file, config
+//!   targets session state that changes at will; old values have no
+//!   retention value).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,9 +51,10 @@ use serde_json::Value;
 use super::CliTool;
 use super::agent;
 
-/// 元数据适配器（名录条目 → 家目录配置探测的分派键；映射表见
-/// [`super::agent::meta_kind`]）。pub：缺失判定（[`detect_missing`]）的
-/// 结论经 `CliState::apply_scan_missing` 进 apply_scan 第三支路
+/// Metadata adapter (list entry → dispatch key for home-directory config
+/// probing; the mapping table is [`super::agent::meta_kind`]). pub: the
+/// missing-detection verdict ([`detect_missing`]) flows through
+/// `CliState::apply_scan_missing` into apply_scan's third branch
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentMetaKind {
     ClaudeCode,
@@ -49,14 +62,16 @@ pub enum AgentMetaKind {
     GeminiCli,
 }
 
-/// 一家 Agent 的探测结果（字段语义与 [`CliTool`] 同名字段一致）
+/// Probe result for one agent (field semantics match the same-named
+/// fields of [`CliTool`])
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AgentMeta {
     pub login_state: Option<bool>,
     pub mcp_servers: Option<Vec<String>>,
 }
 
-/// 一家适配器的两个探测点（全部纯 fs 读；`home` = 用户家目录）
+/// The two probe points of one adapter (all pure fs reads; `home` = the
+/// user's home directory)
 pub(crate) fn probe(kind: AgentMetaKind, home: &Path) -> AgentMeta {
     match kind {
         AgentMetaKind::ClaudeCode => AgentMeta {
@@ -74,22 +89,28 @@ pub(crate) fn probe(kind: AgentMetaKind, home: &Path) -> AgentMeta {
     }
 }
 
-/// 扫描管线尾部（run_cli_scan）的元数据回填：仅对 agent_confidence 有值的
-/// 条目跑（其余工具没有可探的家目录配置——省 IO）；同一家适配器只读一次
-/// 配置文件（npm/brew/独立安装并存的多条目共享结论）。纯 fs 读打包进
-/// spawn_blocking（对齐扫描既有写法，别占共享 runtime 线程）。
+/// Metadata backfill at the tail of the scan pipeline (run_cli_scan):
+/// runs only for entries with a value in agent_confidence (other tools
+/// have no home-directory config worth probing — saves IO); one adapter
+/// reads its config files once (multiple coexisting installs of the same
+/// agent — npm/brew/standalone — share the verdict). Pure fs reads are
+/// packed into spawn_blocking (matching the scan pipeline's existing
+/// style — don't hog shared runtime threads).
 pub(crate) async fn enrich(tools: &mut HashMap<String, CliTool>) {
     let home = std::env::var("HOME").unwrap_or_default();
-    // HOME 缺失/为空时退出而非拿空串当根——相对 CWD 的探测路径只会产垃圾读
+    // Exit when HOME is missing/empty instead of treating an empty string
+    // as root — probe paths relative to the CWD only produce garbage reads
     if home.is_empty() {
         return;
     }
     enrich_with_home(tools, Path::new(&home)).await;
 }
 
-/// [`enrich`] 的可参数化核心（home 供测试注入临时目录）
+/// Parameterizable core of [`enrich`] (home lets tests inject a temp
+/// directory)
 async fn enrich_with_home(tools: &mut HashMap<String, CliTool>, home: &Path) {
-    // 需要探测的适配器去重收集（HashMap 迭代序随机，顺序无关紧要）
+    // Deduplicated collection of adapters needing probes (HashMap
+    // iteration order is random; order doesn't matter)
     let mut kinds: Vec<AgentMetaKind> = Vec::new();
     for t in tools.values() {
         if t.agent_confidence.is_some()
@@ -102,7 +123,7 @@ async fn enrich_with_home(tools: &mut HashMap<String, CliTool>, home: &Path) {
     if kinds.is_empty() {
         return;
     }
-    let home = home.to_path_buf(); // spawn_blocking 闭包要 'static
+    let home = home.to_path_buf(); // the spawn_blocking closure needs 'static
     let metas = tokio::task::spawn_blocking(move || {
         kinds
             .into_iter()
@@ -110,8 +131,9 @@ async fn enrich_with_home(tools: &mut HashMap<String, CliTool>, home: &Path) {
             .collect::<Vec<_>>()
     })
     .await
-    .unwrap_or_default(); // panic 时 fallback 无损：不写任何字段（None=未知）
-    // 每轮直接覆盖（模块头注释）：探测值无条件写入，None 同样覆盖
+    .unwrap_or_default(); // on panic, a lossless fallback: no field written (None = unknown)
+    // Overwrite directly each round (see the module header): probe values
+    // are written unconditionally; None overwrites too
     for t in tools.values_mut() {
         if t.agent_confidence.is_none() {
             continue;
@@ -126,10 +148,13 @@ async fn enrich_with_home(tools: &mut HashMap<String, CliTool>, home: &Path) {
     }
 }
 
-/// 家目录配置证据（适配器已知配置点任一在场即算——文件在 = 用户没彻底
-/// 清掉；内容对错不问，存在性是最简单也最不会误判的信号）。缺失判定
-/// （0.9.1 ④）的"配置还在"半边：反过来配置全不在 = 用户彻底清理 =
-/// 真卸载，缺席照旧走删除路径。
+/// Home-directory config evidence (any of the adapter's known config
+/// points present counts — file present = the user didn't fully clean
+/// up; content correctness is not examined, presence being the simplest
+/// and least error-prone signal). The "config still there" half of
+/// missing detection: conversely, all config gone = the user cleaned up
+/// thoroughly = a real uninstall, and absence goes down the normal
+/// deletion path.
 pub(crate) fn config_present(kind: AgentMetaKind, home: &Path) -> bool {
     let rels: &[&str] = match kind {
         AgentMetaKind::ClaudeCode => &[".claude.json", ".claude/.credentials.json"],
@@ -140,13 +165,17 @@ pub(crate) fn config_present(kind: AgentMetaKind, home: &Path) -> bool {
         .any(|rel| std::fs::metadata(home.join(rel)).is_ok())
 }
 
-/// 名录 Agent 缺失判定（0.9.1 ④）：某适配器 kind 的家目录配置证据在场、
-/// 上一轮缓存里有它的条目、本轮 fresh 里却一条都没有 → 该 Agent 缺失
-///（CLI 没了但配置还在）。返回缺失的 kind 集合，交
-/// [`super::CliState::apply_scan_missing`] 在合并层保留旧条目并打标。
-/// 判定只看 kind 整体：同 kind 的任何安装形态本轮还在，就不算缺失——
-/// 消失的单形态是它自己的真卸载。纯 fs 存在性读（至多 6 个 stat），
-/// 不解析不耗时。HOME 缺失/为空时不判（相对 CWD 的探测只会产垃圾读）。
+/// Known-agent missing detection: an adapter kind whose home-directory
+/// config evidence is present, which had entries in the previous cached
+/// round, but which has none in this fresh round → that agent is missing
+/// (the CLI is gone but the config remains). Returns the set of missing
+/// kinds for [`super::CliState::apply_scan_missing`] to keep the old
+/// entries and flag them at the merge layer. The verdict looks at the
+/// kind as a whole: if any install shape of the kind is still present
+/// this round, it is not missing — a vanished single shape is its own
+/// real uninstall. Pure fs existence reads (at most 6 stats), no parsing
+/// cost. No verdict when HOME is missing/empty (probing relative to the
+/// CWD only produces garbage reads).
 pub(crate) fn detect_missing(
     prev: &HashMap<String, CliTool>,
     fresh: &HashMap<String, CliTool>,
@@ -155,7 +184,8 @@ pub(crate) fn detect_missing(
     if home.as_os_str().is_empty() {
         return Vec::new();
     }
-    // 需要判定的候选：上一轮在册的适配器 kind，减去本轮扫到的 kind
+    // Verdict candidates: adapter kinds registered last round, minus the
+    // kinds scanned this round
     let fresh_kinds: Vec<AgentMetaKind> = fresh
         .values()
         .filter_map(|t| agent::meta_kind(&t.name, t.package.as_deref()))
@@ -169,20 +199,23 @@ pub(crate) fn detect_missing(
             candidates.push(kind);
         }
     }
-    // 配置证据在场才判缺失；配置也不在 = 真卸载，不判（诚实边界）
+    // Missing only when config evidence is present; config gone too = a
+    // real uninstall, no verdict (honest boundary)
     candidates.retain(|k| config_present(*k, home));
     candidates
 }
 
-/// 凭据文件存在 = Some(true)；缺失 = None（**不是 Some(false)**——凭据可能
-/// 在 Keychain 等文件之外的位置，判未登录是撒谎）
+/// Credential file exists = Some(true); missing = None (**not
+/// Some(false)** — the credentials may live outside files, e.g. the
+/// Keychain; declaring logged-out would be lying)
 fn file_exists(path: &Path) -> Option<bool> {
     std::fs::metadata(path).ok().map(|_| true)
 }
 
-/// 读 JSON 文件顶层 `mcpServers` 对象的键名（Claude Code / Gemini CLI 共用）。
-/// None = 文件不存在/读不了/解析不了（未知）；`Some(vec![])` = 文件在但
-/// 没有 `mcpServers` 键（读了配置、没有挂载）
+/// Read the key names of a JSON file's top-level `mcpServers` object
+/// (shared by Claude Code / Gemini CLI). None = file missing/unreadable/
+/// unparseable (unknown); `Some(vec![])` = file present but no
+/// `mcpServers` key (config read, nothing mounted)
 fn json_mcp_names(path: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
@@ -194,24 +227,29 @@ fn json_mcp_names(path: &Path) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// Codex 登录态：auth.json 存在且为非空对象 → Some(true)；存在但空对象/
-/// 非对象 → Some(false)（明确的登出态）；不存在/读不了/解析不了 → None
+/// Codex login state: auth.json present and a non-empty object →
+/// Some(true); present but empty object / non-object → Some(false) (an
+/// explicit logged-out state); missing/unreadable/unparseable → None
 fn codex_login(path: &Path) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     Some(value.as_object().is_some_and(|m| !m.is_empty()))
 }
 
-/// 手写最小 TOML 小节头解析：逐行扫 `[mcp_servers.<name>]` 提取 `<name>`
-/// （Codex 官方文档的 MCP 配置只有小节头形态）。局限见模块头：行内表/
-/// 数组表不识别（`[[…]]` 双括号自然被裸 `[` 前缀匹配排除）；带引号的键名
-/// 不认（server 名实际都是裸标识符）。`Some(vec![])` = 文件在但没有
-/// mcp_servers 小节（没有挂载）
+/// Hand-written minimal TOML section-header parsing: scan line by line
+/// for `[mcp_servers.<name>]` and extract `<name>` (Codex official docs
+/// use only the section-header form for MCP config). Limitations per the
+/// module header: inline/array tables unrecognized (the `[[…]]` double
+/// brackets are naturally excluded by the bare `[` prefix match); quoted
+/// key names unrecognized (server names are in practice bare identifiers).
+/// `Some(vec![])` = file present but no mcp_servers section (nothing
+/// mounted)
 fn toml_mcp_names(path: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut names = Vec::new();
     for line in text.lines() {
-        // 行内注释与小节名无关（裸键不含 #；TOML 里 # 起注释作用）
+        // Inline comments are irrelevant to section names (bare keys
+        // contain no #; # starts a comment in TOML)
         let l = line.split('#').next().unwrap_or("").trim();
         let Some(inner) = l
             .strip_prefix('[')
@@ -223,7 +261,8 @@ fn toml_mcp_names(path: &Path) -> Option<Vec<String>> {
         let Some(name) = inner.strip_prefix("mcp_servers.") else {
             continue;
         };
-        // 子表（mcp_servers.x.y）与空名不算独立 server
+        // Subtables (mcp_servers.x.y) and empty names are not standalone
+        // servers
         if !name.is_empty() && !name.contains('.') {
             names.push(name.to_string());
         }
@@ -235,7 +274,7 @@ fn toml_mcp_names(path: &Path) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
-    /// 每个用例独立的临时家目录（tag 区分并行用例）
+    /// Per-test temp home directory (tag distinguishes parallel cases)
     fn temp_home(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("nt-agent-meta-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -250,7 +289,8 @@ mod tests {
         std::fs::write(path, content).unwrap();
     }
 
-    /// 测试底板：缺失判定用条目的其余字段（detect_missing 只看 name/package）
+    /// Test base: remaining fields for missing-detection entries
+    /// (detect_missing only looks at name/package)
     fn mk_min_fields() -> CliTool {
         CliTool {
             key: String::new(),
@@ -280,16 +320,18 @@ mod tests {
         }
     }
 
-    /// Claude Code：凭据文件存在即已登录；mcpServers 键名入名单
+    /// Claude Code: credential file present = logged in; mcpServers key
+    /// names enter the list
     #[test]
     fn claude_code_probe() {
         let home = temp_home("claude");
-        // 空家目录：全未知（凭据可能在 Keychain——不判未登录）
+        // Empty home directory: all unknown (credentials may be in the
+        // Keychain — no logged-out verdict)
         let meta = probe(AgentMetaKind::ClaudeCode, &home);
         assert_eq!(meta.login_state, None);
         assert_eq!(meta.mcp_servers, None);
 
-        // 登录 + 挂载（含 noterm 自举形态）
+        // Logged in + mounted (including the noterm bootstrap shape)
         write(&home.join(".claude/.credentials.json"), "{}");
         write(
             &home.join(".claude.json"),
@@ -301,20 +343,22 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["exa".to_string(), "noterm".to_string()]);
 
-        // 配置在但没有 mcpServers 键：诚实空态（读了配置、没有挂载）
+        // Config present but no mcpServers key: honest empty state
+        // (config read, nothing mounted)
         write(&home.join(".claude.json"), r#"{"other": 1}"#);
         let meta = probe(AgentMetaKind::ClaudeCode, &home);
         assert_eq!(meta.mcp_servers, Some(vec![]));
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// Codex：auth.json 非空对象=已登录、空对象=登出、缺失=未知；TOML
-    /// 小节头名单（行内表/数组表/注释不误收）
+    /// Codex: auth.json non-empty object = logged in, empty object =
+    /// logged out, missing = unknown; TOML section-header list (inline
+    /// tables/array tables/comments not admitted by mistake)
     #[test]
     fn codex_probe() {
         let home = temp_home("codex");
         let meta = probe(AgentMetaKind::Codex, &home);
-        assert_eq!(meta.login_state, None, "auth.json 缺失 = 未知");
+        assert_eq!(meta.login_state, None, "auth.json missing = unknown");
         assert_eq!(meta.mcp_servers, None);
 
         write(
@@ -341,7 +385,8 @@ command = "exa-mcp"
         names.sort();
         assert_eq!(names, vec!["exa".to_string(), "noterm".to_string()]);
 
-        // 登出（空对象）+ 无 mcp_servers 小节（诚实空态）
+        // Logged out (empty object) + no mcp_servers section (honest
+        // empty state)
         write(&home.join(".codex/auth.json"), "{}");
         write(&home.join(".codex/config.toml"), "model = \"gpt-5\"\n");
         let meta = probe(AgentMetaKind::Codex, &home);
@@ -350,8 +395,9 @@ command = "exa-mcp"
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 子表形态（mcp_servers.x.y）不算独立 server；非 mcp_servers 前缀的
-    /// 小节（profile 等）不收
+    /// Subtable shapes (mcp_servers.x.y) are not standalone servers;
+    /// sections without the mcp_servers prefix (profiles etc.) are not
+    /// admitted
     #[test]
     fn codex_toml_ignores_subtables_and_other_sections() {
         let home = temp_home("codex-toml");
@@ -366,13 +412,14 @@ KEY = "v"
 "#,
         );
         let meta = probe(AgentMetaKind::Codex, &home);
-        // mcp_servers.noterm.env 是子表：noterm 本体的小节头不在场 → 空名单
+        // mcp_servers.noterm.env is a subtable: noterm's own section
+        // header is absent → empty list
         assert_eq!(meta.mcp_servers, Some(vec![]));
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// Gemini CLI：oauth_creds.json 存在即已登录；settings.json 的
-    /// mcpServers 键名
+    /// Gemini CLI: oauth_creds.json present = logged in; mcpServers key
+    /// names of settings.json
     #[test]
     fn gemini_probe() {
         let home = temp_home("gemini");
@@ -391,21 +438,23 @@ KEY = "v"
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 坏档（解析不了的 JSON）= 未知 None，不猜
+    /// Corrupt archives (unparseable JSON) = unknown None, no guessing
     #[test]
     fn unparseable_files_stay_unknown() {
         let home = temp_home("badjson");
         write(&home.join(".claude.json"), "{ not json");
-        write(&home.join(".codex/config.toml"), ""); // 空文件：没有小节 → Some([])
+        write(&home.join(".codex/config.toml"), ""); // empty file: no sections → Some([])
         let meta = probe(AgentMetaKind::ClaudeCode, &home);
-        assert_eq!(meta.mcp_servers, None, "解析失败不猜");
+        assert_eq!(meta.mcp_servers, None, "parse failure is not guessed at");
         let meta = probe(AgentMetaKind::Codex, &home);
         assert_eq!(meta.mcp_servers, Some(vec![]));
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// enrich：仅识别为 Agent 的条目回填；同家适配器多条目共享结论；
-    /// 未适配的 Agent（名录在册但无配置格式可探）与普通工具不触碰
+    /// enrich: backfills only entries identified as Agents; multiple
+    /// entries of the same agent's adapter share the verdict; unadapted
+    /// Agents (in the list but with no config format to probe) and
+    /// ordinary tools are untouched
     #[tokio::test]
     async fn enrich_fills_agent_entries_only() {
         use crate::cli::{AgentConfidence, Attribution, CliSource};
@@ -416,8 +465,9 @@ KEY = "v"
         );
         write(
             &home.join(".codex/config.toml"),
-            // 尾随空格的小节头：trim 后入名单（P2 加固锁——空格入名单会打穿
-            // noterm 自举的精确匹配）
+            // Section header with trailing space: enters the list after
+            // trim (hardening lock — a space in the list would break the
+            // noterm bootstrap's exact matching)
             "[mcp_servers.noterm ]\ncommand = \"noterm\"\n[mcp_servers.gh]\n",
         );
         let mk =
@@ -448,7 +498,7 @@ KEY = "v"
                 attribution: Attribution::unknown(),
             };
         let mut tools = HashMap::from([
-            // npm 形态的 Codex（名录命中 + 适配器命中）
+            // npm-shape Codex (list hit + adapter hit)
             (
                 "npm:@openai/codex:codex".to_string(),
                 mk(
@@ -458,7 +508,8 @@ KEY = "v"
                     Some(AgentConfidence::Known),
                 ),
             ),
-            // 独立安装形态的 Codex（裸 bin；同一适配器共享结论）
+            // Standalone-install Codex (bare bin; same adapter shares
+            // the verdict)
             (
                 "bin:codex:/x/.local/bin".to_string(),
                 mk(
@@ -468,7 +519,8 @@ KEY = "v"
                     Some(AgentConfidence::Known),
                 ),
             ),
-            // 名录在册但没有适配器的 Agent（kimi）：字段保持 None
+            // Agent in the list but without an adapter (kimi): fields
+            // stay None
             (
                 "npm:@moonshot-ai/kimi-code:kimi".to_string(),
                 mk(
@@ -478,7 +530,7 @@ KEY = "v"
                     Some(AgentConfidence::Known),
                 ),
             ),
-            // 普通工具（非 Agent）：不探
+            // Ordinary tool (not an Agent): no probing
             (
                 "npm:ripgrep:rg".to_string(),
                 mk("npm:ripgrep:rg", "rg", Some("ripgrep"), None),
@@ -487,25 +539,36 @@ KEY = "v"
         enrich_with_home(&mut tools, &home).await;
         let codex = &tools["npm:@openai/codex:codex"];
         assert_eq!(codex.login_state, Some(true));
-        // noterm 带尾随空格（trim 加固）+ 第二台 server 一并入名单
+        // noterm with a trailing space (trim hardening) + the second
+        // server also enters the list
         assert_eq!(
             codex.mcp_servers,
             Some(vec!["noterm".to_string(), "gh".to_string()])
         );
         let codex_bin = &tools["bin:codex:/x/.local/bin"];
-        assert_eq!(codex_bin.login_state, Some(true), "同家适配器共享结论");
+        assert_eq!(
+            codex_bin.login_state,
+            Some(true),
+            "same-agent adapter shares the verdict"
+        );
         let kimi = &tools["npm:@moonshot-ai/kimi-code:kimi"];
-        assert_eq!(kimi.login_state, None, "名录在册但未适配：不猜");
+        assert_eq!(
+            kimi.login_state, None,
+            "in the list but unadapted: no guessing"
+        );
         assert_eq!(kimi.mcp_servers, None);
         let rg = &tools["npm:ripgrep:rg"];
-        assert_eq!(rg.login_state, None, "非 Agent 不探");
+        assert_eq!(rg.login_state, None, "non-Agent is not probed");
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 缺失判定（0.9.1 ④）：家目录配置证据在场 + 本轮没有任何该 kind 的
-    /// 条目 → 判缺失。任一条件不满足都不判：本轮扫到了（另一安装形态活着）
-    /// 不判；配置被清掉（用户彻底清理 = 真卸载）不判；无配置适配器的名录
-    /// 成员（kimi 等）永不判——缺席照旧走删除路径，一行不改。
+    /// Missing detection: home-directory config evidence present + no
+    /// entries of that kind this round → missing. Neither condition
+    /// alone triggers it: scanned this round (another install shape is
+    /// alive) → no verdict; config cleaned up (thorough cleanup = real
+    /// uninstall) → no verdict; list members without a config adapter
+    /// (kimi etc.) are never flagged — absence goes down the normal
+    /// deletion path, unchanged.
     #[test]
     fn detect_missing_needs_config_evidence_and_full_absence() {
         let home = temp_home("detect-missing");
@@ -528,7 +591,8 @@ KEY = "v"
         )]);
         let no_fresh: HashMap<String, CliTool> = HashMap::new();
 
-        // 配置在 + 本轮没扫到 → 判缺失（codex、claude 各归各家适配器）
+        // Config present + not scanned this round → missing (codex and
+        // claude each map to their own adapter)
         assert_eq!(
             detect_missing(&codex_prev, &no_fresh, &home),
             vec![AgentMetaKind::Codex]
@@ -546,19 +610,22 @@ KEY = "v"
             vec![AgentMetaKind::ClaudeCode]
         );
 
-        // 本轮扫到了同 kind 的条目（独立安装形态活着）→ 不判缺失
+        // An entry of the same kind scanned this round (standalone
+        // install alive) → not missing
         let fresh = HashMap::from([(
             "bin:codex:/usr/local/bin".to_string(),
             mk_entry("bin:codex:/usr/local/bin", "codex", None),
         )]);
         assert!(detect_missing(&codex_prev, &fresh, &home).is_empty());
 
-        // 配置被清（空家目录）→ 不判（真卸载语义不变）
+        // Config cleaned (empty home) → no verdict (real-uninstall
+        // semantics unchanged)
         let empty_home = temp_home("detect-missing-empty");
         assert!(detect_missing(&codex_prev, &no_fresh, &empty_home).is_empty());
         let _ = std::fs::remove_dir_all(&empty_home);
 
-        // 无适配器的名录成员：缺席就是缺席，不判缺失
+        // List member without an adapter: absence is just absence, no
+        // missing verdict
         let kimi_prev = HashMap::from([(
             "npm:@moonshot-ai/kimi-code:kimi".to_string(),
             mk_entry(
@@ -571,8 +638,9 @@ KEY = "v"
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 配置证据矩阵：各家适配器已知配置点任一在场即算（auth/config、
-    /// settings/credentials 都能单独作证）
+    /// Config evidence matrix: any of each adapter's known config points
+    /// present counts (auth/config, settings/credentials can each testify
+    /// alone)
     #[test]
     fn config_evidence_any_known_path_suffices() {
         let cases: &[(&str, AgentMetaKind, &str)] = &[
@@ -599,21 +667,28 @@ KEY = "v"
             let home = temp_home(tag);
             assert!(
                 !config_present(*kind, &home),
-                "{tag}: 空家目录不该有配置证据"
+                "{tag}: empty home should have no config evidence"
             );
             write(&home.join(rel), "{}");
-            assert!(config_present(*kind, &home), "{tag}: {rel} 在场应作证");
+            assert!(
+                config_present(*kind, &home),
+                "{tag}: {rel} present should testify"
+            );
             let _ = std::fs::remove_dir_all(&home);
         }
     }
 
-    /// 每轮直接覆盖语义的回填侧：已有旧值的条目被新探测结果无条件覆盖
-    /// （登录态会变——保旧是撒谎；apply_scan 侧的合并语义另由 mod.rs 测试锁）
+    /// Overwrite-each-round semantics on the backfill side: entries with
+    /// stale values are unconditionally overwritten by fresh probe
+    /// results (login state changes — keeping the old value would lie;
+    /// the apply_scan merge semantics are locked separately by mod.rs
+    /// tests)
     #[tokio::test]
     async fn enrich_overwrites_stale_values() {
         use crate::cli::{AgentConfidence, Attribution, CliSource};
         let home = temp_home("enrich-overwrite");
-        // 上一轮：已登录 + 挂载 noterm；这一轮：配置被清空（登出 + 无挂载）
+        // Previous round: logged in + noterm mounted; this round: config
+        // wiped (logged out + nothing mounted)
         write(&home.join(".codex/auth.json"), "{}");
         write(&home.join(".codex/config.toml"), "\n");
         let stale = CliTool {
@@ -624,8 +699,16 @@ KEY = "v"
         let mut tools = HashMap::from([("npm:@openai/codex:codex".to_string(), stale)]);
         enrich_with_home(&mut tools, &home).await;
         let t = &tools["npm:@openai/codex:codex"];
-        assert_eq!(t.login_state, Some(false), "登录态翻转直接覆盖");
-        assert_eq!(t.mcp_servers, Some(vec![]), "挂载清空直接覆盖");
+        assert_eq!(
+            t.login_state,
+            Some(false),
+            "login-state flip overwrites directly"
+        );
+        assert_eq!(
+            t.mcp_servers,
+            Some(vec![]),
+            "mount cleanup overwrites directly"
+        );
         let _ = std::fs::remove_dir_all(&home);
 
         fn mk_codex() -> CliTool {

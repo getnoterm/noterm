@@ -1,24 +1,34 @@
-//! npm registry 适配器：`GET {base}/<pkg>`（完整 registry doc；scoped 包的
-//! `/` 需编码为 `%2F`，实测确认）。
-//! - latest：`dist-tags.latest`（兜底顶层 `version`——个别镜像的裁剪 doc）；
-//! - description/license：doc 固有字段，缺失/非字符串形态（license 曾有对象
-//!   形态）按 None 处理——引擎侧保旧值；
-//! - history：`time` 对象（每版本一个 ISO 时间；排除 `created`/`modified`
-//!   元键）按时间倒序取最近 [`HISTORY_CAP`] 条；
-//! - github_repo：`repository` 字段（`{type,url}` 对象或字符串）解析出的
-//!   "owner/repo"（P2 每版摘要的拉取目标，只认 github.com——完整 doc 与
-//!   `/latest` 回退通道都解析）。
+//! npm registry adapter: `GET {base}/<pkg>` (the full registry doc; the
+//! `/` of scoped packages must be encoded as `%2F`, verified against the
+//! real service).
+//! - latest: `dist-tags.latest` (falling back to the top-level `version`
+//!   — some mirrors serve trimmed docs);
+//! - description/license: native doc fields; missing/non-string shapes
+//!   (license was once an object) are treated as None — the engine keeps
+//!   old values;
+//! - history: the `time` object (one ISO timestamp per version; the
+//!   `created`/`modified` meta keys excluded), newest-first, the most
+//!   recent [`HISTORY_CAP`] entries;
+//! - github_repo: the "owner/repo" parsed from the `repository` field (a
+//!   `{type,url}` object or a string) — the fetch target for per-release
+//!   summaries, github.com only (parsed on both the full-doc and
+//!   `/latest` fallback paths).
 //!
-//! **超大 packument 回退**（2026-09-29 修复）：主流包的完整 doc 实测远超
-//! [`MAX_BODY_BYTES`]=2MB（typescript ≈15.7MB / vite ≈39MB / @angular/cli
-//! ≈3.3MB，reqwest 未开压缩，registry.npmjs.org 实测 Content-Length）——
-//! read_body_capped 的 Content-Length 检查直接放弃，若按普通失败缺席保旧，
-//! 这些最常 `npm i -g` 的工具的 latest/description/license/history **永远
-//! 查不到**。修复：超限（明确知道"包太大"而非网络问题）时二次请求
-//! `GET /<pkg>/latest`（缩略文档，2KB 级）：解析 latest+description+license，
-//! **history=None（诚实降级——拿不到逐版 time 就不渲染时间线，不冒充）**。
-//! /latest 也失败（镜像不实现/网络抖动）仍走缺席保旧；网络失败（非超限）
-//! 一直是缺席保旧。
+//! **Oversized-packument fallback**: full docs of mainstream packages
+//! measure far beyond [`MAX_BODY_BYTES`]=2MB (typescript ≈15.7MB / vite
+//! ≈39MB / @angular/cli ≈3.3MB; reqwest without compression, real
+//! Content-Length from registry.npmjs.org) — read_body_capped's
+//! Content-Length check gives up immediately, and treating that as an
+//! ordinary absent-keeps-old failure would leave the
+//! latest/description/license/history of these most-often-`npm i -g`
+//! tools **permanently unqueryable**. Fix: on TooLarge (we clearly know
+//! "packument too big", not a network problem), issue a second request
+//! `GET /<pkg>/latest` (a trimmed doc, ~2KB): parse
+//! latest+description+license, with **history=None (honest degradation —
+//! no per-version time, no fabricated timeline)**. If /latest also fails
+//! (mirror doesn't implement it / network hiccup), absent-keeps-old
+//! applies as usual; plain network failures (not TooLarge) were always
+//! absent-keeps-old.
 
 use std::collections::HashMap;
 
@@ -41,18 +51,22 @@ pub(crate) async fn fetch(
             let url = format!("{base}/{encoded}");
             let resp = http.get(&url).send().await.ok()?;
             match resp.status() {
-                // 404 = 注册表明确说没有这个包（确定性否定，覆盖旧值）
+                // 404 = the registry explicitly says the package does not
+                // exist (deterministic negative, overwrites the old value)
                 reqwest::StatusCode::NOT_FOUND => return Some(None),
                 s if s.is_success() => {}
-                // 其余状态（限流/5xx/网关）说不清真相 → 本次失败，保留旧值
+                // Other statuses (rate limit/5xx/gateway) say nothing
+                // about the truth → failed this round, keep the old value
                 _ => return None,
             }
             match read_body_capped(resp).await {
-                // 完整 doc 超限 → 换轻量端点拿确定性答案（history 诚实为 None）
+                // Full doc over the cap → switch to the light endpoint
+                // for a deterministic answer (history honestly None)
                 Err(ReadBodyError::TooLarge) => {
                     fetch_latest_doc(&http, &format!("{url}/latest")).await
                 }
-                // 网络失败：真相未知 → 缺席保旧（同既有语义）
+                // Network failure: truth unknown → absent keeps the old
+                // value (existing semantics)
                 Err(ReadBodyError::Network) => None,
                 Ok(bytes) => parse_full_doc(&bytes),
             }
@@ -61,10 +75,12 @@ pub(crate) async fn fetch(
     .await
 }
 
-/// `GET /<pkg>/latest` 缩略文档（超限回退通道）：顶层 `version` +
-/// description/license，无 `time` 对象 → history=None。完整 doc 已 200 证明
-/// 包存在，/latest 异常（404/5xx/超限/无版本字段）都按**失败**处理——不把
-/// 已知存在的包判成"确认不存在"，缺席保旧待下轮重查
+/// `GET /<pkg>/latest` trimmed doc (the oversized fallback channel):
+/// top-level `version` + description/license, no `time` object →
+/// history=None. The full doc's 200 already proved the package exists, so
+/// any /latest anomaly (404/5xx/over-cap/no version field) counts as a
+/// **failure** — a package known to exist is never judged "confirmed
+/// absent"; absent-keeps-old waits for the next round
 async fn fetch_latest_doc(http: &reqwest::Client, url: &str) -> FetchOutcome {
     let Ok(resp) = http.get(url).send().await else {
         return None;
@@ -78,8 +94,9 @@ async fn fetch_latest_doc(http: &reqwest::Client, url: &str) -> FetchOutcome {
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return None;
     };
-    // 缩略文档顶层 version（个别镜像 dist-tags 形态兜底，同完整 doc 口径）；
-    // 200 却没有版本字段属异常应答 → 失败
+    // Trimmed doc top-level version (some mirrors use the dist-tags
+    // shape — same fallback as the full doc); a 200 without a version
+    // field is an anomalous response → failure
     let version = body["version"]
         .as_str()
         .or_else(|| body["dist-tags"]["latest"].as_str())?
@@ -89,16 +106,19 @@ async fn fetch_latest_doc(http: &reqwest::Client, url: &str) -> FetchOutcome {
         description: body["description"].as_str().map(str::to_string),
         license: body["license"].as_str().map(str::to_string),
         history: None,
-        // repository 字段缩略文档同样携带（超大包回退通道不丢仓库身份）
+        // The repository field is carried by trimmed docs too (the
+        // oversized fallback does not lose the repo identity)
     }))
 }
 
-/// 完整 registry doc 解析（主路径）：dist-tags.latest + 元字段 + time 历史
+/// Full registry doc parsing (main path): dist-tags.latest + meta fields
+/// plus time history
 fn parse_full_doc(bytes: &[u8]) -> FetchOutcome {
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return None;
     };
-    // 200 却没有版本字段属异常应答 → 失败（不当作"确认不存在"）
+    // A 200 without a version field is an anomalous response → failure
+    // (not treated as "confirmed absent")
     let version = body["dist-tags"]["latest"]
         .as_str()
         .or_else(|| body["version"].as_str())?
@@ -106,7 +126,8 @@ fn parse_full_doc(bytes: &[u8]) -> FetchOutcome {
     let history = body["time"].as_object().map(|times| {
         let pairs: Vec<(String, String)> = times
             .iter()
-            // created/modified 是包级元键（首次发布/最后变更），不是版本
+            // created/modified are package-level meta keys (first
+            // publish / last change), not versions
             .filter(|(k, _)| !matches!(k.as_str(), "created" | "modified"))
             .filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string())))
             .collect();
@@ -124,7 +145,8 @@ fn parse_full_doc(bytes: &[u8]) -> FetchOutcome {
 mod tests {
     use super::*;
 
-    /// time 对象 → 时间线：排除元键、时间倒序、8 条封顶
+    /// time object → timeline: meta keys excluded, time descending,
+    /// capped at 8
     #[test]
     fn time_object_becomes_capped_desc_history() {
         let mut times: Vec<(String, String)> = (1..=12)
@@ -137,15 +159,16 @@ mod tests {
             .collect();
         times.push(("created".into(), "2026-01-01T00:00:00.000Z".into()));
         times.push(("modified".into(), "2026-01-12T00:00:00.000Z".into()));
-        // 乱序输入（HashMap 迭代序不定）；适配器在调用前已滤掉元键，这里同款
+        // Shuffled input (HashMap iteration order is arbitrary); the
+        // adapter filters meta keys before the call — same here
         times.reverse();
         let times: Vec<(String, String)> = times
             .into_iter()
             .filter(|(k, _)| !matches!(k.as_str(), "created" | "modified"))
             .collect();
         let hist = recent_history(times);
-        assert_eq!(hist.len(), 8, "8 条封顶");
-        assert_eq!(hist[0].version, "1.0.12", "最新在前");
+        assert_eq!(hist.len(), 8, "capped at 8");
+        assert_eq!(hist[0].version, "1.0.12", "newest first");
         assert_eq!(hist[7].version, "1.0.5");
         assert!(
             hist.iter()

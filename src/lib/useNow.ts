@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref } from "vue"
 
-/** 每秒跳动的当前毫秒时间戳（运行时长显示用），组件卸载自动清理 */
+/** Current millisecond timestamp ticking every second (for uptime display);
+ *  cleaned up automatically on component unmount */
 export function useNow(intervalMs = 1000) {
   const now = ref(Date.now())
   const timer = setInterval(() => {

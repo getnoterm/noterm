@@ -1,7 +1,9 @@
-//! CLI 工具清单域的 Tauri 命令层。
+//! Tauri command layer for the CLI tool inventory domain.
 //!
-//! 遵循 lib.rs 的状态权威源原则：全部经 GUI 进程内的 Engine 实例；
-//! 最新版查询（联网）走 noterm-server 的注册表层，结果仍写回引擎。
+//! Follows lib.rs's single-authority principle: everything goes through
+//! the Engine instance inside the GUI process; latest-version queries
+//! (the only networking) go through noterm-server's registry layer, and
+//! results are still written back into the engine.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,14 +11,16 @@ use noterm_engine::{CliSnapshot, CliUserPatch};
 
 use crate::{AppState, CmdError, CmdResult, engine_of};
 
-/// 清单快照（含人工层合并与状态计算；前端不再自算状态）
+/// Inventory snapshot (manual-layer merge and status computation
+/// included; the frontend no longer computes status itself)
 #[tauri::command]
 pub fn cli_snapshot(state: tauri::State<'_, Mutex<AppState>>) -> CliSnapshot {
     engine_of(&state).cli_snapshot()
 }
 
-/// 触发一次后台重扫（防重入；结果经 cli-event 全局事件推送）。
-/// 返回 false = 已有扫描在进行。
+/// Trigger a background rescan (reentrancy-guarded; results arrive via
+/// the cli-event global event). Returns false when a scan is already
+/// running.
 #[tauri::command]
 pub async fn cli_rescan(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<bool> {
     let engine = engine_of(&state);
@@ -29,9 +33,11 @@ pub async fn cli_rescan(state: tauri::State<'_, Mutex<AppState>>) -> CmdResult<b
     Ok(true)
 }
 
-/// 全进程共享的注册表实例（连接池复用；`from_env` 构造已 panic-free）。
-/// 每次命令新建 client 会丢弃 keep-alive 反复 TLS 握手，且构造点一旦
-/// panic 会让异步命令的 promise 永远挂起——这里两个问题一起关掉。
+/// Process-wide shared registry instance (connection-pool reuse;
+/// `from_env` construction is already panic-free). Creating a client per
+/// command would throw away keep-alive and redo TLS handshakes, and a
+/// panic at the construction point would leave the async command's
+/// promise pending forever — this closes both problems at once.
 static REGISTRY: std::sync::OnceLock<Arc<noterm_server::cli_registry::Registry>> =
     std::sync::OnceLock::new();
 
@@ -39,9 +45,10 @@ fn shared_registry() -> Arc<noterm_server::cli_registry::Registry> {
     Arc::clone(REGISTRY.get_or_init(|| Arc::new(noterm_server::cli_registry::Registry::from_env())))
 }
 
-/// 查询工具的最新版本（注册表 → 引擎 set_latest → cli-event 推送）。
-/// 传 `key` 只查单个工具（卡片/详情入口），缺省查全部（TitleBar 全局 ⟳）。
-/// 异步触发即返回；网络只在此命令与 server 端点两处出现。
+/// Query tools' latest versions (registry → engine set_latest → cli-event
+/// push). Passing `key` checks a single tool (card/detail entry); the
+/// default checks all (the TitleBar global ⟳). Fire-and-forget async;
+/// networking exists only in this command and the server endpoints.
 #[tauri::command]
 pub async fn cli_check_updates(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -51,13 +58,15 @@ pub async fn cli_check_updates(
     let registry = shared_registry();
     let keys = key.map(|k| vec![k]);
     tauri::async_runtime::spawn(async move {
-        // GUI 手动检查不节流（用户意图明确）；HTTP/agent 入口才走 TTL 节流
+        // GUI manual checks are not throttled (clear user intent); only
+        // the HTTP/agent entries go through TTL throttling
         noterm_server::check_latest_once(&engine, &registry, keys.as_deref(), true).await;
     });
     Ok(())
 }
 
-/// 人工层写入（归因修正/备注/忽略/置顶）——仅 GUI 有此入口，Agent 无权改写
+/// Manual-layer writes (attribution fix/note/ignore/pin) — GUI-only
+/// entry; Agents have no right to overwrite it
 #[tauri::command]
 pub fn cli_set_user(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -71,8 +80,10 @@ pub fn cli_set_user(
     }
 }
 
-/// 详情页"子命令"卡的数据源：按需抓 `--help` 解析子命令并缓存进引擎
-///（结果经 cli-event 回流，卡片随后出现）。读性质但起子进程，仍仅 GUI 入口。
+/// Data source for the detail page's "subcommands" card: fetch `--help`
+/// on demand, parse the subcommands, and cache them in the engine
+/// (results flow back via cli-event and the card appears). Read-only in
+/// nature but it spawns child processes, so still GUI-only.
 #[tauri::command]
 pub async fn cli_fetch_help(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -91,10 +102,12 @@ pub async fn cli_fetch_help(
     }
 }
 
-/// 执行工具动作（更新/卸载/独立工具删除）——**仅 GUI 入口**（权限红线：
-/// 无 HTTP/MCP 端点，防提示注入后 Agent 静默改系统；删除尤其如此——破坏性
-/// 动作不设第二入口）。异步执行：进度经 cli-event 回流（快照
-/// running_actions），结果错误经此处 reject 回前端 toast。
+/// Run a tool action (update/uninstall/standalone-tool delete) — **GUI
+/// entry only** (permission red line: no HTTP/MCP endpoint, so a
+/// prompt-injected Agent cannot silently modify the system; delete above
+/// all — destructive actions get no second entry point). Async: progress
+/// flows back via cli-event (the snapshot's running_actions), and result
+/// errors reject here into a frontend toast.
 #[tauri::command]
 pub async fn cli_run_action(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -121,9 +134,11 @@ pub async fn cli_run_action(
     }
 }
 
-/// 执行人工层自定义命令（检查/升级，二期）——**仅 GUI 入口**（权限红线同
-/// 更新/卸载）。check：输出解析出版本号写入 latest 驱动状态机，返回给人话
-/// toast；update：成功后引擎自动重扫。
+/// Run a manual-layer custom command (check/upgrade) — **GUI entry only**
+/// (same permission red line as update/uninstall). check: a version
+/// parsed from the output is written to latest to drive the state machine
+/// and returned as a human-readable toast; update: the engine rescans
+/// automatically on success.
 #[tauri::command]
 pub async fn cli_run_user_command(
     state: tauri::State<'_, Mutex<AppState>>,

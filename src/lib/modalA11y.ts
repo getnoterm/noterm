@@ -1,15 +1,18 @@
 import { nextTick, onBeforeUnmount, onMounted, type Ref } from "vue"
 
 /**
- * 对话框焦点管理（无障碍基线）：
- * - Tab 循环限制在面板内（焦点陷阱）；
- * - 关闭后焦点归还触发元素；
- * - initial 由调用方提供首焦点（通常是取消键或第一个输入框）。
+ * Dialog focus management (accessibility baseline):
+ * - Tab cycling is trapped inside the panel (focus trap);
+ * - Focus is returned to the trigger element on close;
+ * - initial lets the caller provide the first focus (usually the cancel
+ *   button or the first input).
  *
- * 叠层弹窗用模块级栈仲裁（子项目选择器 → 创建表单会同时挂载两层面板）：
- * 只有最上层弹窗拥有 Tab 陷阱——否则后台层的陷阱会把焦点拽出前台面板，
- * Tab 在表单里"走不动"；isTopmost() 一并导出，供各对话框自己的 Esc 处理
- * 做穿透闸门（一次 Esc 只关最上层）。
+ * Stacked dialogs are arbitrated by a module-level stack (the sub-project
+ * picker → creation form mounts two panels at once): only the topmost dialog
+ * owns the Tab trap — otherwise the background layer's trap would drag focus
+ * out of the foreground panel and Tab would get stuck in the form. isTopmost()
+ * is exported too, so each dialog's own Esc handling can use it as a
+ * pass-through gate (one Esc closes only the topmost).
  */
 const modalStack: number[] = []
 let modalSeq = 0
@@ -18,7 +21,7 @@ export function useModalFocus(panel: Ref<HTMLElement | null>, initial?: () => vo
   const id = ++modalSeq
   let prevFocus: Element | null = null
 
-  /** 本弹窗是否为栈顶（叠加时只有最上层响应 Tab 陷阱与 Esc） */
+  /** Whether this dialog is the top of the stack (when stacked, only the topmost responds to the Tab trap and Esc) */
   function isTopmost(): boolean {
     return modalStack[modalStack.length - 1] === id
   }

@@ -1,18 +1,20 @@
 [package]
 name = "noterm-app"
-description = "NoTerm 桌面应用（Tauri 壳）"
+description = "NoTerm desktop app (Tauri shell)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
 [lib]
-# `_lib` 后缀避免与 bin 名冲突（Windows 平台必需）
+# The `_lib` suffix avoids clashing with the bin name (required on
+# Windows)
 name = "noterm_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-# bin 名即 dev 模式的进程名（Dock 悬停显示它），与 tauri.conf.json 的
-# mainBinaryName 保持一致；打包产物名由 productName 决定，不受此处影响
+# The bin name is the process name in dev mode (shown in the Dock
+# hover); keep it in sync with tauri.conf.json's mainBinaryName. The
+# bundled artifact name comes from productName and is unaffected here.
 [[bin]]
 name = "NoTerm"
 path = "src/main.rs"
@@ -31,14 +33,19 @@ tokio.workspace = true
 tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-dialog = "2.7.2"
 tauri-plugin-notification = "2"
-# 单实例保护：双开会导致两个引擎认领/打架同一批进程组与存档
+# Single-instance guard: two running instances would have two engines
+# fighting over the same process groups and archive
 tauri-plugin-single-instance = "2"
-# 通知投递身份：set_application(identifier) 让 dev 裸二进制的通知挂应用图标，
-# 版本须与 tauri-plugin-notification 依赖的 mac-notification-sys 保持一致
+# Notification delivery identity: set_application(identifier) makes dev
+# bare-binary notifications carry the app icon; the version must stay in
+# sync with the mac-notification-sys that tauri-plugin-notification
+# depends on
 mac-notification-sys = "0.6"
-# 毛玻璃材质（macOS vibrancy）：主窗口 sidebar 材质，配合透明窗口与半透明底色
+# Vibrancy material (macOS): the main window's sidebar material, paired
+# with a transparent window and translucent background
 window-vibrancy = "0.5"
 
-# 红绿灯位置自愈：强制 tao 内容视图重绘（见 lib.rs force_content_redraw）
+# Traffic-light position self-healing: force tao content-view redraws
+# (see force_content_redraw in lib.rs)
 [target."cfg(target_os = \"macos\")".dependencies]
 objc2 = "0.6"

@@ -19,11 +19,11 @@ export interface AddProjectForm {
   url: string
   restart: RestartPolicy
   tags: string[]
-  /** 访问方式档位（提交时映射 url/url_auto/no_ui；不随表单外发） */
+  /** Access-mode choice (mapped to url/url_auto/no_ui on submit; not sent with the form) */
   openWith: "auto" | "url" | "none"
 }
 
-/** 崩溃自动重启的三档策略（产品文档 模块 C） */
+/** The three crash-restart policies (product doc, module C) */
 const RESTART_OPTIONS: {
   value: RestartPolicy
   labelKey: "dialog.restartNever" | "dialog.restartOnFailure" | "dialog.restartAlways"
@@ -33,22 +33,22 @@ const RESTART_OPTIONS: {
   { value: "always", labelKey: "dialog.restartAlways" },
 ]
 
-/** 常用启动命令快捷片（点击填入；来自原型定稿的三个高频样例） */
+/** Common start-command chips (click to fill in; three high-frequency samples from the finalized prototype) */
 const COMMAND_CHIPS = ["npm run dev", "cargo run", "python main.py"]
 
 const props = defineProps<{
   submitting: boolean
   error: string | null
-  /** 编辑模式：传入带 id 的配置则预填并切换为"编辑项目"；不带 id 视为模板预填 */
+  /** Edit mode: a config with an id prefills and switches to "edit project"; without an id it's treated as a template prefill */
   initial?: ProjectConfig | null
-  /** 命令识别来源（"打开已有项目"流程带入），非空时命令下方显示识别标注 */
+  /** Command detection source (brought in by the "open existing project" flow); when non-null an annotation shows under the command */
   commandSource?: string | null
 }>()
 
-/** 编辑判定看真实 id：新建/模板/拖入预填的 id 是空串，必须显示"添加项目" */
+/** Edit detection uses the real id: new/template/drag-prefilled entries have an empty id and must show "add project" */
 const isEditing = computed(() => !!props.initial?.id)
 
-/** 识别标注：随"浏览"换目录实时更新 */
+/** Detection annotation: updates live as "Browse" changes the directory */
 const source = ref(props.commandSource ?? null)
 
 const emit = defineEmits<{ close: []; submit: [form: AddProjectForm] }>()
@@ -91,11 +91,12 @@ const form = reactive<AddProjectForm>(
       },
 )
 
-// ---------- 访问方式（启动与访问解耦，原型 open_with 三档）----------
-// auto = 引擎从服务输出学习（url 保留、url_auto=true，可继续跟踪新端口）；
-// url = 手动填写（url_auto=false，永不被学习覆盖）；none = 无界面服务
-// （no_ui=true：不学习/不探测，UI 不出「打开」）。
-// 编辑态归位：no_ui → none；url_auto → auto；其余（手填/未配）→ url/auto 无值时归 auto
+// ---------- Access mode (launch and access decoupled; three open_with tiers) ----------
+// auto = the engine learns from service output (url kept, url_auto=true, keeps
+// tracking new ports); url = manual entry (url_auto=false, never overwritten
+// by learning); none = no-UI service (no_ui=true: no learning/probing, no
+// "Open" in the UI). Edit-state mapping: no_ui → none; url_auto → auto; the
+// rest (manual/unset) → url, or auto when empty
 const openWith = computed<"auto" | "url" | "none">({
   get: () => (form.openWith === "url" || form.openWith === "none" ? form.openWith : "auto"),
   set: (v) => {
@@ -103,8 +104,9 @@ const openWith = computed<"auto" | "url" | "none">({
   },
 })
 
-// ---------- 环境变量行编辑器（替代 textarea）：敏感键值打码、.env 整段粘贴
-// 导入。行是唯一编辑事实源，序列化回 form.envRaw 供既有提交链路复用 ----------
+// ---------- Env-var row editor (replaces a textarea): sensitive values masked,
+// whole .env blocks import via paste. Rows are the single editing source of
+// truth, serialized back into form.envRaw for the existing submit pipeline ----------
 type EnvRow = { key: string; value: string }
 const envRows = ref<EnvRow[]>(parseEnvRows(form.envRaw))
 
@@ -129,8 +131,8 @@ watch(
   { deep: true },
 )
 
-/** 敏感键（KEY/TOKEN/SECRET/PASSWORD 命中）值打码——本地 JSON 明文存储，
- *  UI 至少遮盖（原型批注同口径） */
+/** Sensitive keys (matching KEY/TOKEN/SECRET/PASSWORD) get masked values —
+ *  storage is plain local JSON, so the UI should at least hide them */
 function isSensitive(key: string): boolean {
   return /key|token|secret|password/i.test(key)
 }
@@ -142,8 +144,9 @@ function addEnvRow() {
   nextTick(() => envKeyInput.value?.focus())
 }
 
-/** 整段 .env 粘贴进 Key 即批量导入：跳过空行/注释/无 = 行，剥 export 前缀、
- *  去包裹引号；首行填当前空行，其余追加 */
+/** Pasting a whole .env into a Key cell imports it in bulk: skips blank
+ *  lines/comments/lines without =, strips the export prefix and wrapping
+ *  quotes; the first entry fills the current empty row, the rest append */
 function onEnvKeyPaste(row: EnvRow, e: ClipboardEvent) {
   const text = e.clipboardData?.getData("text") ?? ""
   if (!text || (!text.includes("\n") && !text.includes("="))) return
@@ -170,7 +173,7 @@ function onEnvKeyPaste(row: EnvRow, e: ClipboardEvent) {
   envRows.value.push(...parsed)
 }
 
-// ---------- 路径失焦校验：非空但不像绝对路径时给一句修正提示 ----------
+// ---------- Path blur validation: non-empty but not absolute-path-shaped gets a one-line correction hint ----------
 const pathInvalid = ref(false)
 
 function checkPath() {
@@ -184,9 +187,10 @@ const pathHint = computed(() => {
   return t("dialog.pathHint")
 })
 
-// ---------- More options 折叠 + 右侧摘要 ----------
-// 编辑态有内容（标签/环境变量）才默认展开；`?.length !== 0` 在 undefined 时
-// 恒真（2026-10-11 审查抓到：无标签无环境变量的项目编辑时折叠区错误展开）
+// ---------- More options fold + right-side summary ----------
+// Edit mode expands by default only when there's content (tags/env vars);
+// `?.length !== 0` is always true for undefined (a review caught it: editing
+// a project with no tags and no env vars wrongly expanded the section)
 const moreOpen = ref(
   props.initial
     ? (props.initial.tags?.length ?? 0) > 0 || Object.keys(props.initial.env).length > 0
@@ -205,13 +209,14 @@ const moreSummary = computed(() => {
   return parts.join(" · ")
 })
 
-/** 主按钮门控（原型）：路径与启动命令就绪前保持灰 */
+/** Primary button gating: stays disabled until path and start command are ready */
 const canSubmit = computed(() => form.path.trim().length > 3 && form.command.trim().length > 0)
 
 const pathInput = ref<HTMLInputElement | null>(null)
 
-/** 系统目录选择器：选定目录后顺手带出项目名（目录名），
- * 并重新识别启动命令（识别到才覆盖并标注来源，识别不到清掉旧标注） */
+/** System directory picker: after choosing, carry over the project name
+ * (directory name) and re-detect the start command (overwrite and annotate
+ * the source only on a hit; clear the old annotation on a miss) */
 async function pickDirectory() {
   const selected = await open({ directory: true, multiple: false, title: t("dialog.pickDir") })
   if (typeof selected !== "string") return
@@ -232,17 +237,18 @@ async function pickDirectory() {
 
 function onSubmit() {
   if (!canSubmit.value) return
-  // openWith 档位随表单外发，validateForm 映射 url/url_auto/no_ui：
-  // auto 保留预填的已学 url（url_auto=true 继续跟踪）；url 手填；none 整档无访问
+  // The openWith tier goes out with the form; validateForm maps it to
+  // url/url_auto/no_ui: auto keeps the prefilled learned url (url_auto=true
+  // keeps tracking); url is manual; none means no access at all
   emit("submit", { ...form })
 }
 
 function onKeydown(e: KeyboardEvent) {
-  // 叠层闸门：子项目选择器仍在底层挂载时，Esc 只关最上层的表单
+  // Layering gate: while the subproject picker is still mounted underneath, Esc closes only the topmost form
   if (e.key === "Escape" && isTopmost()) emit("close")
 }
 
-// 校验错误出现在可滚动区末尾：出现时滚入视野，否则用户以为"点了没反应"
+// Validation errors appear at the end of the scrollable area: scroll them into view, otherwise users think "clicking did nothing"
 const errorRef = ref<HTMLElement | null>(null)
 
 watch(
@@ -254,7 +260,7 @@ watch(
   },
 )
 
-// 无障碍基线：role=dialog + 焦点陷阱 + 关闭后焦点归还；首焦点落在路径输入框
+// Accessibility baseline: role=dialog + focus trap + focus returned on close; initial focus lands on the path input
 const panelRef = ref<HTMLElement | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
 const firstFieldInput = ref<HTMLInputElement | null>(null)
@@ -279,20 +285,24 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
         aria-modal="true"
         :aria-label="isEditing ? t('dialog.editTitle') : t('dialog.addTitle')"
       >
-        <!-- 无 X 关闭钮（2026-10-09 用户裁定：对齐原生 sheet 惯例，关闭只走
-             「提交 / 取消」双钮；Esc 同取消语义，模态焦点陷阱内建） -->
+        <!-- No X close button (native sheet convention: closing goes through
+             the "Submit / Cancel" pair only; Esc means cancel; the modal focus
+             trap is built in) -->
         <div class="mb-4 text-[15px] font-semibold text-ink">
           {{ isEditing ? t("dialog.editTitle") : t("dialog.addTitle") }}
         </div>
 
         <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="onSubmit">
-          <!-- p-0.5 -m-0.5：字段聚焦环（2px accent 外圈）向四方出界 2px，
-               而 overflow 容器会在内容盒边缘裁切——等量负外边距把裁切边界
-               外扩 2px，内容位置不变，环有处可画 -->
+          <!-- p-0.5 -m-0.5: the field focus ring (2px accent halo) bleeds
+               2px on all sides while the overflow container clips at the
+               content-box edge — the equal negative margin pushes the clip
+               boundary out 2px without moving the content, giving the ring
+               room to draw -->
           <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-0.5 -m-0.5">
-            <!-- 字段顺序面向"不懂终端"的用户（原型定稿）：先说在哪里（路径，
-                 选完自动带出名称）、怎么跑（命令 + 快捷片）；访问方式独立成
-                 段（启动与访问解耦）；低频的备注/重启/标签/环境变量收进折叠 -->
+            <!-- Field order targets non-terminal users: first where (path,
+                 auto-carrying the name), then how to run (command + chips);
+                 the access mode is its own section (launch and access
+                 decoupled); low-frequency note/restart/tags/env vars fold away -->
             <div>
               <label class="field-label" for="np-path">{{ t("dialog.path") }}</label>
               <div class="flex gap-2">
@@ -405,7 +415,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
               </p>
             </div>
 
-            <!-- More options 折叠：备注/自动重启/标签/环境变量；行右侧摘要 -->
+            <!-- More options fold: note/auto-restart/tags/env vars; summary on the row's right -->
             <div class="border-t-[0.5px] border-hairline pt-1">
               <button
                 type="button"
@@ -522,7 +532,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown))
               </div>
             </div>
 
-            <!-- 错误条：role=alert 保证读屏播报；出现在滚动区内，watch 里滚动定位避免"点了没反应" -->
+            <!-- Error strip: role=alert ensures screen reader announcement; it appears inside the scroll area, and the watch scrolls to it to avoid "clicking did nothing" -->
             <p
               v-if="error"
               ref="errorRef"

@@ -1,7 +1,9 @@
-//! Tauri 壳层：把 noterm-engine 暴露为前端 command，并把引擎事件转发为全局事件。
+//! Tauri shell layer: exposes noterm-engine as frontend commands and
+//! forwards engine events as global events.
 //!
-//! 状态权威源原则：GUI 进程内的 Engine 实例是唯一事实来源（Phase 2 的
-//! `noterm-mcp` 将作为瘦客户端经本地 HTTP 与本实例对话）。
+//! Single-source-of-truth principle: the Engine instance inside the GUI
+//! process is the only source of truth (`noterm-mcp` is a thin client that
+//! talks to this same instance over local HTTP).
 
 use noterm_engine::{
     CliRunError, DetectedCommand, Engine, EngineError, LiveDetail, LogLine, ProjectConfig,
@@ -21,19 +23,23 @@ use cli_commands::{
     cli_set_user, cli_snapshot,
 };
 
-/// 托盘菜单文案语言（跟随前端设置页；持久化到应用数据目录 locale 文件）
+/// Default UI language for tray menu copy (follows the frontend settings
+/// page; persisted to a locale file in the app data dir)
 pub const DEFAULT_LOCALE: &str = "zh";
 
-/// 托管的应用状态。命令入口先克隆 Arc 再释放锁，避免守卫跨越 await。
+/// Managed app state. Command entry points clone the Arc and release the
+/// lock before awaiting, so no guard is ever held across an await.
 pub struct AppState {
     pub engine: Arc<Engine>,
-    /// 令牌落盘路径（0600），设置页展示接入信息用
+    /// Path of the persisted token file (0600); shown on the settings page
+    /// for access info
     pub token_path: std::path::PathBuf,
-    /// 本地 API 端口（NOTERM_API_PORT 可覆盖默认值）
+    /// Local API port (NOTERM_API_PORT overrides the default)
     pub api_port: u16,
-    /// UI 语言（zh / en），托盘菜单文案跟随
+    /// UI language (zh / en); tray menu copy follows it
     pub locale: String,
-    /// 默认终端 id（terminal 模块候选白名单内；「使用终端打开」动作用）
+    /// Default terminal id (must be in the terminal module's candidate
+    /// whitelist; used by the "open in terminal" action)
     pub terminal: String,
 }
 
@@ -45,11 +51,14 @@ fn engine_of(state: &tauri::State<'_, Mutex<AppState>>) -> Arc<Engine> {
         .clone()
 }
 
-/// 命令层结构化错误：code = 封闭机器码（前端 i18n 键 errors.<code>），
-/// detail = 技术细节供 `{detail}` 插值，hint = 可选网络病因码（前端
-/// errors.hints.<code> 追加展示）。前端据此本地化 toast/错误条，不把
-/// 引擎细节串直接铺进界面（2026-10-11 错误码裁定）。HTTP/MCP 侧不受
-/// 影响（server 直返英文 Display，Agent 口径）。
+/// Structured command-layer error: code = closed-set machine code (the
+/// frontend's i18n key errors.<code>), detail = technical detail
+/// interpolated as `{detail}`, hint = optional network cause code (the
+/// frontend additionally shows errors.hints.<code>). The frontend
+/// localizes toasts/error bars from these instead of dumping raw engine
+/// detail strings into the UI. The HTTP/MCP side is unaffected: the
+/// server returns the English Display string directly (Agent-facing
+/// wording).
 #[derive(serde::Serialize)]
 pub struct CmdError {
     pub code: String,
@@ -67,7 +76,7 @@ impl CmdError {
         }
     }
 
-    /// 无技术细节的语义错误（纯码）
+    /// Semantic error without technical detail (bare code)
     fn coded(code: &str) -> Self {
         Self {
             code: code.into(),
@@ -76,7 +85,7 @@ impl CmdError {
         }
     }
 
-    /// 带技术细节的语义错误
+    /// Semantic error with technical detail
     fn coded_detail(code: &str, detail: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -125,22 +134,27 @@ fn engine_info() -> String {
     noterm_engine::engine_info()
 }
 
-/// "打开已有项目"流程：从目录的清单/入口文件推断启动命令（识别不到返回 None，交给用户手填）
+/// "Open existing project" flow: infer the start command from the
+/// directory's manifest/entry files (returns None when nothing is
+/// recognized, leaving it for the user to fill in)
 #[tauri::command]
 fn detect_project_command(path: String) -> Option<DetectedCommand> {
     noterm_engine::manifest::detect_command(std::path::Path::new(&path))
 }
 
-/// 容器目录：只扫一层列举可运行的子项目候选，交由用户选择导入
+/// Container directory: scan a single level to list runnable sub-project
+/// candidates for the user to pick and import
 #[tauri::command]
 fn detect_subprojects(path: String) -> Vec<DetectedCommand> {
     noterm_engine::manifest::detect_subprojects(std::path::Path::new(&path))
 }
 
-/// 系统强调色（System Settings → Appearance）：读取全局偏好换算十六进制色值。
-/// AppleAccentColor：0 红 / 1 橙 / 2 黄 / 3 绿 / 4 蓝 / 5 紫 / 6 粉；
-/// -1 或未设置（多彩色）→ 再看 AppleAquaColorVariant（6 = 石墨）；其余回退默认蓝。
-/// 第一版只在启动时由前端调用一次，不做实时监听。
+/// System accent color (System Settings → Appearance): read the global
+/// preference and map it to a hex value.
+/// AppleAccentColor: 0 red / 1 orange / 2 yellow / 3 green / 4 blue /
+/// 5 purple / 6 pink; -1 or unset (multicolor) → check
+/// AppleAquaColorVariant (6 = graphite); anything else falls back to the
+/// default blue. Called once by the frontend at startup; no live watching.
 #[tauri::command]
 fn read_accent_color() -> Option<String> {
     fn read_int(key: &str) -> Option<i32> {
@@ -163,9 +177,9 @@ fn read_accent_color() -> Option<String> {
         Some(6) => "#FF2D55",
         _ => {
             if read_int("AppleAquaColorVariant") == Some(6) {
-                "#8E8E93" // 石墨
+                "#8E8E93" // graphite
             } else {
-                return None; // 多彩色 / 未设置：保留应用默认蓝
+                return None; // multicolor / unset: keep the app's default blue
             }
         }
     };
@@ -240,8 +254,10 @@ async fn restart_service(
         .map_err(CmdError::from)
 }
 
-/// 详情页右栏实时体检回填：资源采样环 / 进程树 / 探活环 / 动态事件。
-/// 历史归引擎持有，前端按 3s 轮询同一命令，切页签不丢曲线
+/// Live-health backfill for the detail page's right pane: resource sample
+/// ring / process tree / probe ring / recent events. History lives in the
+/// engine; the frontend polls this same command every 3s, so switching
+/// tabs keeps the curves
 #[tauri::command]
 fn live_detail(state: tauri::State<'_, Mutex<AppState>>, id: String) -> CmdResult<LiveDetail> {
     engine_of(&state).live_detail(&id).map_err(CmdError::from)
@@ -268,16 +284,19 @@ fn tail_logs(
         .map_err(CmdError::from)
 }
 
-/// 拖拽落点校验：路径是否为目录
+/// Drag-drop target validation: whether the path is a directory
 #[tauri::command]
 fn path_is_dir(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
 }
 
-/// 设置页展示的 MCP 接入信息：端口、令牌、noterm-mcp 二进制路径。bin_path
-/// 优先返回 staged copy 的稳定路径（应用数据目录 bin/ 下，跨 app 更新/
-/// 挪动/translocation 不变——Agent 配一次终身有效）；staging 缺位时回落
-/// bundle 推导路径并报 bin_ready=false，设置页据此给人话提示而非假路径
+/// MCP access info shown on the settings page: port, token, and the
+/// noterm-mcp binary path. bin_path prefers the staged copy's stable path
+/// (under the app data dir's bin/, invariant across app updates/moves/
+/// translocation — configure the Agent once and it keeps working); when
+/// staging is absent it falls back to the bundle-derived path and reports
+/// bin_ready=false so the settings page can show a human explanation
+/// instead of a bogus path
 #[derive(serde::Serialize)]
 struct McpInfo {
     port: u16,
@@ -308,8 +327,9 @@ fn mcp_info(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> 
     })
 }
 
-/// staged copy 的目标路径（应用数据目录 bin/noterm-mcp——分发契约路径，
-/// 公开后不可再改，见 vault 迭代文档 noterm-mcp分发-规划）
+/// Destination path of the staged copy (app data dir bin/noterm-mcp — a
+/// distribution-contract path that must not change once published; see
+/// the vault iteration doc "noterm-mcp分发-规划")
 fn mcp_staged_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     app.path()
         .app_data_dir()
@@ -317,9 +337,10 @@ fn mcp_staged_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
         .map(|d| d.join("bin").join("noterm-mcp"))
 }
 
-/// 原子落位一份文件（tmp + rename + 0o755）：同文件系统内 rename 原子替换，
-/// 运行中的旧副本按 Unix 惯例继续持有旧 inode；失败清理 tmp。独立成纯
-/// 函数以便单测
+/// Atomically stage a file (tmp + rename + 0o755): rename is an atomic
+/// replace within the same filesystem, and the running old copy keeps
+/// holding the old inode per Unix convention; tmp is cleaned up on
+/// failure. Kept as a pure standalone function for unit testing
 fn stage_file_atomic(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if let Some(dir) = dst.parent() {
         std::fs::create_dir_all(dir)?;
@@ -340,14 +361,19 @@ fn stage_file_atomic(src: &std::path::Path, dst: &std::path::Path) -> std::io::R
     }
 }
 
-/// MCP 分发 staged copy（2026-10-09 定稿）：启动时把 noterm-mcp 拷到应用
-/// 数据目录 bin/ 下——该路径跨 app 更新/挪动/translocation 稳定，Agent 配
-/// 一次终身有效；app 自写文件无隔离属性（ad-hoc 分发零额外放行步骤）。
-/// 源候选按优先级：exe 同目录（打包形态 externalBin 落在 Contents/MacOS/；
-/// dev 形态恰为 target/debug 同口味构建）、../release/（dev 用 pnpm
-/// build:mcp 的产物）。字节一致跳过；不一致原子替换。任何失败静默降级：
-/// mcp_info 报 bin_ready=false 由设置页人话提示，不阻断启动；缺源不删
-/// 既有 staged（旧版本继续可用直到下次成功刷新）
+/// MCP distribution staged copy: at startup, copy noterm-mcp into the
+/// app data dir's bin/ — that path is stable across app updates/moves/
+/// translocation, so configuring the Agent once lasts forever; files the
+/// app writes itself carry no quarantine attribute (zero extra approval
+/// steps under ad-hoc distribution). Source candidates, by priority:
+/// next to the exe (packaged builds put the externalBin in
+/// Contents/MacOS/; dev builds happen to be the same-flavor build in
+/// target/debug), then ../release/ (the pnpm build:mcp artifact in dev).
+/// Skipped when the bytes are identical; otherwise replaced atomically.
+/// Any failure degrades silently: mcp_info reports bin_ready=false and
+/// the settings page explains it in plain language; startup is never
+/// blocked, and a missing source never deletes the existing staged copy
+/// (the old version stays usable until the next successful refresh)
 fn stage_mcp_binary(app: &tauri::AppHandle) {
     let Some(dst) = mcp_staged_path(app) else {
         return;
@@ -373,16 +399,20 @@ fn stage_mcp_binary(app: &tauri::AppHandle) {
     let _ = stage_file_atomic(src, &dst);
 }
 
-/// 打开设置独立窗口（settings.html，2026-10-05 自主窗口模态迁移）。单例
-/// 语义：窗口在 tauri.conf 静态定义（visible: false 启动即建、状态常驻），
-/// 关闭走全局 CloseRequested → hide 不销毁——重开只是 show + 置前，
-/// macOS 设置窗口的即开即用惯例。⌘,（菜单事件经前端）与工具栏入口共用
+/// Open the standalone settings window (settings.html). Singleton
+/// semantics: the window is statically defined in tauri.conf (visible:
+/// false — created at startup, state persists), and closing goes through
+/// the global CloseRequested → hide-without-destroy — reopening is just
+/// show + bring-to-front, matching the instant-open convention of macOS
+/// settings windows. Shared by ⌘, (the menu event routed through the
+/// frontend) and the toolbar entry
 #[tauri::command]
 fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
     let window = app
         .get_webview_window("settings")
         .ok_or_else(|| CmdError::coded("settings_window_missing"))?;
-    // 最小化状态下 show/set_focus 不还原图标——先 unminimize 才能唤回窗口
+    // While minimized, show/set_focus does not restore the window —
+    // unminimize first to bring it back
     let _ = window.unminimize();
     window.show().map_err(|e| CmdError::raw(e.to_string()))?;
     window
@@ -391,14 +421,15 @@ fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
-/// 前端语言切换同步：持久化到应用数据目录（跨重启生效），并立即重建托盘菜单文案
+/// Frontend language-switch sync: persist to the app data dir (survives
+/// restarts) and rebuild the localized tray menu copy immediately
 #[tauri::command]
 fn set_locale(
     app: tauri::AppHandle,
     state: tauri::State<'_, Mutex<AppState>>,
     locale: String,
 ) -> CmdResult<()> {
-    // 目前仅中英两语；未知值归一到中文
+    // Only zh/en exist today; unknown values normalize to zh
     let locale = if locale == "en" { "en" } else { "zh" }.to_string();
     let data_dir = app
         .path()
@@ -410,16 +441,19 @@ fn set_locale(
         .unwrap_or_else(|e| e.into_inner())
         .locale
         .clone_from(&locale);
-    // 文案跟随语言的有两处：托盘菜单 + 系统菜单栏（App/View 组自定义项）。
-    // 只重建托盘会让菜单栏滞留在旧语言直到重启
+    // Two places carry localized copy: the tray menu and the system menu
+    // bar (custom items in the App/View groups). Rebuilding only the tray
+    // would leave the menu bar stuck in the old language until restart
     tray::rebuild(&app).map_err(|e| CmdError::raw(e.to_string()))?;
     menu::build_and_set(&app, &locale).map_err(|e| CmdError::raw(e.to_string()))?;
     Ok(())
 }
 
-/// 当前持久化的 UI 语言。前端启动时读回对账（i18n.ts initI18n）：本文件是
-/// 唯一权威，localStorage 只作首绘缓存——前端不再反向推送，两处存储不会
-/// 各说各话（菜单栏语言与界面语言分叉，2026-10-11 实录）
+/// Currently persisted UI language. The frontend reads it back at startup
+/// to reconcile (i18n.ts initI18n): this file is the single authority and
+/// localStorage is only a first-paint cache — the frontend never pushes
+/// back, so the two stores cannot disagree (which once left the menu bar
+/// and the UI in different languages)
 #[tauri::command]
 fn get_locale(state: tauri::State<'_, Mutex<AppState>>) -> String {
     state
@@ -429,17 +463,20 @@ fn get_locale(state: tauri::State<'_, Mutex<AppState>>) -> String {
         .clone()
 }
 
-// ---------- 网络代理（设置 → 网络；0.9.2） ----------
+// ---------- Network proxy (Settings → Network) ----------
 
-/// 设置页网络分区的视图：完整配置 + 生效来源/地址（已抹凭据）+ Auto 档
-/// 两个来源各自的检出结果（透明化行）。展示地址只做诊断参考，不回传
-/// 凭据（铁律：token 只进进程环境）
+/// View for the settings page's network section: full config + effective
+/// source/address (credentials stripped) + each Auto source's own
+/// detection result (transparency rows). Displayed addresses are
+/// diagnostics only; credentials are never echoed back (iron rule:
+/// tokens live only in process environments)
 #[derive(serde::Serialize)]
 struct NetworkSettingsView {
     config: noterm_engine::proxy::NetworkConfig,
     effective_source: noterm_engine::ProxySource,
     effective_address: Option<String>,
-    /// Auto 透明化：终端环境变量 / macOS 系统代理各自检出的地址（None=未设置）
+    /// Auto transparency: the addresses detected from terminal env vars /
+    /// the macOS system proxy respectively (None = unset)
     auto_shell: Option<String>,
     auto_system: Option<String>,
 }
@@ -458,9 +495,10 @@ async fn get_network_settings() -> CmdResult<NetworkSettingsView> {
     })
 }
 
-/// 保存网络配置（模式/绕过列表/服务开关）：校验 → 规整 → 持久化
-/// network.json → 引擎全局即时生效（后续 spawn 与版本检测即用新值，
-/// registry 客户端按签名热重建）→ 广播事件
+/// Save the network config (mode/bypass list/service toggle): validate →
+/// normalize → persist to network.json → apply immediately to the engine
+/// global (subsequent spawns and version checks use the new value; the
+/// registry client hot-rebuilds by signature) → broadcast the event
 #[tauri::command]
 async fn set_network_settings(
     app: tauri::AppHandle,
@@ -471,8 +509,9 @@ async fn set_network_settings(
     {
         return Err(CmdError::coded("proxy_invalid_scheme"));
     }
-    // 绕过条目规整：去空白、拒含逗号/空格的条目（列表本身以逗号拼接进
-    // no_proxy，条目内出现逗号会劈出假条目）、去重
+    // Bypass entry normalization: trim, reject entries containing commas
+    // or whitespace (the list itself is comma-joined into no_proxy, so a
+    // comma inside an entry would split into bogus entries), dedupe
     let mut bypass: Vec<String> = Vec::new();
     for entry in &config.bypass {
         let e = entry.trim();
@@ -499,8 +538,11 @@ async fn set_network_settings(
     Ok(())
 }
 
-/// 测试连接：对候选模式（未保存也行）做一次真实握手，返回耗时/失败原因。
-/// 失败原因经引擎侧抹凭据；探测目标 = brew 版本数据源（直连最疼的路线）
+/// Test connection: perform one real handshake against the candidate mode
+/// (saved or not) and return elapsed time / failure reason. Failure
+/// reasons are credential-stripped on the engine side; the probe target
+/// is the brew version data source (the route that hurts most when
+/// direct)
 #[derive(serde::Serialize)]
 struct ProxyTestResult {
     ok: bool,
@@ -525,7 +567,8 @@ async fn test_proxy(mode: noterm_engine::ProxyMode) -> CmdResult<ProxyTestResult
     }
 }
 
-/// 批量重启运行中的服务（网络设置变更后「重启 N 个服务」一键应用）
+/// Restart all running services in one batch (the "restart N services"
+/// shortcut after a network settings change)
 #[derive(serde::Serialize)]
 struct RestartRunningResult {
     ok_count: usize,
@@ -541,7 +584,8 @@ async fn restart_running_services(
     Ok(RestartRunningResult { ok_count, failed })
 }
 
-/// 某工具最近一次动作的输出留档（详情页「动作输出」卡冷开时补齐）
+/// Archived output of a tool's most recent action (backfills the detail
+/// page's "action output" card on cold open)
 #[tauri::command]
 fn cli_action_log(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -550,9 +594,10 @@ fn cli_action_log(
     engine_of(&state).cli_action_log(&key)
 }
 
-// ---------- 终端集成（terminal.rs；仅 GUI 入口的动作，见模块头注释） ----------
+// ---------- Terminal integration (terminal.rs; GUI-only actions, see the module header) ----------
 
-/// 设置页「终端」下拉的数据源：检测到的终端 + 当前默认
+/// Data source for the settings page's "Terminal" dropdown: detected
+/// terminals + the current default
 #[derive(serde::Serialize)]
 struct TerminalList {
     current: String,
@@ -573,15 +618,18 @@ fn terminal_list(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>
     }
 }
 
-/// 在默认终端中打开目录（项目工作目录 / 工具二进制目录，目录语义）
+/// Open a directory in the default terminal (project working dir / tool
+/// binary dir — directory semantics)
 #[tauri::command]
 async fn terminal_open(state: tauri::State<'_, Mutex<AppState>>, dir: String) -> CmdResult<()> {
-    // 存档里的终端可能已卸载：执行时再归一一次，未知值回落 Terminal
+    // The persisted terminal may have been uninstalled: normalize again
+    // at execution time; unknown values fall back to Terminal
     let term = terminal::normalize(&state.lock().unwrap_or_else(|e| e.into_inner()).terminal);
     terminal::open_in(&term, std::path::Path::new(&dir)).await
 }
 
-/// 设置默认终端（持久化 app-data/terminal，立即生效；未知 id 拒绝）
+/// Set the default terminal (persisted to app-data/terminal, effective
+/// immediately; unknown ids rejected)
 #[tauri::command]
 fn terminal_set_default(
     app: tauri::AppHandle,
@@ -605,9 +653,12 @@ fn terminal_set_default(
     Ok(())
 }
 
-/// 旧 id（run.noterm.app）遗留目录的一次性迁移，见 setup 处注释。
-/// 存档（projects.json / locale / agent-token）搬进新 id 的数据目录后删除旧目录；
-/// WebKit / Caches 下的旧 id 目录是系统按 id 生成的缓存态，直接删除。
+/// One-time migration of the legacy identifier (run.noterm.app)
+/// directories; see the comment at the setup call site. Archives
+/// (projects.json / locale / agent-token) move into the new identifier's
+/// data dir and then the old dir is removed; the old-id dirs under
+/// WebKit / Caches are id-derived system cache state and are simply
+/// deleted.
 fn migrate_legacy_identifier_dirs(app: &tauri::App) {
     let Ok(new_dir) = app.path().app_data_dir() else {
         return;
@@ -622,7 +673,8 @@ fn migrate_legacy_identifier_dirs(app: &tauri::App) {
         if let Ok(entries) = std::fs::read_dir(&legacy_data) {
             for entry in entries.flatten() {
                 let to = new_dir.join(entry.file_name());
-                // 目标已存在（新数据更新）时跳过：绝不覆盖新目录里的内容
+                // Skip when the destination already exists (newer data):
+                // never overwrite anything in the new dir
                 if to.exists() || std::fs::rename(entry.path(), &to).is_err() {
                     all_moved = false;
                 }
@@ -647,10 +699,13 @@ fn migrate_legacy_identifier_dirs(app: &tauri::App) {
     }
 }
 
-/// 红绿灯位置自愈（macOS）：强制 tao 内容视图重绘。
-/// tao 在自身视图 drawRect 里重应用 trafficLightPosition（见 tao view.rs draw_rect），
-/// 但 macOS 重排标题栏（hide/show、激活切换等）后不会再触发它的 drawRect，
-/// 按钮就停留在被重排后的默认贴顶位。setNeedsDisplay 让 tao 立即重跑一次布局。
+/// Traffic-light position self-healing (macOS): force a tao content view
+/// redraw. tao re-applies trafficLightPosition in its own view's drawRect
+/// (see tao view.rs draw_rect), but after macOS relayouts the title bar
+/// (hide/show, activation switches, …) that drawRect is not triggered
+/// again, so the buttons stay stuck at the relaid-out default top-left
+/// position. setNeedsDisplay makes tao immediately run one more layout
+/// pass.
 #[cfg(target_os = "macos")]
 fn force_content_redraw(ns_view: *mut std::ffi::c_void) {
     if ns_view.is_null() {
@@ -662,10 +717,13 @@ fn force_content_redraw(ns_view: *mut std::ffi::c_void) {
     }
 }
 
-/// 系统辅助功能「降低透明度」是否开启（macOS 10.10+）。
-/// 开启时摘除 vibrancy、前端把半透明背景降级为实色——用户显式要求降低
-/// 合成开销与视觉透明。CSS 媒体查询（prefers-reduced-transparency）要
-/// Safari 17 的 WKWebView 才有，macOS 13 基线不可依赖，故直读 NSWorkspace。
+/// Whether the system accessibility "reduce transparency" setting is on
+/// (macOS 10.10+). When on, vibrancy is removed and the frontend
+/// downgrades translucent backgrounds to solid colors — the user
+/// explicitly asked for less compositing cost and visual transparency.
+/// The CSS media query (prefers-reduced-transparency) requires Safari
+/// 17's WKWebView, which the macOS 13 baseline cannot rely on, so read
+/// NSWorkspace directly.
 #[cfg(target_os = "macos")]
 fn read_reduce_transparency() -> bool {
     unsafe {
@@ -680,7 +738,8 @@ fn read_reduce_transparency() -> bool {
     }
 }
 
-/// 按设置应用/摘除窗口毛玻璃（前端背景实色化由 CSS 类负责）
+/// Apply/remove window vibrancy per the setting (the frontend's
+/// solid-color fallback is handled by a CSS class)
 #[cfg(target_os = "macos")]
 fn apply_window_vibrancy(window: &tauri::WebviewWindow, enabled: bool) {
     use window_vibrancy::{NSVisualEffectMaterial, apply_vibrancy, clear_vibrancy};
@@ -693,7 +752,9 @@ fn apply_window_vibrancy(window: &tauri::WebviewWindow, enabled: bool) {
     }
 }
 
-/// 前端启动时的初始值查询（变化事件只在翻转时发，前端错过首发也不能卡旧态）
+/// Initial-value query at frontend startup (change events fire only on
+/// flips; the frontend must not stay stuck on a stale value if it misses
+/// the first one)
 #[tauri::command]
 fn reduce_transparency() -> bool {
     #[cfg(target_os = "macos")]
@@ -709,11 +770,14 @@ fn reduce_transparency() -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // 单实例保护必须最先注册：第二个实例激活已有窗口后直接退出，
-        // 不进入 setup——否则会 Engine::load 抢接管/交错写同一存档
+        // The single-instance guard must be registered first: a second
+        // instance activates the existing window and exits immediately
+        // without entering setup — otherwise it would race to adopt/
+        // interleave-write the same archive via Engine::load
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
-                // 二次启动唤回主窗口：最小化时 show/set_focus 不还原图标，须先 unminimize
+                // Relaunch brings back the main window: while minimized,
+                // show/set_focus does not restore the icon — unminimize first
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -723,16 +787,21 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        // macOS 规范：点红色关闭键只隐藏窗口（应用常驻 Dock，服务监督不中断），
-        // 点击 Dock 图标经 RunEvent::Reopen 恢复窗口；Cmd+Q 仍完整退出
+        // macOS convention: the red close button only hides the window
+        // (the app stays in the Dock and service supervision continues);
+        // clicking the Dock icon restores it via RunEvent::Reopen; Cmd+Q
+        // still fully quits
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let _ = window.hide();
                 api.prevent_close();
             }
-            // 红绿灯自愈：macOS 会在 hide/show、失焦等时机重排标题栏，把按钮打回
-            // 默认贴顶位；tao 只在自家内容视图重绘时应用 trafficLightPosition，
-            // 不会跟着重排——这里借事件时机强制重绘，让 inset 重新生效
+            // Traffic-light self-healing: macOS relayouts the title bar on
+            // hide/show, focus loss, etc. and pushes the buttons back to
+            // the default top-left spot; tao applies trafficLightPosition
+            // only when its own content view redraws and does not follow
+            // the relayout — piggyback on these events to force a redraw
+            // so the inset takes effect again
             tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) => {
                 #[cfg(target_os = "macos")]
                 force_content_redraw(window.ns_view().unwrap_or(std::ptr::null_mut()));
@@ -740,47 +809,67 @@ pub fn run() {
             _ => {}
         })
         .setup(|app| {
-            // 旧 identifier（run.noterm.app）以 .app 结尾：Tauri 按它命名的数据目录
-            // （Application Support / WebKit / Caches 下的同名目录）在 LaunchServices
-            // 眼里长得像 App 壳，会被注册成幽灵 bundle 与真身争抢通知投递身份——
-            // 打包版系统通知静默失效的根因。换 id 后必须搬走存档并删除旧目录，
-            // 让 LS 无从认领（详见 AGENTS.md 已知坑）。必须先于其余初始化执行。
+            // The legacy identifier (run.noterm.app) ends with .app: the
+            // data dirs Tauri names after it (same-named dirs under
+            // Application Support / WebKit / Caches) look like app bundles
+            // to LaunchServices and get registered as ghost bundles that
+            // fight the real app for the notification delivery identity —
+            // the root cause of silently dead system notifications in
+            // packaged builds. After the id change, archives must be moved
+            // out and the old dirs deleted so LS has nothing to claim (see
+            // the AGENTS.md known pitfalls). Must run before all other
+            // initialization.
             migrate_legacy_identifier_dirs(app);
-            // MCP 分发 staged copy：越早落位越好（Agent 可能早于用户打开
-            // 设置页就在配 MCP）；失败静默降级，不阻断启动
+            // MCP distribution staged copy: the earlier it lands the
+            // better (an Agent may configure MCP before the user ever
+            // opens the settings page); failures degrade silently and
+            // never block startup
             stage_mcp_binary(app.handle());
 
-            // 通知投递身份：mac-notification-sys 内部默认查询必然失败，回退
-            // com.apple.Terminal（dev 下通知挂终端图标）。显式声明本应用身份后，
-            // LaunchServices 须能解析该 id——dev 环境靠图标壳 App
-            // （~/Applications/NoTerm-dev-icon.app，见 AGENTS.md 已知坑），
-            // 打包安装正式版后即真身。须在首条通知前调用，且全程仅此一次。
+            // Notification delivery identity: mac-notification-sys's
+            // internal default lookup always fails and falls back to
+            // com.apple.Terminal (in dev, notifications get the Terminal
+            // icon). After declaring this app's identity explicitly,
+            // LaunchServices must be able to resolve the id — in dev via
+            // the icon-shell app (~/Applications/NoTerm-dev-icon.app, see
+            // the AGENTS.md known pitfalls); once a packaged build is
+            // installed, the real app takes over. Must be called before
+            // the first notification, exactly once for the whole process.
             if let Err(e) = mac_notification_sys::set_application(&app.config().identifier) {
                 eprintln!("notification identity not set; notifications will show the Terminal icon (fix notes in AGENTS.md known pitfalls): {e}");
             }
 
-            // 引擎状态持久化到应用数据目录：~/Library/Application Support/run.noterm.desktop/
+            // Engine state persists to the app data dir:
+            // ~/Library/Application Support/run.noterm.desktop/
             let data_dir = app.path().app_data_dir()?;
             let store_path = data_dir.join("projects.json");
-            // 日志持久化：logs/<project_id>.log（1MB 上限截半压实），启动时回填内存环
+            // Log persistence: logs/<project_id>.log (capped at 1MB,
+            // compacted by truncating half); reloaded into the in-memory
+            // ring at startup
             let engine = Arc::new(Engine::load_with_logs(store_path, data_dir.join("logs")));
 
-            // UI 语言：从应用数据目录恢复（set_locale 持久化），缺省中文
+            // UI language: restored from the app data dir (persisted by
+            // set_locale); defaults to zh
             let locale = std::fs::read_to_string(data_dir.join("locale"))
                 .map(|l| l.trim().to_string())
                 .unwrap_or_default();
             let locale = if locale == "en" { "en" } else { "zh" }.to_string();
 
-            // 默认终端：同款裸文件持久化（terminal_set_default 写）；存档里的
-            // 终端可能已卸载，读入即按候选白名单归一，未知值回落 Terminal
+            // Default terminal: persisted the same bare-file way (written
+            // by terminal_set_default); the persisted terminal may be
+            // uninstalled, so normalize against the candidate whitelist on
+            // read — unknown values fall back to Terminal
             let terminal = std::fs::read_to_string(data_dir.join("terminal"))
                 .map(|t| terminal::normalize(t.trim()))
                 .unwrap_or_else(|_| "Terminal".to_string());
 
-            // 网络代理配置（设置 → 网络）：恢复到引擎全局——后台扫描/版本
-            // 检测/CLI 动作/服务代理注入都读它；缺省 Auto（终端环境语义）。
-            // 旧档（仅 mode 一个字段）靠新字段的 serde 默认值自然兼容；
-            // 畸形存档（手改 network.json）serde 失败回落默认，不阻断启动
+            // Network proxy config (Settings → Network): restore into the
+            // engine global — background scans/version checks/CLI
+            // actions/service proxy injection all read it; defaults to
+            // Auto (terminal-env semantics). Old archives (a single mode
+            // field) stay compatible via serde defaults on the new fields;
+            // a malformed archive (hand-edited network.json) fails serde
+            // and falls back to defaults without blocking startup
             if let Some(config) = std::fs::read_to_string(data_dir.join("network.json"))
                 .ok()
                 .and_then(|text| {
@@ -790,17 +879,23 @@ pub fn run() {
                 noterm_engine::proxy::set_config(config);
             }
 
-            // 退出清理与托盘事件循环仍需引用引擎：manage 前先克隆 Arc
+            // Exit cleanup and the tray event loop still need engine
+            // references: clone the Arcs before manage
             let engine_state = Arc::clone(&engine);
 
-            // 接管看门狗：核对幸存进程组，被接管进程消亡时把状态落回 stopped
+            // Adoption watchdog: verify surviving process groups and
+            // settle the state back to stopped when an adopted process
+            // dies
             tauri::async_runtime::spawn(Arc::clone(&engine).run_adopt_watch());
-            // CLI 清单首次后台扫描（绝不阻塞启动；内部自带防重入）
+            // First background CLI inventory scan (never blocks startup;
+            // reentrancy-guarded internally)
             tauri::async_runtime::spawn(Arc::clone(&engine).run_cli_scan());
-            // 实时体检观察任务：资源采样 / 访问探活 / 引擎自主行为归档
+            // Live-health watch tasks: resource sampling / access probing
+            // / archiving engine-autonomous behavior
             tauri::async_runtime::spawn(Arc::clone(&engine).run_metrics_watch());
 
-            // 应用菜单栏（macOS）：App/Edit/View/Window 四组；自定义项回传前端分发
+            // App menu bar (macOS): App/Edit/View/Window groups; custom
+            // items are forwarded to the frontend for dispatch
             if let Err(e) = menu::build_and_set(app.handle(), &locale) {
                 eprintln!("menu bar build failed: {e}");
             }
@@ -809,11 +904,16 @@ pub fn run() {
                 app.on_menu_event(move |_app, event| menu::on_menu_event(&handle, &event));
             }
 
-            // 毛玻璃材质（macOS）：sidebar 材质 + 窗口透明（CSS 侧配合半透明底色）。
-            // 失败静默降级为实色窗口。系统辅助功能「降低透明度」开启时不挂材质，
-            // 并持续观察该设置：翻转即摘除/恢复 vibrancy 并广播前端（CSS 类
-            // 同步把半透明背景降级为实色）。轮询而非通知中心：一个 bool 的
-            // 直读成本可忽略，免去 block2/通知中心的原生桥接
+            // Vibrancy material (macOS): sidebar material + transparent
+            // window (the CSS side pairs it with a translucent
+            // background). Failures degrade silently to a solid window.
+            // When the system accessibility "reduce transparency"
+            // setting is on, no material is applied, and the setting is
+            // watched continuously: on flip, vibrancy is removed/restored
+            // and broadcast to the frontend (a CSS class downgrades the
+            // translucent background to solid in sync). Polling rather
+            // than a notification center: reading one bool is negligible
+            // and avoids the block2/notification-center native bridge.
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 let reduced = read_reduce_transparency();
@@ -834,12 +934,16 @@ pub fn run() {
                 });
             }
 
-            // 本地 HTTP API（Phase 2）：GUI 进程内 Engine 是唯一状态权威源，
-            // Agent / curl / noterm-mcp 经 127.0.0.1 API 驱动同一实例。
-            // 令牌落盘应用数据目录（0600），跨重启稳定；端口绑定失败只降级日志提示，
-            // GUI 功能不受影响。NOTERM_API_PORT 可覆盖默认端口。
-            // 令牌读写失败同样降级（禁用 API、GUI 照常）而非阻断启动——
-            // 一个权限异常的 token 文件不该把整个应用砖掉
+            // Local HTTP API: the Engine inside the GUI process is the
+            // single state authority; Agents / curl / noterm-mcp drive the
+            // same instance via the 127.0.0.1 API. The token is persisted
+            // in the app data dir (0600) and stays stable across restarts;
+            // a port bind failure only degrades to a log line and leaves
+            // GUI features untouched. NOTERM_API_PORT overrides the
+            // default port. Token read/write failures degrade the same way
+            // (API disabled, GUI continues) instead of blocking startup —
+            // a token file with odd permissions must not brick the whole
+            // app.
             let token_path = app.path().app_data_dir()?.join("agent-token");
             let api_port = std::env::var("NOTERM_API_PORT")
                 .ok()
@@ -859,7 +963,7 @@ pub fn run() {
                 }
             }
 
-            // 事件/日志广播 → 前端全局事件
+            // Event/log broadcasts → frontend global events
             let event_rx = engine.subscribe_events();
             let config_rx = engine.subscribe_config_events();
             let log_rx = engine.subscribe_logs();
@@ -871,7 +975,8 @@ pub fn run() {
             let cli_handle = app.handle().clone();
             let projects_handle = app.handle().clone();
 
-            // GUI 与 Agent 共用配置：所有入口的增删改都通知主窗口重新读取列表。
+            // GUI and Agent share the config: adds/removes/edits from any
+            // entry point notify the main window to refetch the list.
             tauri::async_runtime::spawn(async move {
                 let mut rx = projects_rx;
                 while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
@@ -896,7 +1001,8 @@ pub fn run() {
                     }
                 }
             });
-            // 访问入口自动识别等配置变更 → 前端刷新对应项目
+            // Config changes such as access-URL auto-detection →
+            // frontend refreshes the affected project
             tauri::async_runtime::spawn(async move {
                 let mut rx = config_rx;
                 loop {
@@ -927,7 +1033,8 @@ pub fn run() {
                 }
             });
 
-            // CLI 清单变更（重扫/最新版写入/上报/人工层）→ 前端全量重拉
+            // CLI inventory changes (rescan/latest-version writes/reports/
+            // manual layer) → frontend refetches in full
             tauri::async_runtime::spawn(async move {
                 let mut rx = cli_rx;
                 loop {
@@ -943,8 +1050,10 @@ pub fn run() {
                 }
             });
 
-            // CLI 动作输出（更新/卸载/自定义命令的实时尾巴）：独立通道——
-            // 输出块不该触发清单重拉；积压丢块由前端冷开时经 cli_action_log 补齐
+            // CLI action output (the live tail of updates/uninstalls/
+            // custom commands): a separate channel — output chunks must
+            // not trigger inventory refetches; chunks dropped under
+            // backlog are backfilled on cold open via cli_action_log
             let cli_log_rx = engine.subscribe_cli_logs();
             let cli_log_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -962,8 +1071,10 @@ pub fn run() {
                 }
             });
 
-            // 系统通知（P1）：状态"变为" Error（启动失败 / 崩溃）或进入 Running
-            // （启动成功 / 自动恢复）时发系统级通知；持续停留的状态不重复打扰。
+            // System notifications (P1): fire when the status "becomes"
+            // Error (start failure / crash) or enters Running (successful
+            // start / auto-recovery); a status that merely persists does
+            // not re-notify.
             let notify_engine = Arc::clone(&engine);
             let notify_handle = app.handle().clone();
             let notify_rx = engine.subscribe_events();
@@ -1008,7 +1119,8 @@ pub fn run() {
                                 .map(|s| s.config.name.clone())
                                 .unwrap_or_else(|| ev.project_id.clone());
                             let url = snapshot.and_then(|s| s.config.url);
-                            // 通知文案跟随界面语言（Rust 侧 locale 是唯一权威）
+                            // Notification copy follows the UI language
+                            // (the Rust-side locale is the single authority)
                             let en = notify_handle
                                 .try_state::<Mutex<AppState>>()
                                 .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).locale == "en")
@@ -1076,10 +1188,13 @@ pub fn run() {
                 }
             });
 
-            // 开发/验收辅助：NOTERM_SEED_DEMO=1 时注入演示项目并自启。
-            // 仅在显式设置该环境变量时生效，正式包不受影响。
-            // 必须在系统通知任务订阅事件之后执行：广播通道只投递给已订阅者，
-            // 提前自启的 Running 事件会错过通知（2026-09-14 实测踩过）。
+            // Dev/acceptance helper: NOTERM_SEED_DEMO=1 injects a demo
+            // project and starts it. Only active when that env var is
+            // explicitly set; packaged builds are unaffected. Must run
+            // after the notification task subscribes: broadcast channels
+            // deliver only to already-subscribed consumers, so the Running
+            // event of an earlier auto-start would miss its notification
+            // (verified the hard way).
             if std::env::var("NOTERM_SEED_DEMO").is_ok() {
                 let demo = ProjectConfig {
                     id: "demo-http".into(),
@@ -1099,25 +1214,32 @@ pub fn run() {
                 tauri::async_runtime::block_on(async move {
                     let _id = match e2.add_project(demo).await {
                         Ok(id) => id,
-                        Err(_) => return, // 已存在则跳过
+                        Err(_) => return, // already exists — skip
                     };
                     let _ = e2.start("demo-http", noterm_engine::Actor::System).await;
                 });
-                // 演示 CLI 工具（demo: 前缀键，跨真实扫描保留）：
-                // 全来源/状态/多 bin/归因形态各一，供工具域与二期动作验收
+                // Demo CLI tools (demo:-prefixed keys, kept across real
+                // scans): one of each source/status/multi-bin/attribution
+                // shape, for tool-domain and action acceptance testing
                 engine.seed_cli_demo();
             } else {
-                // 无 env 的会话（含正式包）：首扫前清掉历史验收会话烙进
-                // cli-cache.json 的 demo: 前缀假条目——演示条目只在带 env 的
-                // 会话存在，不能永久混进真实清单（2026-09-28 真机踩过）。
-                // 缓存层与内存态都清；无 demo 条目时幂等不动档。
+                // Sessions without the env var (including packaged
+                // builds): purge the demo:-prefixed fake entries that past
+                // acceptance sessions branded into cli-cache.json — demo
+                // entries exist only in env-carrying sessions and must not
+                // pollute the real inventory forever (hit on a real
+                // machine once). Both the cache layer and in-memory state
+                // are purged; a no-op when no demo entries exist.
                 engine.purge_cli_demo();
             }
 
-            // 退出清理：Ctrl+C（SIGINT）/ kill（SIGTERM）时先停掉全部托管服务再退出，
-            // 防止孤儿进程继续占用端口；正常退出（Cmd+Q）走下方 RunEvent::ExitRequested。
-            // 走 halt_all（只发信号不等终态）——stop_all 的终态确认最多再拖 5s，
-            // 曾把退出卡到 ~9s 无响应
+            // Exit cleanup: on Ctrl+C (SIGINT) / kill (SIGTERM), stop all
+            // managed services before exiting so no orphan keeps holding
+            // ports; normal exit (Cmd+Q) goes through RunEvent::
+            // ExitRequested below. Uses halt_all (signals only, no waiting
+            // for terminal states) — stop_all's terminal-state
+            // confirmation can add up to 5s more and once hung exit for
+            // ~9s unresponsive.
             let shutdown_engine = Arc::clone(&engine);
             tauri::async_runtime::spawn(async move {
                 use tokio::signal::unix::{SignalKind, signal};
@@ -1142,15 +1264,20 @@ pub fn run() {
                 terminal,
             }));
 
-            // 托盘（菜单栏常驻）：聚合运行状态 + 单项目启停/打开。
-            // 放在 manage 之后，首次 rebuild 才能读到 AppState。
+            // Tray (persistent menu-bar item): aggregated run status +
+            // per-project start/stop/open. Registered after manage so the
+            // first rebuild can read AppState.
             {
-                // 专用模板图（黑形 + alpha，icons/tray.png）：模板渲染下颜色由
-                // 系统按菜单栏明暗自动着色，比应用彩图剪影更干净
+                // Dedicated template image (black shape + alpha,
+                // icons/tray.png): under template rendering the system
+                // colors it automatically for the menu bar's light/dark
+                // mode — cleaner than a silhouette of the colorful app
+                // icon
                 let icon = tauri::include_image!("icons/tray.png");
                 tauri::tray::TrayIconBuilder::with_id(tray::TRAY_ID)
                     .icon(icon)
-                    // macOS 菜单栏模板渲染（单色自适应明暗模式）
+                    // macOS menu-bar template rendering (monochrome, adapts
+                    // to light/dark mode)
                     .icon_as_template(true)
                     .show_menu_on_left_click(true)
                     .on_menu_event(tray::handle_menu_event)
@@ -1158,8 +1285,10 @@ pub fn run() {
                 tray::rebuild(app.handle())?;
             }
 
-            // 托盘菜单重建：状态事件 + 项目集合结构事件（增/删/改）合并驱动，
-            // 一轮只重建一次，避免同帧多事件连续刷菜单。
+            // Tray menu rebuild: coalesces status events and project-set
+            // structural events (add/remove/edit); at most one rebuild per
+            // round, so a burst of same-frame events does not thrash the
+            // menu.
             {
                 let engine = Arc::clone(&engine_state);
                 let mut events = engine.subscribe_events();
@@ -1193,8 +1322,10 @@ pub fn run() {
                 });
             }
 
-            // 红绿灯自愈的启动补刀：首帧绘制可能早于 macOS 的标题栏重排，
-            // 延迟各补一次强制重绘，确保 inset 在启动路径上也生效
+            // Startup follow-up for traffic-light self-healing: the first
+            // frame may paint before macOS's title-bar relayout; force an
+            // extra redraw at each delayed tick so the inset also takes
+            // effect on the startup path
             #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
                 for delay_ms in [600u64, 2000u64] {
@@ -1253,8 +1384,10 @@ pub fn run() {
                     let _ = window.set_focus();
                 }
             }
-            // 正常退出（Cmd+Q 等）：进程结束前停掉全部托管服务，避免孤儿。
-            // halt_all 只发信号不等终态（宽限 1.5s 后 SIGKILL），退出不被拖住
+            // Normal exit (Cmd+Q etc.): stop all managed services before
+            // the process ends to avoid orphans. halt_all only signals
+            // without waiting for terminal states (SIGKILL after a 1.5s
+            // grace), so exit is never dragged out
             tauri::RunEvent::ExitRequested { .. } => {
                 let engine = app
                     .try_state::<Mutex<AppState>>()
@@ -1272,8 +1405,9 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    /// staged copy 原子落位（2026-10-09 分发定稿）：内容落对、0o755、
-    /// tmp 不残留；幂等重跑同结果；create_dir_all 兜住目录缺位
+    /// Atomic staged-copy placement: correct content, 0o755, no leftover
+    /// tmp; idempotent on rerun; create_dir_all covers missing
+    /// directories
     #[test]
     fn stage_file_atomic_writes_content_and_perms() {
         let dir = std::env::temp_dir().join(format!("nt-stage-{}", std::process::id()));
@@ -1289,14 +1423,19 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&dst).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o755, "可执行位必须随拷贝落上");
+            assert_eq!(
+                mode & 0o777,
+                0o755,
+                "the executable bit must be set by the copy"
+            );
         }
         assert!(
             !dir.join("nested/bin/noterm-mcp.tmp").exists(),
-            "tmp 不残留"
+            "no tmp file left behind"
         );
 
-        // 覆盖已有 staged（应用升级路径）：内容替换、依旧原子无 tmp 残留
+        // Overwrite an existing staged copy (app upgrade path): content
+        // replaced, still atomic, no tmp leftover
         std::fs::write(&src, b"#!/bin/sh\necho v3\n").unwrap();
         stage_file_atomic(&src, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"#!/bin/sh\necho v3\n");

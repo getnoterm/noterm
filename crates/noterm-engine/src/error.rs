@@ -1,4 +1,4 @@
-//! 引擎错误类型
+//! Engine error types
 
 use thiserror::Error;
 
@@ -7,7 +7,8 @@ pub enum EngineError {
     #[error("project not found: {0}")]
     NotFound(String),
 
-    /// 调用方自带 id 新增时撞上已有项目（HTTP 层映射 409，区别于 NotFound 的 404）
+    /// Caller-supplied id collides with an existing project on insert
+    /// (HTTP layer maps this to 409, vs. 404 for NotFound)
     #[error("project id already exists: {0}")]
     IdExists(String),
 
@@ -31,8 +32,10 @@ pub enum EngineError {
 }
 
 impl EngineError {
-    /// 机器错误码（封闭集合）：GUI 命令层据此让前端本地化文案；Display
-    /// 英文串供日志与 HTTP/MCP（Agent 口径）使用，不受界面语言影响
+    /// Machine-readable error code (closed set): the GUI command layer maps it
+    /// to localized copy on the frontend; the English Display string serves
+    /// logs and HTTP/MCP (the Agent-facing channel) and is independent of UI
+    /// language
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotFound(_) => "project_not_found",
@@ -46,7 +49,8 @@ impl EngineError {
         }
     }
 
-    /// 去语义的技术细节（id / 错误原文），供前端 `{detail}` 插值
+    /// Technical detail stripped of semantics (id / raw error text), for the
+    /// frontend to interpolate as `{detail}`
     pub fn detail(&self) -> String {
         match self {
             Self::NotFound(id) | Self::IdExists(id) => id.clone(),

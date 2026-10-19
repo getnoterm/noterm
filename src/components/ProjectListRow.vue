@@ -11,9 +11,9 @@ import { serviceActions } from "@/stores/projects"
 
 const props = defineProps<{
   snapshot: ServiceSnapshot
-  /** View Transitions 锚点标记（被点击的行，与卡片共用 active-project-card 图层） */
+  /** View Transitions anchor flag (the clicked row; shares the active-project-card layer with cards) */
   transitioning?: boolean
-  /** 多选选中态（Cmd/Shift 点击由 App 维护） */
+  /** Multi-select state (Cmd/Shift clicks are maintained by App) */
   selected?: boolean
 }>()
 
@@ -27,7 +27,7 @@ const emit = defineEmits<{
 
 const logs = useLogsStore()
 
-/** 点击语义：Cmd/Ctrl 加减选中，Shift 范围选中，普通点击进详情 */
+/** Click semantics: Cmd/Ctrl toggles selection, Shift range-selects, plain click opens detail */
 function onClick(e: MouseEvent) {
   if (e.metaKey || e.ctrlKey) {
     emit("selectToggle")
@@ -40,7 +40,7 @@ function onClick(e: MouseEvent) {
   emit("open")
 }
 
-/** 状态点颜色（人话状态的微缩形态：色即状态，不占文字位） */
+/** Status dot color (a miniature of the plain-language status: the color is the status, no text space) */
 const dotClass = computed(() => {
   switch (props.snapshot.state.status) {
     case "running":
@@ -56,26 +56,28 @@ const dotClass = computed(() => {
 
 const isRunning = computed(() => props.snapshot.state.status === "running")
 
-/** 启停按钮的方向语义：启动中按"停止"（与卡片一致） */
+/** Start/stop button direction semantics: while starting it shows "stop" (consistent with cards) */
 const running = computed(
   () => props.snapshot.state.status === "running" || props.snapshot.state.status === "starting",
 )
 
-/** 端口：与卡片同源（手动填写的访问入口解析） */
+/** Port: same source as cards (parsed from the manually entered access URL) */
 const port = computed(() => portOfUrl(props.snapshot.config.url))
 
 const now = useNow()
 
 const uptime = computed(() => {
   const startedAt = props.snapshot.state.started_at_ms
-  // 仅运行中计时长：error 态保留的是上次尝试的时刻，显示"运行 x 小时"会与"无法启动"同屏自相矛盾
+  // Count uptime only while running: the error state keeps the last attempt's timestamp, and showing "running for x hours" would contradict "failed to start" on the same screen
   if (!startedAt || props.snapshot.state.status !== "running") return null
   return formatUptime(startedAt, now.value)
 })
 
-/** 名称列第二行：错误优先展示人话归因（红，带「启动失败：」前缀——原始报错对
- *  不懂终端的人是恐慌放大器）、可点击直落日志页签；否则备注（与名称同文时隐藏）；
- *  空时占位保持行高稳定 */
+/** Name column second line: errors show the plain-language attribution first
+ *  (red, with the "failed to start:" prefix — raw errors are panic amplifiers
+ *  for non-terminal users), clickable to jump straight to the logs tab;
+ *  otherwise the note (hidden when identical to the name); an empty value
+ *  keeps the slot so the row height stays stable */
 const nameSub = computed(() => {
   if (props.snapshot.state.status === "error") {
     const text = failReasonText(props.snapshot.state) ?? ""
@@ -88,9 +90,10 @@ const nameSub = computed(() => {
 
 const busy = ref(false)
 
-/** 行内操作：错误态重试走 restart 清残留 waiter，其余启停 */
+/** Inline actions: the error-state retry goes through restart to clear the leftover waiter; the rest are start/stop */
 async function runAction(kind: "start" | "stop" | "restart", ev?: MouseEvent) {
-  if (busy.value) return // 主动交还焦点：点击残留的焦点不能把 hover 操作组钉在屏上
+  if (busy.value)
+    return // hand focus back proactively: leftover focus from the click must not pin the hover action group on screen
   ;(ev?.currentTarget as HTMLElement | null)?.blur()
   busy.value = true
   try {
@@ -125,10 +128,13 @@ async function openUrl() {
 </script>
 
 <template>
-  <!-- 铁律（vt.ts 编排契约）：本行在卡片↔详情切换路径上——锚点类由 App 挂
-       （transitioning），行内不携带任何进入/退出过渡；hover 底色用瞬时
-       background 切换而非 transition-colors，避免形变期间出现第二动画时钟。
-       行为备忘录式圆角内嵌块：无行间分隔线，hover/选中 = 圆角填充。 -->
+  <!-- Iron rule (the vt.ts orchestration contract): this row sits on the
+       card↔detail switch path — App stamps the anchor class (transitioning)
+       and the row carries no enter/leave transitions of its own; hover
+       backgrounds switch instantly via background rather than
+       transition-colors, avoiding a second animation clock during the morph.
+       Notes-style rounded inset row: no inter-row separators, hover/selected
+       = rounded fill. -->
   <div
     class="list-grid group relative mx-3 my-[2px] cursor-pointer rounded-[8px] py-[10px] pl-3 pr-4 hover:bg-fill-active"
     :class="[
@@ -140,7 +146,7 @@ async function openUrl() {
     @click="onClick"
     @contextmenu.prevent.stop="emit('menu', { x: $event.clientX, y: $event.clientY })"
   >
-    <!-- 状态点（14px 列居中）：运行中带脉冲外环，启动中闪烁，其余静态色点 -->
+    <!-- Status dot (centered in the 14px column): running gets a pulsing ring, starting blinks, the rest are static dots -->
     <span class="flex justify-center" aria-hidden="true">
       <span v-if="isRunning" class="relative flex h-[7px] w-[7px]">
         <span class="absolute inset-0 rounded-full bg-status-running" />
@@ -149,8 +155,9 @@ async function openUrl() {
       <span v-else class="h-[7px] w-[7px] rounded-full" :class="dotClass" />
     </span>
 
-    <!-- 名称列：名称（+运行中/正在启动徽标）/ 下缀备注（错误时改显「启动失败：」归因，
-         可点击直落日志页签） -->
+    <!-- Name column: name (+ running/starting badge) / note underneath
+         (switches to the "failed to start:" attribution on error, clickable
+         to jump straight to the logs tab) -->
     <div class="min-w-0">
       <div class="flex items-center gap-2 overflow-hidden whitespace-nowrap">
         <span class="truncate text-[12.5px] font-semibold text-ink">
@@ -173,7 +180,7 @@ async function openUrl() {
         class="mt-px h-[13px] overflow-hidden whitespace-nowrap text-[11px] leading-[13px]"
         :title="nameSub.text"
       >
-        <!-- 错误归因：人话前缀 + 点击直落日志（最顺手自救路径） -->
+        <!-- Error attribution: plain-language prefix + click jumps to logs (the handiest self-rescue path) -->
         <span
           v-if="nameSub.text && nameSub.error"
           class="block cursor-pointer truncate text-status-error-deep"
@@ -188,7 +195,7 @@ async function openUrl() {
       </div>
     </div>
 
-    <!-- 路径列：独立列纵向居中（与参考稿一致），~ 缩写省横向空间，悬停看全路径 -->
+    <!-- Path column: vertically centered in its own column, the ~ abbreviation saves horizontal space, hover shows the full path -->
     <div
       class="truncate font-mono text-[11.5px] text-ink-muted"
       :title="snapshot.config.path"
@@ -196,13 +203,15 @@ async function openUrl() {
       {{ shortPath(snapshot.config.path) }}
     </div>
 
-    <!-- 端口列：右对齐定宽（无冒号自明语境）；无端口留空 -->
+    <!-- Port column: right-aligned fixed width (context makes the colon unnecessary); empty when no port -->
     <div class="text-right font-mono text-[11.5px] text-ink-secondary">
       {{ port ?? "" }}
     </div>
 
-    <!-- 时长列：运行中绿字（deep 变体，AA 对比度）加粗，其余 "—"。
-         纯文本常驻——启停/打开移入独立操作列，看信息与拿操作不再互斥 -->
+    <!-- Uptime column: bold green while running (deep variant, AA contrast),
+         "—" otherwise. Plain persistent text — start/stop/open live in a
+         separate action column, so reading info and reaching actions no
+         longer compete -->
     <div
       class="text-right font-mono text-[11.5px] whitespace-nowrap"
       :class="isRunning ? 'font-semibold text-status-running-deep' : 'text-ink-muted'"
@@ -210,9 +219,11 @@ async function openUrl() {
       {{ uptime ?? "—" }}
     </div>
 
-    <!-- 操作列：运行中「打开」常驻（vibe coder 第一动作不藏 hover）、错误「重试」常驻；
-         启停 hover 显现（pointer-events 跟随，杜绝隐形点击热区）。
-         tabindex=-1：键盘经 Space 直达启停（区域模型），Tab 不进行内 -->
+    <!-- Action column: "open" is persistent while running (a vibe coder's
+         first action shouldn't hide in hover), "retry" is persistent on
+         error; start/stop appear on hover (pointer-events follows, no
+         invisible click hot zones). tabindex=-1: the keyboard reaches
+         start/stop via Space (region model), Tab never enters the row -->
     <div class="flex items-center justify-end gap-1">
       <button
         v-if="snapshot.state.status === 'error'"

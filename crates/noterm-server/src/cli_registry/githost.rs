@@ -1,25 +1,34 @@
-//! git 托管仓库适配器：GitHub Releases / CNB / 任意 git 主机的最新版查询。
+//! Git-hosted repo adapter: latest-version queries for GitHub Releases /
+//! CNB / any git host.
 //!
-//! 两条通道（2026-09 架构定案"安装来源与版本来源解耦"的 server 侧落地）：
-//! - **GitHub**：REST API `releases/latest`（未认证 60 次/时/IP，token 可提至
-//!   5000/时——`NOTERM_GITHUB_TOKEN`）为主，失败兜底 ls-remote（限流下仍出结果）；
-//! - **CNB / 任意 git 主机**：`git ls-remote --tags` 通用兜底——对任何 git
-//!   host 都生效（Gitee、自建 GitLab 一套代码），无需各写一份 API 适配。
-//!   tag 列表自己排序取最大（`compare_version`，pre-release 语义已有）。
+//! Two channels (the server-side landing of "install source decoupled
+//! from version source"):
+//! - **GitHub**: the REST API `releases/latest` as primary (60
+//!   req/hour/IP unauthenticated, 5000/hour with a token —
+//!   `NOTERM_GITHUB_TOKEN`), falling back to ls-remote on failure (still
+//!   yields results under rate limiting);
+//! - **CNB / any git host**: `git ls-remote --tags` as the universal
+//!   fallback — works against any git host (Gitee, self-hosted GitLab,
+//!   one code path), no per-host API adapter needed. The tag list is
+//!   sorted locally and the max picked (`compare_version`, pre-release
+//!   semantics included).
 //!
-//! repo 字段的两态（由 host kind 区分，见 engine `parse_repo_url`）：
-//! GitHub/Cnb = `owner/path`（API 拼接用）；Git = 完整 URL（ls-remote 直用）。
+//! Two shapes of the repo field (distinguished by host kind, see engine
+//! `parse_repo_url`): GitHub/Cnb = `owner/path` (for API paths); Git = a
+//! full URL (used directly by ls-remote).
 
 use std::cmp::Ordering;
 
 use noterm_engine::GitHostKind;
 use noterm_engine::cli::status::compare_version;
 
-/// 单次 ls-remote 上限：大仓库的 ref 协商偶发慢，不能拖垮整批
+/// Per-ls-remote timeout: ref negotiation with huge repos is
+/// occasionally slow and must not sink the whole batch
 const LS_REMOTE_TIMEOUT_SECS: u64 = 10;
 
-/// GitHub：`GET {api}/repos/{repo}/releases/latest` → `tag_name`。
-/// 404（无 release）/限流/网络失败 → None（调用方决定是否走 ls-remote 兜底）。
+/// GitHub: `GET {api}/repos/{repo}/releases/latest` → `tag_name`.
+/// 404 (no release) / rate limit / network failure → None (the caller
+/// decides whether to fall back to ls-remote).
 async fn github_latest(
     http: &reqwest::Client,
     api_base: &str,
@@ -36,18 +45,22 @@ async fn github_latest(
     if !resp.status().is_success() {
         return None;
     }
-    // 有界读（与 npm/crates/brew 同一上限）：异常超大应答按失败处理
+    // Capped read (same cap as npm/crates/brew): abnormally huge
+    // responses count as failures
     let bytes = super::read_body_capped(resp).await.ok()?;
     let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     body["tag_name"].as_str().and_then(tag_to_version)
 }
 
-/// ls-remote stdout 上限：正常应答是几百行 refs（几十 KB 顶天）；超限按
-/// 失败处理——超时只限时长不限流量，恶意/异常仓库不能把内存灌爆
+/// ls-remote stdout cap: a normal response is a few hundred ref lines (a
+/// few tens of KB at most); over the cap counts as failure — the timeout
+/// bounds duration, not traffic, so a malicious/abnormal repo must not
+/// be able to blow up memory
 const MAX_LS_OUTPUT: usize = 1024 * 1024;
 
-/// 任意 git 主机：`git ls-remote --tags --refs` 取 tag 列表，版本最大者即最新。
-/// `--refs` 滤掉 annotated tag 的 `^{}` 展开行。git 不在 / 仓库不可达 → None。
+/// Any git host: `git ls-remote --tags --refs` fetches the tag list; the
+/// max version wins. `--refs` filters out annotated tags' `^{}` peel
+/// lines. git missing / repo unreachable → None.
 async fn git_tags_latest(url: &str) -> Option<String> {
     use tokio::io::AsyncReadExt as _;
     let mut cmd = tokio::process::Command::new("git");
@@ -56,16 +69,20 @@ async fn git_tags_latest(url: &str) -> Option<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    // 代理环境注入（0.9.2）：git 走 libcurl，认 http_proxy/https_proxy——
-    // GitHub 直连在国内网络上常不可达，终端里能 ls-remote 正是代理在场
+    // Proxy environment injection: git uses libcurl and honors
+    // http_proxy/https_proxy — GitHub is often unreachable directly on CN
+    // networks; if ls-remote works in the terminal, a proxy is present
     for (k, v) in noterm_engine::proxy::child_env_vars().await {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    // 读上限 +1 字节：能读到 MAX+1 即证明输出超限。超时仍然兜底（子进程
-    // 挂住不关管道时 read_to_end 永不返回）；超时/超限两条失败路径都
-    // 先杀再限时收尸——kill_on_drop 只在 drop 时兜底，等待中的 wait 不能挂死
+    // Read cap + 1 byte: reading MAX+1 proves the output is over the
+    // cap. The timeout still guards (read_to_end never returns if the
+    // child hangs without closing the pipe); both failure paths —
+    // timeout and over-cap — kill first, then reap with a bounded wait:
+    // kill_on_drop only fires on drop, and a pending wait must not hang
+    // forever
     let read = tokio::time::timeout(
         std::time::Duration::from_secs(LS_REMOTE_TIMEOUT_SECS),
         async {
@@ -90,7 +107,8 @@ async fn git_tags_latest(url: &str) -> Option<String> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
         return None;
     }
-    // 正常路径：读尽即子进程已收尾，wait 只做收割（超时为病态兜底）
+    // Normal path: once the read is exhausted the child has finished;
+    // wait only reaps (the timeout is a pathological backstop)
     let status = match tokio::time::timeout(
         std::time::Duration::from_secs(LS_REMOTE_TIMEOUT_SECS),
         child.wait(),
@@ -111,10 +129,12 @@ async fn git_tags_latest(url: &str) -> Option<String> {
     pick_latest_version(versions)
 }
 
-/// 从 tag 版本集合里选最新：**优先稳定版**（不含 `-` 预发布后缀）——
-/// 仓库只发过 beta tag 时才把预发布当最新。GitHub API 的 `releases/latest`
-/// 本就不返回 prerelease，ls-remote 兜底必须对齐这个语义，否则用户会被
-/// "有新版本 → 1.0.63-beta.3" 引去装 beta（真机 dws 案例）。
+/// Pick the latest from a set of tag versions: **prefer stable** (no `-`
+/// pre-release suffix) — a pre-release only wins when the repo has
+/// published nothing but beta tags. GitHub's `releases/latest` never
+/// returns a prerelease, and the ls-remote fallback must match that
+/// semantics, or users would be lured into installing betas by "update
+/// available → 1.0.63-beta.3" (a real-world case).
 fn pick_latest_version(versions: impl IntoIterator<Item = String>) -> Option<String> {
     let mut best_stable: Option<String> = None;
     let mut best_any: Option<String> = None;
@@ -133,7 +153,8 @@ fn pick_latest_version(versions: impl IntoIterator<Item = String>) -> Option<Str
     best_stable.or(best_any)
 }
 
-/// 查询入口：按 host 分派（repo 字段两态的语义见模块头注释）
+/// Query entry point: dispatch by host (the two repo-field shapes are
+/// documented in the module header)
 pub(crate) async fn fetch_latest(
     http: &reqwest::Client,
     kind: &GitHostKind,
@@ -147,15 +168,17 @@ pub(crate) async fn fetch_latest(
             None => git_tags_latest(&format!("https://github.com/{repo}.git")).await,
         },
         GitHostKind::Cnb => git_tags_latest(&format!("https://cnb.cool/{repo}.git")).await,
-        // 通用 host：repo 已是完整 URL，ls-remote 直用
+        // Generic host: repo is already a full URL, used directly by
+        // ls-remote
         GitHostKind::Git => git_tags_latest(repo).await,
     }
 }
 
-/// git tag → 版本号：从首个"数字或 v+数字"处截取并要求含点分数字
-/// （"v1.4.0" → "1.4.0"；"tapd-cli-v1.4.0" → "1.4.0"；"release-2.0" → "2.0"；
-/// 后缀保留——"v1.4.0-rc1" → "1.4.0-rc1"，compare_version 的 pre-release 语义
-/// 接得住）。无版本形状（"latest"、"main"、"2024-Q1"）→ None，不硬猜。
+/// git tag → version: take from the first "digit or v+digit" position
+/// and require dotted digits ("v1.4.0" → "1.4.0"; "tapd-cli-v1.4.0" →
+/// "1.4.0"; "release-2.0" → "2.0"; suffixes kept — "v1.4.0-rc1" →
+/// "1.4.0-rc1", which compare_version's pre-release semantics handles).
+/// Non-version shapes ("latest", "main", "2024-Q1") → None; never guess.
 fn tag_to_version(tag: &str) -> Option<String> {
     let t = tag.trim();
     let chars: Vec<char> = t.chars().collect();
@@ -188,9 +211,10 @@ mod tests {
         assert_eq!(tag_to_version("1.2.3").as_deref(), Some("1.2.3"));
         assert_eq!(tag_to_version("tapd-cli-v1.4.0").as_deref(), Some("1.4.0"));
         assert_eq!(tag_to_version("release-2.0").as_deref(), Some("2.0"));
-        // pre-release 后缀保留（compare_version 判它小于正式版）
+        // Pre-release suffixes are kept (compare_version orders them
+        // below the stable release)
         assert_eq!(tag_to_version("v1.4.0-rc1").as_deref(), Some("1.4.0-rc1"));
-        // 非版本形状不硬猜
+        // Non-version shapes are not guessed
         assert_eq!(tag_to_version("latest"), None);
         assert_eq!(tag_to_version("main"), None);
         assert_eq!(tag_to_version("2024-Q1"), None);
@@ -202,21 +226,24 @@ mod tests {
         assert_eq!(
             compare_version("1.10.0", "1.9.2"),
             Ordering::Greater,
-            "tag 排序依赖 compare_version 的数值语义"
+            "tag ordering relies on compare_version's numeric semantics"
         );
     }
 
-    /// 预发布 tag 不抢占稳定版；仓库只发过预发布时才用预发布
+    /// Pre-release tags never preempt a stable one; a pre-release is
+    /// used only when the repo has published nothing else
     #[test]
     fn latest_picking_prefers_stable_over_prerelease() {
-        // 稳定与 beta 并存 → 取最大稳定版（beta.3 版本号再高也不抢）
+        // Stable and beta coexist → pick the max stable (even a higher
+        // beta.3 does not win)
         assert_eq!(
             pick_latest_version(["1.0.60", "1.0.63-beta.3", "1.0.62"].map(str::to_string))
                 .as_deref(),
             Some("1.0.62")
         );
-        // 只有预发布 tag → 取最大预发布（诚实：它就是能装的最新版；
-        // 预发布之间正常比版本号，1.0.64-rc.1 > 1.0.63-beta.3）
+        // Only pre-release tags → pick the max pre-release (honest: it
+        // is the newest installable; pre-releases compare normally among
+        // themselves, 1.0.64-rc.1 > 1.0.63-beta.3)
         assert_eq!(
             pick_latest_version(
                 ["1.0.63-beta.2", "1.0.63-beta.3", "1.0.64-rc.1"].map(str::to_string)
@@ -224,7 +251,8 @@ mod tests {
             .as_deref(),
             Some("1.0.64-rc.1")
         );
-        // 有任何稳定版就不推预发布（老稳定 + 新 beta → 稳定版即最新）
+        // Any stable release beats pre-releases (old stable + new beta →
+        // the stable is the latest)
         assert_eq!(
             pick_latest_version(["1.0.60", "1.0.63-beta.2", "1.0.63-beta.3"].map(str::to_string))
                 .as_deref(),

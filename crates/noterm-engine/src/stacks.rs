@@ -1,13 +1,17 @@
-//! 技术栈探测：从项目目录识别语言级栈与清单文件明确锁定的版本。
+//! Stack detection: identify language-level stacks from a project directory,
+//! plus versions explicitly pinned by manifest files.
 //!
-//! 与清单命令识别（manifest.rs）同一套原则：只读、只做有把握的推断，
-//! 探测不到的字段留空，绝不猜。版本仅取"清单明确锁定"的来源
-//! （.nvmrc / engines.node / rust-toolchain / requires-python / .python-version），
-//! 不做运行时查询——磁盘事实与人机器上装了什么无关。
+//! Same principles as manifest command detection (manifest.rs): read-only,
+//! only confident inferences; undetectable fields stay empty — never guess.
+//! Versions come only from sources "explicitly pinned in a manifest"
+//! (.nvmrc / engines.node / rust-toolchain / requires-python /
+//! .python-version), with no runtime queries — on-disk facts are
+//! independent of what happens to be installed on the machine.
 
 use std::path::Path;
 
-/// 一个技术栈条目：语言/运行时名 + 可选的锁定版本（如 .nvmrc 内容）
+/// One stack entry: language/runtime name + optional pinned version
+/// (e.g. .nvmrc content)
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StackInfo {
     pub name: String,
@@ -31,7 +35,7 @@ impl StackInfo {
     }
 }
 
-/// 探测目录的技术栈。顺序固定：Node.js → Python → Rust → Docker。
+/// Detect a directory's stacks. Fixed order: Node.js → Python → Rust → Docker.
 pub fn detect_stacks(dir: &Path) -> Vec<StackInfo> {
     if !dir.is_dir() {
         return Vec::new();
@@ -88,8 +92,9 @@ fn read_trimmed_line(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 版本值净化：去行内注释与首尾空白，去单个前导 v（v20 → 20）。
-/// 其余内容（lts/iron、^20.9.0 这类区间）原样保留——它们是清单的真实意图。
+/// Version value cleanup: strip inline comments and surrounding whitespace,
+/// drop a single leading v (v20 → 20). Everything else (lts/iron, ranges
+/// like ^20.9.0) is kept verbatim — that is the manifest's real intent.
 fn clean_version(raw: String) -> String {
     let no_comment = raw.split('#').next().unwrap_or("").trim();
     let stripped = no_comment
@@ -99,13 +104,14 @@ fn clean_version(raw: String) -> String {
     stripped.to_string()
 }
 
-/// 约束表达式的 UI 友好化：取首个候选项（"||" 分隔），">=" 转 "≥"
+/// UI-friendly rendering of a constraint expression: take the first
+/// candidate ("||"-separated), turn ">=" into "≥"
 fn polish_constraint(raw: &str) -> String {
     let first = raw.split("||").next().unwrap_or(raw).trim();
     first.replace(">=", "≥")
 }
 
-/// package.json engines.node：锁定或建议的 Node 版本
+/// package.json engines.node: pinned or recommended Node version
 fn package_json_node_version(dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -135,7 +141,8 @@ fn pyproject_python_version(dir: &Path) -> Option<String> {
     None
 }
 
-/// rust-toolchain.toml 的 [toolchain] channel，或纯文本 rust-toolchain 首行
+/// The [toolchain] channel from rust-toolchain.toml, or the first line of a
+/// plain-text rust-toolchain
 fn rust_toolchain_channel(dir: &Path) -> Option<String> {
     let toml_path = dir.join("rust-toolchain.toml");
     if toml_path.is_file() {
@@ -159,7 +166,7 @@ fn rust_toolchain_channel(dir: &Path) -> Option<String> {
     read_trimmed_line(&dir.join("rust-toolchain"))
 }
 
-/// compose 清单文件名（与 manifest.rs 保持同一份约定）
+/// Compose manifest file names (same convention as manifest.rs)
 fn find_compose(dir: &Path) -> Option<&'static str> {
     const NAMES: &[&str] = &[
         "compose.yaml",
@@ -178,7 +185,8 @@ mod tests {
 
     static DIR_SEQ: AtomicU32 = AtomicU32::new(0);
 
-    /// 每个用例独立的临时目录（不清理，交给系统 tmp 清扫）
+    /// Per-test temp directory (not cleaned up; left to the system tmp
+    /// sweeper)
     fn tempdir(tag: &str) -> PathBuf {
         let n = DIR_SEQ.fetch_add(1, Ordering::SeqCst);
         let dir =
@@ -191,7 +199,8 @@ mod tests {
         std::fs::write(dir.join(name), content).unwrap();
     }
 
-    /// 按名取栈（克隆返回，允许直接内联临时列表）
+    /// Find a stack by name (returns a clone so temporary lists can be
+    /// inlined directly)
     fn find(stacks: &[StackInfo], name: &str) -> StackInfo {
         stacks.iter().find(|s| s.name == name).unwrap().clone()
     }

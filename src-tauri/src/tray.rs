@@ -1,11 +1,15 @@
-//! 托盘（macOS 菜单栏）常驻：一行一项目，状态与动作就近。
+//! Persistent tray (macOS menu bar): one row per project, status and
+//! actions close at hand.
 //!
-//! 未运行/无法启动：CheckMenuItem 勾选行——点击 = 启动/重试（行即开关）。
-//! 运行中：子菜单行（标题 "✓ 项目名"，字符勾选表达在跑——muda 的
-//! CheckMenuItem 不支持挂子菜单，只能换行型），子菜单收纳
-//! 「打开访问入口 / 停止 / 在 Finder 中显示 / 复制路径」。
-//! 状态权威源仍是 GUI 进程内的 Engine：托盘启停直接调 Engine，前端经既有
-//! service-event 广播同步。菜单在任何状态/集合变化后整体重建，文案跟随 locale。
+//! Not running / failed to start: a CheckMenuItem row — clicking =
+//! start/retry (the row is the toggle). Running: a submenu row (title
+//! "✓ <name>", the character checkmark conveys running — muda's
+//! CheckMenuItem cannot carry a submenu, hence the row-type change); the
+//! submenu holds "open URL / stop / reveal in Finder / copy path". The
+//! Engine inside the GUI process remains the single state authority: tray
+//! start/stop calls the Engine directly, and the frontend stays in sync
+//! via the existing service-event broadcast. The menu is rebuilt whole
+//! after any status/set change; copy follows the locale.
 
 use noterm_engine::{ServiceSnapshot, ServiceStatus};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -13,10 +17,11 @@ use tauri::{AppHandle, Manager};
 
 use crate::AppState;
 
-/// 托盘 id（事件循环里经 tray_by_id 取回实例）
+/// Tray id (the event loop fetches the instance via tray_by_id)
 pub const TRAY_ID: &str = "noterm-tray";
 
-/// 菜单条目 id 约定：`toggle.{project_id}`（启停开关）/ `openurl.{project_id}`（打开入口）
+/// Menu item id conventions: `toggle.{project_id}` (start/stop toggle) /
+/// `openurl.{project_id}` (open URL)
 mod item_id {
     pub const SUMMARY: &str = "noop";
     pub const OPEN_APP: &str = "open";
@@ -28,7 +33,8 @@ mod item_id {
     pub const COPY: &str = "copy.";
 }
 
-/// 托盘文案（跟随前端设置页选择的语言；en 之外一律回退中文）
+/// Tray copy (follows the language chosen on the settings page; anything
+/// other than en falls back to Chinese)
 pub(crate) struct Labels {
     running: &'static str,
     error: &'static str,
@@ -69,8 +75,9 @@ pub(crate) fn labels(locale: &str) -> &'static Labels {
     if locale == "en" { &EN } else { &ZH }
 }
 
-/// 项目行的展示文案：常态只留名字（勾选态即状态）；错误态追加人话后缀，
-/// 否则勾选未中会让"起不来"看起来像"被停了"
+/// Row display text for a project: normally just the name (the check
+/// state is the status); the error state appends a human-readable suffix —
+/// otherwise an unchecked row makes "failed to start" look like "stopped"
 pub(crate) fn row_title(l: &Labels, name: &str, status: ServiceStatus) -> String {
     if status == ServiceStatus::Error {
         format!("{name}（{}）", l.error)
@@ -79,12 +86,14 @@ pub(crate) fn row_title(l: &Labels, name: &str, status: ServiceStatus) -> String
     }
 }
 
-/// 菜单模型：纯数据，可脱离 tauri 单测
+/// Menu model: plain data, unit-testable without tauri
 pub(crate) struct TrayProject {
     pub id: String,
     pub name: String,
     pub status: ServiceStatus,
-    /// 仅运行中且有访问入口的项目可"打开"（启停开关方向由点击时实时状态决定）
+    /// Only a project that is running and has an access URL can "open"
+    /// (the toggle's direction is decided by the live status at click
+    /// time)
     pub can_open: bool,
 }
 
@@ -95,7 +104,8 @@ pub(crate) struct TrayModel {
 }
 
 impl TrayModel {
-    /// 首行摘要文案（也是托盘 tooltip）："NoTerm · 2/5 正常运行"
+    /// First-row summary text (also the tray tooltip): "NoTerm · 2/5
+    /// running"
     pub fn summary(&self, l: &Labels) -> String {
         if self.total == 0 {
             "NoTerm".to_string()
@@ -106,8 +116,10 @@ impl TrayModel {
 }
 
 pub(crate) fn build_model(snapshots: &[ServiceSnapshot]) -> TrayModel {
-    // 摘要计数与勾选态同口径：启动中也在跑（画廊 runningCount 同款语义），
-    // 否则启动中的项目"勾了但计数没算"，瞬间不一致
+    // Summary count and check state share one definition: starting counts
+    // as running (same semantics as the gallery runningCount), otherwise a
+    // starting project would be "checked but not counted" — momentarily
+    // inconsistent
     let running = snapshots
         .iter()
         .filter(|s| {
@@ -123,11 +135,13 @@ pub(crate) fn build_model(snapshots: &[ServiceSnapshot]) -> TrayModel {
             id: s.config.id.clone(),
             name: s.config.name.clone(),
             status: s.state.status,
-            // 已停止的服务点 URL 大概率失败，只在运行时可打开
+            // Opening the URL of a stopped service would most likely fail;
+            // openable only while running
             can_open: s.state.status == ServiceStatus::Running && s.config.url.is_some(),
         })
         .collect();
-    // 在跑的排前面（扫一眼先看到活的），组内按名字排序保持稳定
+    // Running ones first (a glance finds the live ones); within a group,
+    // sort by name for stability
     projects.sort_by(|a, b| {
         let a_run = matches!(a.status, ServiceStatus::Running | ServiceStatus::Starting);
         let b_run = matches!(b.status, ServiceStatus::Running | ServiceStatus::Starting);
@@ -142,8 +156,9 @@ pub(crate) fn build_model(snapshots: &[ServiceSnapshot]) -> TrayModel {
     }
 }
 
-/// 依据当前引擎快照整体重建托盘菜单与 tooltip。
-/// state 未挂载（setup 极早期）时静默跳过，由后续事件触发重建。
+/// Rebuild the tray menu and tooltip whole from the current engine
+/// snapshot. Silently skipped when state is not yet managed (very early
+/// in setup); a later event triggers the rebuild.
 pub(crate) fn rebuild(app: &AppHandle) -> tauri::Result<()> {
     let Some(state) = app.try_state::<std::sync::Mutex<AppState>>() else {
         return Ok(());
@@ -168,8 +183,10 @@ pub(crate) fn rebuild(app: &AppHandle) -> tauri::Result<()> {
     for p in &model.projects {
         let running = matches!(p.status, ServiceStatus::Running | ServiceStatus::Starting);
         if running {
-            // 运行中：子菜单行（✓ 字符勾选表达在跑）。muda 的 CheckMenuItem
-            // 不支持挂子菜单，行型必须换成 Submenu——行点击展开动作组
+            // Running: submenu row (the ✓ character conveys running).
+            // muda's CheckMenuItem cannot carry a submenu, so the row type
+            // must switch to Submenu — clicking the row expands the action
+            // group
             let row = SubmenuBuilder::new(app, format!("✓ {}", p.name))
                 .item(
                     &MenuItemBuilder::with_id(
@@ -196,7 +213,8 @@ pub(crate) fn rebuild(app: &AppHandle) -> tauri::Result<()> {
                 .build()?;
             menu = menu.item(&row);
         } else {
-            // 未运行/无法启动：勾选行即开关——点击 = 启动/重试；勾选空即未跑
+            // Not running / failed: the check row is the toggle —
+            // click = start/retry; unchecked = not running
             let item = CheckMenuItemBuilder::with_id(
                 format!("{}{}", item_id::TOGGLE, p.id),
                 row_title(l, &p.name, p.status),
@@ -222,9 +240,12 @@ pub(crate) fn rebuild(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 托盘菜单点击分发：开关行走 Engine（事件广播自动同步前端），打开行走系统浏览器
+/// Tray menu click dispatch: toggles go through the Engine (event
+/// broadcasts sync the frontend automatically), opens go to the system
+/// browser
 pub(crate) fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
-    // owned 化：id 需要跨入 'static 的异步任务
+    // Take ownership: the id must live long enough for a 'static async
+    // task
     let id = event.id().as_ref().to_string();
     match id.as_str() {
         item_id::OPEN_APP => {
@@ -247,8 +268,10 @@ pub(crate) fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) 
             };
             if let Some(project_id) = id.strip_prefix(item_id::TOGGLE) {
                 let project_id = project_id.to_string();
-                // 开关语义按点击时的实时状态决定方向；starting 的停止会等 op 锁
-                // 到 spawn 完成后落地，卡死在"正在启动"同样能停
+                // Toggle direction is decided by the live status at click
+                // time; stopping a starting service waits on the op lock
+                // and lands after the spawn completes, so a service stuck
+                // in "starting" can still be stopped
                 tauri::async_runtime::spawn(async move {
                     let running = engine
                         .state_of(&project_id)
@@ -355,7 +378,7 @@ mod tests {
         assert_eq!(
             ids,
             vec!["b", "d", "c", "a"],
-            "在跑的排前面，组内按名字排序"
+            "running first, then alphabetical within a group"
         );
     }
 
@@ -379,10 +402,13 @@ mod tests {
         ]);
         let by_id = |id: &str| model.projects.iter().find(|p| p.id == id).unwrap();
 
-        assert!(by_id("a").can_open, "运行中且有 url：可打开");
-        assert!(!by_id("b").can_open, "无 url 不可打开");
-        assert!(!by_id("c").can_open, "已停止不可打开");
-        assert!(!by_id("d").can_open, "非运行中不可打开（即便配了 url）");
+        assert!(by_id("a").can_open, "running with a url: openable");
+        assert!(!by_id("b").can_open, "no url: not openable");
+        assert!(!by_id("c").can_open, "stopped: not openable");
+        assert!(
+            !by_id("d").can_open,
+            "not running: not openable (even with a url configured)"
+        );
     }
 
     #[test]
@@ -412,7 +438,7 @@ mod tests {
 
     #[test]
     fn unknown_locale_falls_back_to_chinese() {
-        // const 会被内联，比较字段内容而非地址
+        // Consts get inlined; compare field contents, not addresses
         assert_eq!(labels("fr").quit, ZH.quit);
         assert_eq!(labels("en").quit, EN.quit);
         assert_ne!(labels("zh").quit, EN.quit);

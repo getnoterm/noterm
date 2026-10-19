@@ -1,13 +1,19 @@
-//! 项目清单识别：从项目目录的清单/入口文件推断启动命令，
-//! 服务于"打开已有项目"流程的自动预填（产品文档 模块 B：自动识别模板）。
+//! Project manifest detection: infer a launch command from a project
+//! directory's manifest/entry files, feeding the auto-prefill of the "open
+//! existing project" flow (product doc, module B: auto-detection
+//! templates).
 //!
-//! 原则：只做有把握的推断——识别不到就返回 None 留给用户手填，
-//! 绝不猜一个大概率错误的命令；结果带来源文件名，UI 标注"已根据 xx 识别，可修改"。
+//! Principle: only confident inferences — return None when detection fails
+//! and leave it to the user to fill in; never guess a command that is
+//! probably wrong. Results carry the source file name so the UI can label
+//! them "detected from xx, editable".
 
 use std::path::Path;
 
-/// 识别结果：预填命令 + 来源清单/入口文件名（供 UI 标注）+ 命中目录（相对查询
-/// 目录，"." 表示查询目录本身，容器目录下探时为命中的子目录名）+ 目录技术栈
+/// Detection result: prefilled command + source manifest/entry file name
+/// (for the UI label) + hit directory ("." means the queried directory
+/// itself; when probing inside a container directory it is the matched
+/// child's name) + directory stacks
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DetectedCommand {
     pub command: String,
@@ -15,8 +21,9 @@ pub struct DetectedCommand {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stacks: Vec<crate::stacks::StackInfo>,
     pub dir: String,
-    /// 清单里的描述（package.json description / Cargo.toml description；
-    /// 缺省回退包名），用作备注预填
+    /// Description from the manifest (package.json description /
+    /// Cargo.toml description; falls back to the package name), used to
+    /// prefill the note
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
@@ -32,22 +39,26 @@ impl DetectedCommand {
         }
     }
 
-    /// 容器目录下探命中：改写命中目录为子目录名
+    /// Hit while probing inside a container directory: rewrite the hit
+    /// directory to the child's name
     fn in_subdir(mut self, name: &str) -> Self {
         self.dir = name.to_string();
         self
     }
 
-    /// 附上目录技术栈（与命令识别同一入口，UI 一站式取用）
+    /// Attach the directory's stacks (same entry point as command
+    /// detection, one-stop for the UI)
     pub fn with_stacks(mut self, dir: &Path) -> Self {
         self.stacks = crate::stacks::detect_stacks(dir);
         self
     }
 }
 
-/// 从目录推断启动命令（只看目录本身，不下探子目录）。
-/// 优先级：package.json > Cargo.toml > compose > Node/Python 单入口。
-/// 容器目录（子项目集合）交给 [`detect_subprojects`] 列举，由用户选择导入。
+/// Infer a launch command from a directory (the directory itself only, no
+/// descent into children). Priority: package.json > Cargo.toml > compose >
+/// Node/Python single entry. Container directories (collections of
+/// subprojects) are left to [`detect_subprojects`]; the user picks what to
+/// import.
 pub fn detect_command(dir: &Path) -> Option<DetectedCommand> {
     if !dir.is_dir() {
         return None;
@@ -63,9 +74,11 @@ fn detect_chain(dir: &Path) -> Option<DetectedCommand> {
         .or_else(|| detect_python(dir))
 }
 
-/// 容器目录的子项目列举：只扫一层直接子目录，逐个跑识别规则，
-/// 返回全部可运行的候选（含相对目录名与各自的目录技术栈），按名称排序。
-/// 多少个都如实返回——选择权在用户，不在识别器。
+/// Enumerate subprojects of a container directory: scan one level of direct
+/// children only, run the detection rules on each, and return every
+/// runnable candidate (with its relative directory name and its own
+/// stacks), sorted by name. All hits are returned as-is — the choice
+/// belongs to the user, not the detector.
 pub fn detect_subprojects(dir: &Path) -> Vec<DetectedCommand> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -83,9 +96,11 @@ pub fn detect_subprojects(dir: &Path) -> Vec<DetectedCommand> {
     hits
 }
 
-/// package.json：dev 是最常见的本地开发入口，没有 dev 退到 start；
-/// 包管理器按锁文件判定（pnpm/yarn/bun），无锁文件退回 npm。
-/// 库项目（无 dev/start 脚本）不猜，交回给后续规则或用户手填。
+/// package.json: dev is the most common local development entry, falling
+/// back to start when absent; the package manager is decided by lockfile
+/// (pnpm/yarn/bun), defaulting back to npm without one. Library projects
+/// (no dev/start scripts) are not guessed — handed back to later rules or
+/// the user.
 fn detect_package_json(dir: &Path) -> Option<DetectedCommand> {
     let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -101,7 +116,8 @@ fn detect_package_json(dir: &Path) -> Option<DetectedCommand> {
         "npm"
     };
 
-    // 备注预填：清单 description 优先，缺省回退包名（用户规则：没有描述就取项目名）
+    // Note prefill: manifest description first, falling back to the
+    // package name (user rule: take the project name when no description)
     let note = value
         .get("description")
         .and_then(|v| v.as_str())
@@ -132,14 +148,15 @@ fn detect_package_json(dir: &Path) -> Option<DetectedCommand> {
 
 fn detect_cargo(dir: &Path) -> Option<DetectedCommand> {
     let raw = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    // 轻量扫描 [package] 的 name/description（不引 TOML 依赖，只认行式 "key = \"值\""，
-    // 遇到下一个 section 即停）
+    // Lightweight scan of [package] name/description (no TOML dependency;
+    // only line-style `key = "value"` pairs, stopping at the next section)
     let mut name = String::new();
     let mut note = String::new();
     for line in raw.lines() {
         let t = line.trim();
         if t.starts_with('[') {
-            // [package] 自身不拦，拦到下一个 section（如 [dependencies]）即停
+            // [package] itself doesn't stop the scan; the next section
+            // (e.g. [dependencies]) does
             if t != "[package]" {
                 break;
             }
@@ -184,16 +201,20 @@ fn detect_compose(dir: &Path) -> Option<DetectedCommand> {
     Some(DetectedCommand::new("docker compose up", source))
 }
 
-/// Node 单入口兜底：无 package.json 的裸 node 服务（server.js 约定）。
-/// 与 Python 的 main.py/app.py 兜底对称——只认事实存在的入口文件，不猜参数。
+/// Node single-entry fallback: bare node services without a package.json
+/// (the server.js convention). Symmetric with the Python main.py/app.py
+/// fallbacks — only entry files that actually exist count; arguments are
+/// never guessed.
 fn detect_node_entry(dir: &Path) -> Option<DetectedCommand> {
     dir.join("server.js")
         .is_file()
         .then(|| DetectedCommand::new("node server.js", "server.js"))
 }
 
-/// Python 入口约定：Django（manage.py）优先，其余常见单入口脚本兜底。
-/// requirements.txt / pyproject.toml 只证明是 Python 项目，推不出启动命令，不单独构成依据。
+/// Python entry conventions: Django (manage.py) first, other common
+/// single-entry scripts as fallbacks. requirements.txt / pyproject.toml
+/// only prove it's a Python project — they imply no launch command and are
+/// not sufficient on their own.
 fn detect_python(dir: &Path) -> Option<DetectedCommand> {
     let (entry, command) = if dir.join("manage.py").is_file() {
         ("manage.py", "python3 manage.py runserver")
@@ -215,7 +236,8 @@ mod tests {
 
     static DIR_SEQ: AtomicU32 = AtomicU32::new(0);
 
-    /// 每个用例独立的临时目录（不清理，交给系统 tmp 清扫）
+    /// Per-test temp directory (not cleaned up; left to the system tmp
+    /// sweeper)
     fn tempdir(tag: &str) -> PathBuf {
         let n = DIR_SEQ.fetch_add(1, Ordering::SeqCst);
         let dir =
@@ -314,7 +336,7 @@ mod tests {
         let d = detect_command(&dir).unwrap();
         assert_eq!(d.note, "A demo app");
 
-        // 无 description：回退包名
+        // No description: fall back to the package name
         let dir = tempdir("note-name");
         write(
             &dir,
@@ -371,7 +393,8 @@ mod tests {
 
         let subs = detect_subprojects(&dir);
         assert_eq!(subs.len(), 2);
-        // 按名称排序，且各带相对目录名与自身目录技术栈
+        // Sorted by name, each carrying its relative directory name and
+        // its own stacks
         assert_eq!(subs[0].dir, "alpha-rs");
         assert_eq!(subs[0].command, "cargo run");
         assert_eq!(subs[1].dir, "beta-app");
@@ -387,7 +410,8 @@ mod tests {
         std::fs::create_dir_all(&ok).unwrap();
         std::fs::create_dir_all(&junk).unwrap();
         write(&ok, "server.js", "http.createServer()");
-        // 根目录自身有清单时不下探：识别的是根，而非子目录
+        // No descent when the root itself has a manifest: the root is
+        // detected, not the children
         write(&dir, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
 
         assert_eq!(detect_command(&dir).unwrap().command, "npm run dev");

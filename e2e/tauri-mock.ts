@@ -1,34 +1,44 @@
 /**
- * Tauri IPC mock：在浏览器（Playwright headless）里驱动真实前端产物，
- * 不需要 Tauri 壳。原理——`@tauri-apps/api` 的所有 invoke/event 最终都
- * 走 `window.__TAURI_INTERNALS__`（invoke / transformCallback / metadata），
- * 在应用 bundle 执行前注入本 mock 即可无缝接管。
+ * Tauri IPC mock: drives the real frontend bundle in a (Playwright
+ * headless) browser with no Tauri shell. Principle — every
+ * `@tauri-apps/api` invoke/event bottoms out at
+ * `window.__TAURI_INTERNALS__` (invoke / transformCallback / metadata),
+ * so injecting this mock before the app bundle runs takes over
+ * seamlessly.
  *
- * 测试侧钩子 `window.__notermMock`：
- * - `emit(event, payload)`：模拟 Rust 侧事件广播（service-event / cli-event…）
- * - `invoked`：全部 invoke 调用记录（断言"单工具检查携带 key"等 IPC 合同）
- * - `clipboard`：剪贴板写入记录（断言就近反馈的复制内容）
- * - `menu`：当前弹出中的原生菜单（条目 id 列表）；`clickMenuItem(id)` 模拟
- *   点击条目（经动作通道投递，链路同真实 muda → MenuChannels → Channel）
- * - `state`：可变数据源（cli_set_user 会真的改它，事件回流后 UI 反映）
+ * Test-side hooks on `window.__notermMock`:
+ * - `emit(event, payload)`: emulate a Rust-side event broadcast
+ *   (service-event / cli-event…)
+ * - `invoked`: the full invoke call log (asserting IPC contracts such as
+ *   "single-tool check carries key")
+ * - `clipboard`: clipboard write log (asserting the copied content of
+ *   in-place feedback)
+ * - `menu`: the currently popped-up native menu (item id list);
+ *   `clickMenuItem(id)` emulates clicking an item (delivered through the
+ *   action channel, same chain as real muda → MenuChannels → Channel)
+ * - `state`: the mutable data source (cli_set_user really mutates it; the
+ *   UI reflects it after the event flows back)
  *
- * 未实现的命令直接 reject——漏 mock 会在测试里红出来，而不是静默 null。
+ * Unimplemented commands reject outright — a missing mock turns the test
+ * red instead of silently yielding null.
  */
 import type { CliEntry, ProjectLocalTools } from "../src/lib/cliTypes"
 import type { ServiceSnapshot } from "../src/lib/types"
 
-/** 浏览器侧可序列化的数据源（fixture 在测试里构造） */
+/** Browser-side serializable data source (fixtures are built in tests) */
 export interface MockState {
   engineInfo: string
   projects: ServiceSnapshot[]
   cliTools: CliEntry[]
-  /** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；可选向后兼容） */
+  /** Project-side view of the Tools×Projects dependency index (carried
+   *  by the cli snapshot; optional for backwards compatibility) */
   projectTools?: ProjectLocalTools[]
 }
 
 /**
- * 该函数经 context.addInitScript(fn, state) 序列化后运行在每个新文档里：
- * 除 state 参数外不得引用任何外部标识符（闭包不会被带上）。
+ * This function is serialized via context.addInitScript(fn, state) and
+ * runs in every new document: it must not reference any outer identifier
+ * beyond the state parameter (closures are not carried along).
  */
 export function installTauriMock(state: MockState): void {
   const callbacks = new Map<number, (payload: unknown) => void>()
@@ -37,25 +47,29 @@ export function installTauriMock(state: MockState): void {
   let nextEventId = 1
   let cliSeq = 1
 
-  // ---- 原生菜单（plugin:menu|*）----
-  // 按真实 wire 合同建模（@tauri-apps/api 2.12）：Channel 序列化为
-  // "__CHANNEL__:<transformCallback id>"，Rust 侧 send = 向该回调投递
-  // { index, message }。动作通道注册表对应 tauri 的 MenuChannels。
+  // ---- Native menu (plugin:menu|*) ----
+  // Modeled on the real wire contract (@tauri-apps/api 2.12): a Channel
+  // serializes to "__CHANNEL__:<transformCallback id>", and a Rust-side
+  // send delivers { index, message } to that callback. The action-channel
+  // registry mirrors tauri's MenuChannels.
   interface MockMenuItem {
     id: string
-    /** 动作通道的 transformCallback id；null = 通道已被移除（点击落空） */
+    /** transformCallback id of the action channel; null = channel
+     *  removed (clicks fall on deaf ears) */
     channel: number | null
     channelSeq: number
   }
   const itemResources = new Map<number, MockMenuItem>()
   const menuResources = new Map<number, { id: string; items: MockMenuItem[] }>()
   let nextRid = 1
-  /** 当前弹出中的菜单（popupNativeMenu 一次只挂一个；close 后置 null） */
+  /** The currently popped-up menu (popupNativeMenu mounts one at a time;
+   *  null after close) */
   let poppedMenu: { id: string; items: MockMenuItem[] } | null = null
   const parseChannel = (v: unknown): number | null => {
-    // mock 的 invoke 不走真实 IPC 的 JSON 序列化：args 里的 Channel 是实例，
-    // 按 @tauri-apps/api 的 toJSON（__TAURI_TO_IPC_KEY__）契约先归一成
-    // "__CHANNEL__:<transformCallback id>" 再解析
+    // The mock's invoke skips the real IPC JSON serialization: a Channel
+    // in args is an instance, so normalize via @tauri-apps/api's toJSON
+    // (__TAURI_TO_IPC_KEY__) contract into
+    // "__CHANNEL__:<transformCallback id>" before parsing
     const obj = v as { toJSON?: () => unknown } | null | undefined
     const raw = obj && typeof obj.toJSON === "function" ? obj.toJSON() : v
     const m = /^__CHANNEL__:(\d+)$/.exec(String(raw))
@@ -71,23 +85,26 @@ export function installTauriMock(state: MockState): void {
         callbacks.get(l.handlerId)?.({ event, id: l.eventId, payload })
       }
     },
-    /** 当前弹出中的原生菜单（条目 id 列表），无弹出菜单时为 null */
+    /** The currently popped-up native menu (item id list), null when
+     *  none */
     menu: null as { id: string; items: Array<{ id: string }> } | null,
-    /** 模拟用户点击原生菜单条目：经动作通道投递条目 id（真实链路 =
-     *  muda MenuEvent → tauri MenuChannels → Channel → 前端回调）。
-     *  通道已被移除（tauri 2.12.1 #16229 回归语义，见 plugin:menu|new）时抛错 */
+    /** Emulate a user click on a native menu item: deliver the item id
+     *  through the action channel (real chain = muda MenuEvent → tauri
+     *  MenuChannels → Channel → frontend callback). Throws when the
+     *  channel has been removed (the tauri 2.12.1 #16229 regression
+     *  semantics; see plugin:menu|new) */
     clickMenuItem(itemId: string) {
       const entry = poppedMenu?.items.find((i) => i.id === itemId)
       if (!entry) {
-        throw new Error(`noterm-mock: 弹出菜单中没有条目 ${itemId}`)
+        throw new Error(`noterm-mock: no item ${itemId} in the popped-up menu`)
       }
       if (entry.channel === null) {
         throw new Error(
-          `noterm-mock: 条目 ${itemId} 的动作通道已被移除（tauri#16229 回归语义：内联配置条目的通道随临时 drop 反注册）`,
+          `noterm-mock: the action channel of item ${itemId} has been removed (tauri#16229 regression semantics: inline-config items' channels unregister on the temporary drop)`,
         )
       }
       const cb = callbacks.get(entry.channel)
-      if (!cb) throw new Error(`noterm-mock: 条目 ${itemId} 的动作通道回调不存在`)
+      if (!cb) throw new Error(`noterm-mock: no callback for item ${itemId}'s action channel`)
       cb({ index: entry.channelSeq, message: itemId })
       entry.channelSeq += 1
     },
@@ -105,9 +122,11 @@ export function installTauriMock(state: MockState): void {
       case "plugin:event|unlisten":
         return undefined
       case "plugin:resources|close": {
-        // Resource.close()：前端持有的条目/菜单实例销毁（popupNativeMenu 在
-        // 新弹窗前整体关闭上一个）。tauri 2.12.1 起条目 drop 会反注册动作
-        // 通道——已关条目从弹出菜单视图里摘除，后续点击不再投递
+        // Resource.close(): destroys the item/menu instances held by the
+        // frontend (popupNativeMenu closes the previous one wholesale
+        // before a new popup). From tauri 2.12.1, dropping an item
+        // unregisters its action channel — closed items are removed from
+        // the popped-up menu view and later clicks no longer deliver
         const rid = Number(args.rid)
         const closedItem = itemResources.get(rid)
         itemResources.delete(rid)
@@ -122,9 +141,10 @@ export function installTauriMock(state: MockState): void {
         return null
       }
       case "plugin:menu|new": {
-        // 真实合同：invoke('plugin:menu|new', { kind, options, handler }) → [rid, id]。
-        // options.items 里实例条目是 [rid, kind] 数组；内联配置带 handler 通道；
-        // 分隔线是 { item: "Separator" }。
+        // Real contract: invoke('plugin:menu|new', { kind, options,
+        // handler }) → [rid, id]. In options.items, instance items are
+        // [rid, kind] arrays; inline configs carry a handler channel;
+        // separators are { item: "Separator" }.
         const kind = String(args.kind)
         const opts = (args.options ?? {}) as {
           id?: string
@@ -136,17 +156,22 @@ export function installTauriMock(state: MockState): void {
           const items: MockMenuItem[] = []
           for (const raw of opts.items ?? []) {
             if (Array.isArray(raw)) {
-              // 实例条目（MenuItem.new 建好后交给 Menu.new）：通道随资源常驻
+              // Instance item (built via MenuItem.new then handed to
+              // Menu.new): the channel lives with the resource
               const ref = itemResources.get(Number(raw[0]))
-              if (!ref) throw new Error(`noterm-mock: menu|new 引用了不存在的条目 rid ${raw[0]}`)
+              if (!ref)
+                throw new Error(`noterm-mock: menu|new references a nonexistent item rid ${raw[0]}`)
               items.push(ref)
             } else if (raw && typeof raw === "object" && "item" in (raw as object)) {
-              // Predefined（分隔线等）：无动作通道
+              // Predefined (separators etc.): no action channel
             } else if (raw && typeof raw === "object") {
-              // tauri 2.12.1 回归语义（tauri#16229）：内联配置条目在命令收尾被
-              // 临时 drop，新增的 remove_menu_channel 顺手移除刚注册的动作通道
-              // ——条目能显示、点击落空。mock 按此建模（channel 置 null）；
-              // 升级到含修复 #16231 的版本后应改为保留通道
+              // tauri 2.12.1 regression semantics (tauri#16229): an
+              // inline-config item is temporarily dropped at the end of
+              // the command, and the newly added remove_menu_channel
+              // removes the just-registered action channel — the item
+              // displays but clicks do nothing. The mock models exactly
+              // that (channel null); after upgrading to a version with
+              // fix #16231 this should keep the channel instead
               const inline = raw as { id?: string }
               items.push({ id: inline.id ?? `item-${nextRid++}`, channel: null, channelSeq: 0 })
             }
@@ -155,7 +180,9 @@ export function installTauriMock(state: MockState): void {
           return [rid, resId]
         }
         if (kind === "MenuItem" || kind === "Check" || kind === "Icon") {
-          // 独立创建的条目：动作挂在命令级 handler（Channel），资源进表后常驻
+          // Standalone-created item: the action hangs off the
+          // command-level handler (Channel); once the resource is
+          // registered it persists
           const item: MockMenuItem = {
             id: resId,
             channel: parseChannel(args.handler),
@@ -165,13 +192,16 @@ export function installTauriMock(state: MockState): void {
           return [rid, resId]
         }
         if (kind === "Predefined") return [rid, resId]
-        throw new Error(`noterm-mock: menu|new 未知条目类型 ${kind}`)
+        throw new Error(`noterm-mock: menu|new unknown item kind ${kind}`)
       }
       case "plugin:menu|popup": {
-        // 真实合同：popupPromise 在菜单弹出即 resolve；点击条目经通道异步投递
+        // Real contract: popupPromise resolves as soon as the menu pops
+        // up; item clicks deliver asynchronously through the channel
         const menu = menuResources.get(Number(args.rid))
         if (!menu)
-          throw new Error(`noterm-mock: menu|popup 引用了不存在的菜单 rid ${String(args.rid)}`)
+          throw new Error(
+            `noterm-mock: menu|popup references a nonexistent menu rid ${String(args.rid)}`,
+          )
         poppedMenu = menu
         mock.menu = { id: menu.id, items: menu.items.map((i) => ({ id: i.id })) }
         return null
@@ -181,18 +211,22 @@ export function installTauriMock(state: MockState): void {
         return null
       case "plugin:opener|reveal_item_in_dir":
       case "plugin:opener|open_url":
-        // opener 插件（Finder 显示 / 打开访问入口）：e2e 无系统可弹，记调用即成功
+        // opener plugin (Finder reveal / open URL): e2e has no system to
+        // pop up; recording the call counts as success
         return null
       case "plugin:dialog|message": {
-        // ask()/message() 的真实 wire 命令（plugin-dialog 2.8.1：JS 侧 ask
-        // 组装 OkCancelCustom 按钮后走 message；2.x 早期文档的
-        // plugin:dialog|ask 从未存在于 wire 上）。合同：Rust 返回被点按钮的
-        // **标签字符串**，JS 侧按 `=== okLabel` 判真——返回 true 会被判为取消
+        // The real wire command of ask()/message() (plugin-dialog 2.8.1:
+        // the JS side of ask assembles OkCancelCustom buttons then goes
+        // through message; the plugin:dialog|ask from early 2.x docs
+        // never existed on the wire). Contract: Rust returns the clicked
+        // button's **label string**, and the JS side tests `=== okLabel`
+        // — returning true would be judged as cancel
         const buttons = args.buttons as { OkCancelCustom?: [string, string] } | undefined
         return buttons?.OkCancelCustom?.[0] ?? true
       }
       case "window:set_focus":
-      // 设置独立窗口打开/改标题：e2e 无 OS 窗口，记调用即成功
+      // Settings window open/retitle: e2e has no OS windows; recording
+      // the call counts as success
       case "open_settings":
       case "window:set_title":
         return null
@@ -261,8 +295,11 @@ export function installTauriMock(state: MockState): void {
       case "cli_action_log":
         return null
       case "cli_check_updates": {
-        // 模拟引擎语义：单工具检查落地必刷 checked_at（set_latest 恒盖时间戳），
-        // 前端的落地判定以此为据——不写数据只广播事件，spinner 会正确地等到超时
+        // Mirror engine semantics: a landed single-tool check always
+        // refreshes checked_at (set_latest always overwrites the
+        // timestamp), which is what the frontend's landed-check keys
+        // on — broadcasting the event without writing data would leave
+        // the spinner correctly waiting until timeout
         const key = args.key === undefined || args.key === null ? null : String(args.key)
         if (key) {
           const entry = state.cliTools.find((e) => e.tool.key === key)
@@ -274,10 +311,15 @@ export function installTauriMock(state: MockState): void {
       }
       case "cli_run_action":
       case "cli_run_user_command": {
-        // 模拟引擎行为：结果落盘后广播 cli-event（前端据此重拉快照清 spinner）。
-        // 延迟广播留出可观测的"进行中"窗口——同步 emit 会让 spinner 出现即消失。
-        // update 动作镜像引擎的版本回填语义（升级成功 → 版本追平 latest、状态
-        // 翻「已是最新」）——Update all 结果行的 from → to 聚合以此为数据源
+        // Mirror engine behavior: after the result lands, broadcast
+        // cli-event (the frontend refetches the snapshot and clears the
+        // spinner). The delayed broadcast leaves an observable
+        // "in progress" window — a synchronous emit would make the
+        // spinner vanish the moment it appears. The update action
+        // mirrors the engine's version write-back semantics (successful
+        // upgrade → version catches up to latest, status flips to "up to
+        // date") — the from → to aggregation in the Update-all result
+        // row reads from this
         if (cmd === "cli_run_action" && args.action === "update") {
           const entry = state.cliTools.find((e) => e.tool.key === args.key)
           if (entry?.tool.latest) {
@@ -291,9 +333,10 @@ export function installTauriMock(state: MockState): void {
       }
       case "cli_set_user": {
         const entry = state.cliTools.find((e) => e.tool.key === args.key)
-        if (!entry) throw new Error(`noterm-mock: cli_set_user 未知工具 ${String(args.key)}`)
+        if (!entry) throw new Error(`noterm-mock: cli_set_user unknown tool ${String(args.key)}`)
         const patch = args.patch as Record<string, unknown>
-        // 与 engine 新协议对齐：空串 = 清除备注；归因清除走 clear_attribution
+        // Aligned with the engine's newer protocol: empty string = clear
+        // the note; attribution clearing goes through clear_attribution
         if (typeof patch.note === "string") {
           entry.note = patch.note.trim() === "" ? undefined : patch.note
         }
@@ -309,9 +352,10 @@ export function installTauriMock(state: MockState): void {
         if (patch.ignored !== undefined) {
           entry.status = patch.ignored ? "ignored" : "not_checked"
         }
-        // 仓库/自定义命令（P1 循环 C 起仓库绑定进入闭环测试）：空串清除，
-        // 镜像引擎语义——绑定仓库即 checkable 亮起、无状态条目翻「未检查」
-        //（状态机是引擎单点，mock 只模拟其结果形状）
+        // Repo/custom commands: empty string clears; mirrors engine
+        // semantics — binding a repo lights up checkable, a statusless
+        // entry flips to "not checked" (the state machine is the
+        // engine's single point; the mock only mimics its result shapes)
         if (typeof patch.repo_url === "string") {
           const v = patch.repo_url.trim()
           entry.repo_url = v === "" ? undefined : v
@@ -324,10 +368,12 @@ export function installTauriMock(state: MockState): void {
         if (typeof patch.update_cmd === "string") {
           entry.update_cmd = patch.update_cmd.trim() === "" ? undefined : patch.update_cmd
         }
-        // Agent 识别的人工兜底：镜像引擎快照合并（kind=agent → manual；
-        // kind=tool → 一票否决为 undefined；clear → 回退自动结论）。自动结论
-        // 备份挂在条目的 _autoAgent（协议形状外的私有字段，structuredClone
-        // 原样带上，不进 UI 渲染）
+        // Manual override for Agent recognition: mirrors the engine's
+        // snapshot merge (kind=agent → manual; kind=tool → vetoed to
+        // undefined; clear → fall back to the automatic conclusion). The
+        // automatic-conclusion backup hangs off the entry's _autoAgent
+        // (a private field outside the protocol shape; structuredClone
+        // carries it along, never rendered in the UI)
         const hidden = entry as { _autoAgent?: string | null }
         if (patch.kind === "agent" || patch.kind === "tool") {
           if (hidden._autoAgent === undefined) {
@@ -343,7 +389,7 @@ export function installTauriMock(state: MockState): void {
         return null
       }
       default:
-        throw new Error(`noterm-mock: 未实现的命令 ${cmd}`)
+        throw new Error(`noterm-mock: unimplemented command ${cmd}`)
     }
   }
 

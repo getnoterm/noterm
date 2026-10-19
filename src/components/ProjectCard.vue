@@ -13,9 +13,9 @@ import { serviceActions } from "@/stores/projects"
 
 const props = defineProps<{
   snapshot: ServiceSnapshot
-  /** View Transitions 锚点标记（被点击的卡片） */
+  /** View Transitions anchor flag (the clicked card) */
   transitioning?: boolean
-  /** 多选选中态（Cmd/Shift 点击由 App 维护） */
+  /** Multi-select state (Cmd/Shift clicks are maintained by App) */
   selected?: boolean
 }>()
 
@@ -28,7 +28,7 @@ const emit = defineEmits<{
 
 const logs = useLogsStore()
 
-/** 错误行文案：按 fail_reason 码本地化（技术细节缀尾），无码回落原始 message */
+/** Error-line copy: localized by fail_reason code (technical detail appended), falls back to the raw message without a code */
 const failText = computed(() => failReasonText(props.snapshot.state))
 
 async function handleOpenUrl() {
@@ -41,27 +41,27 @@ async function handleOpenUrl() {
   }
 }
 
-/** 端口：从手动填写的访问入口解析，Phase 3 换自动检测数据源 */
+/** Port: parsed from the manually entered access URL */
 const port = computed(() => portOfUrl(props.snapshot.config.url))
 
 const now = useNow()
 
-/** 启动展示窗口：刚进入 running 的前几秒仍呈现"启动中"（进程已起、服务未必就绪） */
+/** Boot display window: the first seconds after entering running still show "starting" (the process is up, the service may not be ready) */
 const booting = computed(() => {
   if (props.snapshot.state.status !== "running") return false
   const startedAt = props.snapshot.state.started_at_ms
   return startedAt != null && now.value - startedAt < STARTING_WINDOW_MS
 })
 
-/** 运行时长：仅运行/启动中展示 */
+/** Uptime: shown only while running/starting */
 const uptime = computed(() => {
   const startedAt = props.snapshot.state.started_at_ms
-  // 仅运行中计时长：error 态保留的是上次尝试的时刻，显示"运行 x 小时"会与"无法启动"同屏自相矛盾
+  // Count uptime only while running: the error state keeps the last attempt's timestamp, and showing "running for x hours" would contradict "failed to start" on the same screen
   if (!startedAt || props.snapshot.state.status !== "running") return null
   return formatUptime(startedAt, now.value)
 })
 
-/** 点击语义：Cmd/Ctrl 加减选中，Shift 范围选中，普通点击进详情 */
+/** Click semantics: Cmd/Ctrl toggles selection, Shift range-selects, plain click opens detail */
 function onClick(e: MouseEvent) {
   if (e.metaKey || e.ctrlKey) {
     emit("selectToggle")
@@ -74,7 +74,7 @@ function onClick(e: MouseEvent) {
   emit("open")
 }
 
-/** 卡片级操作：免进详情页；错误态的重试走 restart 清掉残留 waiter */
+/** Card-level actions: skip the detail page; the error-state retry uses restart to clear the leftover waiter */
 const busy = ref(false)
 
 function actionLabel(kind: "start" | "stop" | "restart"): string {
@@ -114,14 +114,19 @@ async function runAction(kind: "start" | "stop" | "restart") {
     @click="onClick"
     @contextmenu.prevent.stop="emit('menu', { x: $event.clientX, y: $event.clientY })"
   >
-    <!-- v5 卡片：hairline 边 + 静置无阴影，hover 只加阴影与加深边（不上浮）。
-         技术栈/标签 chips 按 v5 反模式从密集网格移除（详情页与侧栏承载）。
-         单击即开详情（按钮区 .stop 隔离，无冲突）；Enter/空格仅当卡片自身聚焦时开详情
-        （.self 守卫：从内部按钮冒泡的按键不能被劫持，否则键盘无法启停服务）。
-         等高网格单元：grid 拉伸到行高，justify-between 让按钮组永远贴底。
-         模板根部不能放注释——dev 编译会保留注释节点使组件成为 fragment，
-         破坏 test-utils 对根元素的事件派发 -->
-    <!-- 上半：标题 + 状态（点+文字）/ 备注 / 字段 -->
+    <!-- Card: hairline border + no shadow at rest, hover only adds shadow and
+         deepens the border (no lift). Stack/tag chips are removed from dense
+         grids as an anti-pattern (the detail page and sidebar carry them).
+         Single click opens detail (the button row is .stop-isolated, no
+         conflict); Enter/Space open detail only when the card itself is
+         focused (the .self guard: keys bubbling from inner buttons must not
+         be hijacked, otherwise the keyboard can't start/stop the service).
+         Equal-height grid cells: the grid stretches to row height and
+         justify-between keeps the button row pinned to the bottom. No
+         comments before the template root — dev compilation keeps the
+         comment node, making the component a fragment and breaking
+         test-utils' event dispatch on the root element -->
+    <!-- Upper half: title + status (dot + text) / note / fields -->
     <div>
       <div class="mb-3 flex items-start justify-between gap-2">
         <div data-parity="card-title" class="truncate text-[14px] font-semibold text-ink" :title="snapshot.config.path">
@@ -129,7 +134,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
         </div>
         <StatusBadge dense :status="snapshot.state.status" :booting="booting" />
       </div>
-      <!-- 备注：标题下的人话用途槽（可选；错误信息已移至底部按钮行） -->
+      <!-- Note: optional plain-language purpose slot under the title (error messages live in the bottom action row) -->
       <div
         v-if="snapshot.config.note"
         class="mb-2 truncate text-[11px] leading-[16px] text-ink-muted"
@@ -138,8 +143,9 @@ async function runAction(kind: "start" | "stop" | "restart") {
         {{ snapshot.config.note }}
       </div>
 
-      <!-- 端口 / 路径：空值整行隐藏，不用占位符。
-           运行时长移到操作行右端（原字段行会让运行中的卡片比停止态高一截） -->
+      <!-- Port / path: rows hide entirely when empty, no placeholders.
+           Uptime sits at the right end of the action row (a dedicated field
+           row would make running cards taller than stopped ones) -->
       <div class="space-y-1 text-[12px] text-ink-secondary">
         <div v-if="port" class="flex items-center gap-2">
           <span class="w-8 shrink-0">{{ t("card.port") }}</span>
@@ -157,12 +163,14 @@ async function runAction(kind: "start" | "stop" | "restart") {
       </div>
     </div>
 
-    <!-- 下半：操作行（v5 §6 中性实心启停钮：灰底、图标随色，禁状态着色）。
-         区域键盘模型：画廊容器是唯一 Tab 停靠点，卡片上的按钮 tabindex=-1
-         （点击照常）——键盘路径 = 方向键选中 + Enter 进详情 -->
+    <!-- Lower half: action row (neutral solid start/stop button: gray base,
+         icon follows color, status coloring forbidden). Region keyboard
+         model: the gallery container is the only Tab stop; card buttons are
+         tabindex=-1 (clicks still work) — keyboard path = arrow-select +
+         Enter into detail -->
     <div class="flex items-center gap-2 pt-2.5">
       <template v-if="snapshot.state.status === 'starting'">
-        <!-- 启动中也给停止出口：卡死在"正在启动"不必进详情；停止可逆，中性色不渲染成危险操作 -->
+        <!-- A stop escape hatch exists while starting too: no need to enter detail when stuck on "starting"; stopping is reversible, so the neutral color doesn't read as destructive -->
         <button
           type="button"
           class="control-btn"
@@ -179,7 +187,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
         </span>
       </template>
       <template v-else-if="snapshot.state.status === 'running'">
-        <!-- 停止随时可逆（再点启动即可），中性色；红色只留给删除 -->
+        <!-- Stopping is always reversible (just press start again), neutral color; red is reserved for deletion -->
         <button
           type="button"
           class="control-btn"
@@ -208,8 +216,10 @@ async function runAction(kind: "start" | "stop" | "restart") {
         </button>
       </template>
       <template v-else-if="snapshot.state.status === 'error'">
-        <!-- 报错态：重试按钮（走 restart 清残留 waiter）+ 简短人话归因同排，
-             截断保一行、悬停全文、点击进详情看日志 -->
+        <!-- Error state: retry button (via restart to clear the leftover
+             waiter) + a short plain-language attribution on the same row,
+             truncated to one line, full text on hover, click opens the
+             detail logs -->
         <button
           type="button"
           class="control-btn"
@@ -243,7 +253,7 @@ async function runAction(kind: "start" | "stop" | "restart") {
           <Play v-else class="h-3.5 w-3.5" />
         </button>
       </template>
-      <!-- 运行时长：操作行右端（运行中才显示），与列表行同色（deep 变体） -->
+      <!-- Uptime: right end of the action row (only while running), same color as list rows (deep variant) -->
       <span
         v-if="uptime"
         class="ml-auto shrink-0 font-mono text-[11.5px] font-semibold text-status-running-deep"

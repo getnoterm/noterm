@@ -1,30 +1,41 @@
-//! 安装归因：证据合并（置信度只升不降）与事后取证解析器。
+//! Install attribution: evidence merging (confidence only goes up) and
+//! post-hoc forensic parsers.
 //!
-//! macOS 没有"谁装的"权威记录，归因是取证问题。自动层证据三类：
-//! - Agent 上报（MCP，token 即身份）——高置信；
-//! - shell 历史安装命令 + birthtime 时间吻合——中置信（Agent 的 `bash -c`
-//!   不写交互历史，历史命中可较强地指向人装，但仍是推断，不装作事实）；
-//! - npm 调试日志中的全局安装（历史缺席时）——中低置信（非交互安装）。
+//! macOS keeps no authoritative record of "who installed this", so
+//! attribution is a forensics problem. The automatic layer has three kinds
+//! of evidence:
+//! - Agent report (MCP, the token is the identity) — high confidence;
+//! - shell-history install command + birthtime timing match — medium
+//!   confidence (an Agent's `bash -c` never writes interactive history, so
+//!   a history hit points fairly strongly at a human install, but it is
+//!   still inference, not presented as fact);
+//! - global installs found in npm debug logs (when history is absent) —
+//!   medium-low confidence (non-interactive install).
 //!
-//! 人工修正（cli-user.json）为终局，任何自动证据不再改写。
+//! Manual corrections (cli-user.json) are final; no automatic evidence
+//! overwrites them.
 
 use serde::{Deserialize, Serialize};
 
 use super::Attribution;
 
-/// 一次新证据
+/// One new piece of evidence
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Evidence {
-    /// Agent 经 MCP 上报的安装事件
+    /// Install event reported by an Agent via MCP
     AgentReport { agent: String, at_ms: u64 },
-    /// shell 历史命中安装命令（`command` 为原文，`at_ms` 为历史时间戳）
+    /// Install command hit in shell history (`command` is the raw text,
+    /// `at_ms` the history timestamp)
     History { command: String, at_ms: Option<u64> },
-    /// npm 调试日志命中非交互全局安装（历史缺席时才用）
+    /// Non-interactive global install hit in npm debug logs (used only
+    /// when history is absent)
     NpmLog { at_ms: Option<u64> },
 }
 
-/// 合并证据到既有归因：置信度只升不降；同级证据不覆盖（先到先得，
-/// 上报与历史推断谁先出现都算数，反复扫描不会互相打架）。
+/// Merge evidence into an existing attribution: confidence only goes up;
+/// same-rank evidence never overwrites (first come, first served —
+/// whichever of a report or a history inference appears first counts, and
+/// repeated scans never fight each other).
 pub fn merge(existing: Attribution, evidence: Evidence) -> Attribution {
     let incoming = from_evidence(&evidence);
     if incoming.rank() > existing.rank() {
@@ -34,7 +45,8 @@ pub fn merge(existing: Attribution, evidence: Evidence) -> Attribution {
     }
 }
 
-/// 两个归因结果合并（重扫场景：旧缓存 vs 新扫描）——同样只升不降
+/// Merge two attribution results (rescan scenario: old cache vs. new
+/// scan) — likewise only goes up
 pub fn merge_attribution(existing: Attribution, incoming: Attribution) -> Attribution {
     if incoming.rank() > existing.rank() {
         incoming
@@ -66,28 +78,34 @@ fn from_evidence(e: &Evidence) -> Attribution {
     }
 }
 
-/// 历史中命中的一条安装命令
+/// One install command hit in history
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryHit {
-    /// 目标名（npm 包名 / brew formula / cargo crate / pipx 包）；
-    /// **脚本安装时为空**——curl|sh 装什么由脚本决定，命令不点名目标，
-    /// 交给 scan 侧"仓库尾段含 bin 名 + 时间窗"配对
+    /// Target name (npm package / brew formula / cargo crate / pipx
+    /// package); **empty for script installs** — what curl|sh installs is
+    /// decided by the script and the command names no target; pairing is
+    /// left to the scan side's "repo tail contains the bin name + time
+    /// window" matching
     pub target: String,
     pub command: String,
     pub at_ms: Option<u64>,
-    /// 脚本安装（curl … | sh）捕获的仓库 URL（解析得出仓库身份才记录；
-    /// get.deno.land 这类落地页解析不出，不产生证据）
+    /// Repository URL captured from a script install (curl … | sh)
+    /// (recorded only when the URL parses into a repo identity; landing
+    /// pages like get.deno.land don't parse and produce no evidence)
     pub script_repo: Option<String>,
 }
 
-/// 解析 zsh 交互历史，抽取全局安装命令。
+/// Parse zsh interactive history, extracting global install commands.
 ///
-/// 支持带 EXTENDED_HISTORY 时间戳（`: 1758000000:0;npm install -g foo`）
-/// 与无时间戳两种行；多行命令以结尾反斜杠续行（只取首行做匹配，续行并入原文）。
-/// 输入可能含 zsh 元字符编码（0x83 等），按 lossy 文本处理足够。
+/// Handles both lines with EXTENDED_HISTORY timestamps
+/// (`: 1758000000:0;npm install -g foo`) and without; multi-line commands
+/// continue via trailing backslash (only the first line is matched,
+/// continuations are folded into the raw text). The input may contain
+/// zsh meta-character encoding (0x83 etc.) — lossy text handling is
+/// sufficient.
 pub fn parse_history(text: &str) -> Vec<HistoryHit> {
     let mut hits = Vec::new();
-    let mut pending: Option<String> = None; // 续行累积
+    let mut pending: Option<String> = None; // continuation accumulator
     for raw_line in text.lines() {
         let line = raw_line.trim_start_matches('\u{0}');
         if let Some(mut cmd) = pending.take() {
@@ -118,7 +136,8 @@ pub fn parse_history(text: &str) -> Vec<HistoryHit> {
     hits
 }
 
-/// 拆 `: <epoch>:<duration>;<command}` 头；非该格式返回 (None, 原行)
+/// Split the `: <epoch>:<duration>;<command>` header; non-matching lines
+/// return (None, original line)
 fn split_history_line(line: &str) -> (Option<u64>, Option<String>) {
     let Some(rest) = line.strip_prefix(':') else {
         return (None, Some(line.to_string()));
@@ -126,7 +145,7 @@ fn split_history_line(line: &str) -> (Option<u64>, Option<String>) {
     let Some((meta, command)) = rest.split_once(';') else {
         return (None, Some(line.to_string()));
     };
-    // meta 形如 " 1758000000:0"
+    // meta looks like " 1758000000:0"
     let ts = meta
         .split(':')
         .next()
@@ -135,8 +154,10 @@ fn split_history_line(line: &str) -> (Option<u64>, Option<String>) {
     (ts, Some(command.to_string()))
 }
 
-/// 从一条命令里识别安装证据：先按包管理器形态抽目标名，抽不到再按
-/// curl|sh 脚本安装解析（两类证据在 scan 侧分开消费）
+/// Recognize install evidence from one command: first extract the target
+/// name by package-manager shape, then fall back to curl|sh script-install
+/// parsing (the two evidence kinds are consumed separately on the scan
+/// side)
 fn match_any_install(command: &str, at_ms: Option<u64>) -> Option<HistoryHit> {
     if let Some(hit) = match_install_command(command, at_ms) {
         return Some(hit);
@@ -155,10 +176,13 @@ fn match_install_command(command: &str, at_ms: Option<u64>) -> Option<HistoryHit
     })
 }
 
-/// `curl -fsSL <url> | sh` / `wget -qO- <url> | bash`（含 `| sudo sh` 形态）：
-/// 提取首个 URL，能从中回推出 git 仓库的（raw.githubusercontent、github
-/// releases、cnb 的 /-/ 路径……）记一条脚本安装证据。URL 解析不出仓库的
-/// （get.deno.land 等自建落地页）不记——回推不出版本通道，证据无下游。
+/// `curl -fsSL <url> | sh` / `wget -qO- <url> | bash` (including the
+/// `| sudo sh` form): extract the first URL; when a git repository can be
+/// recovered from it (raw.githubusercontent, github releases, cnb's /-/
+/// paths, ...) record one script-install evidence. URLs that don't parse
+/// into a repository (self-hosted landing pages like get.deno.land) are
+/// not recorded — without a recoverable version channel the evidence has
+/// no downstream use.
 fn match_script_install(command: &str, at_ms: Option<u64>) -> Option<HistoryHit> {
     let tokens: Vec<&str> = command.split_whitespace().collect();
     let pipes_to_shell = tokens.windows(2).any(|w| {
@@ -186,10 +210,11 @@ fn match_script_install(command: &str, at_ms: Option<u64>) -> Option<HistoryHit>
     })
 }
 
-/// 命令 token 序列 → 安装目标名（bin 名或包名都可能出现，交给调用方对表匹配）。
-/// 支持的形态：`npm/pnpm/yarn/bun (global) install|i|add <target>`、
-/// `sudo (npm|brew|cargo|pipx) install <target>`；brew 的 `--cask` 安装的是
-/// GUI 应用不是 CLI，排除。
+/// Command token sequence → install target name (either a bin name or a
+/// package name can appear; table matching is up to the caller). Supported
+/// shapes: `npm/pnpm/yarn/bun (global) install|i|add <target>`,
+/// `sudo (npm|brew|cargo|pipx) install <target>`; brew's `--cask` installs
+/// GUI apps, not CLIs — excluded.
 fn install_target<'a>(tokens: &[&'a str]) -> Option<&'a str> {
     let mut i = 0;
     while i < tokens.len() {
@@ -206,7 +231,7 @@ fn install_target<'a>(tokens: &[&'a str]) -> Option<&'a str> {
             }
             "brew" => {
                 if tokens.get(i + 1) == Some(&"install") {
-                    // --cask 在目标之前出现 → GUI 应用安装，跳过
+                    // --cask before the target → GUI app install, skip
                     let rest = &tokens[i + 2..];
                     if rest
                         .iter()
@@ -232,8 +257,9 @@ fn install_target<'a>(tokens: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-/// 跳过 flags（-g/--global/--force/-f…），取第一个非 flag 参数；
-/// 剥 "@version" 后缀（scoped 包名的 @ 在开头，不能误伤）
+/// Skip flags (-g/--global/--force/-f…), take the first non-flag
+/// argument; strip the "@version" suffix (a scoped package name's @ is at
+/// the start and must not be harmed)
 fn scan_flags<'a>(tokens: &[&'a str], from: usize) -> Option<&'a str> {
     tokens[from..]
         .iter()
@@ -245,15 +271,15 @@ fn scan_flags<'a>(tokens: &[&'a str], from: usize) -> Option<&'a str> {
         .filter(|t| !t.is_empty())
 }
 
-/// npm 调试日志里的全局安装事件（argv 行）
+/// Global-install event from npm debug logs (the argv line)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpmLogHit {
     pub target: String,
     pub at_ms: Option<u64>,
 }
 
-/// 解析 npm 调试日志文本，抽取全局安装 argv。
-/// 行样例：`7 verbose argv "install" "--global" "agentsmesh@0.39.0"`
+/// Parse npm debug-log text, extracting global-install argv.
+/// Sample line: `7 verbose argv "install" "--global" "agentsmesh@0.39.0"`
 pub fn parse_npm_log(text: &str) -> Vec<NpmLogHit> {
     let mut hits = Vec::new();
     for line in text.lines() {
@@ -285,7 +311,7 @@ pub fn parse_npm_log(text: &str) -> Vec<NpmLogHit> {
     hits
 }
 
-/// npm 日志文件名里的时间戳：`2026-09-20T13_52_52_139Z-debug-0.log`
+/// Timestamp from an npm log filename: `2026-09-20T13_52_52_139Z-debug-0.log`
 pub fn npm_log_filename_ms(filename: &str) -> Option<u64> {
     use std::str::FromStr as _;
     let stamp = filename.split_once("-debug")?.0;
@@ -304,9 +330,12 @@ pub fn npm_log_filename_ms(filename: &str) -> Option<u64> {
         .map(|t| t.as_millisecond() as u64)
 }
 
-/// 历史命中与安装时间是否吻合（安装命令先于 birthtime 数秒到数小时；
-/// 容忍分钟级时钟偏移——毫秒截断与文件系统时间精度都有微差）。
-/// 无时间戳的历史也算命中（目标名匹配已足够强，时间只是加分项不设门槛）。
+/// Whether a history hit matches the install time (install commands
+/// precede birthtime by seconds to hours; minute-level clock skew is
+/// tolerated — millisecond truncation and filesystem time precision both
+/// introduce small deltas). Timestamp-less history also counts as a hit
+/// (target-name matching is already strong enough; time is bonus, not a
+/// gate).
 pub fn history_matches_birthtime(hit_at_ms: Option<u64>, installed_at_ms: Option<u64>) -> bool {
     match (hit_at_ms, installed_at_ms) {
         (Some(cmd), Some(birth)) => {
@@ -332,9 +361,9 @@ mod tests {
             },
         );
         assert_eq!(a.kind, super::super::AttributionKind::Inferred);
-        // Inferred 之上只有 Agent/Manual 能再升
+        // Above Inferred, only Agent/Manual can still upgrade
         let b = merge(a.clone(), Evidence::NpmLog { at_ms: None });
-        assert_eq!(b, a, "同级不覆盖");
+        assert_eq!(b, a, "same rank does not overwrite");
         let c = merge(
             b,
             Evidence::AgentReport {
@@ -359,16 +388,18 @@ mod tests {
             targets,
             vec![
                 ("agentsmesh".into(), Some(1758000000000)),
-                // brew --cask 装的是 GUI 应用，排除
+                // brew --cask installs a GUI app, excluded
                 ("ripgrep".into(), Some(1758000100000)),
                 ("firebase-tools".into(), None),
-                // ls 不是安装
+                // ls is not an install
             ]
         );
     }
 
-    /// curl|sh 脚本安装：能回推出仓库的记证据（target 空 + script_repo 有值），
-    /// 回推不出的（get.deno.land）不记；包管理器命令优先于脚本解析
+    /// curl|sh script installs: evidence recorded when a repository can be
+    /// recovered (target empty + script_repo set); unrecoverable ones
+    /// (get.deno.land) are not recorded; package-manager commands take
+    /// priority over script parsing
     #[test]
     fn history_parses_script_installs() {
         let text = ": 1758000000:0;curl -fsSL https://cnb.cool/tapd.cn/skills/tapd-cli/-/git/raw/main/install.sh | sh\n\
@@ -376,7 +407,8 @@ mod tests {
                     : 1758000200:0;wget -qO- https://raw.githubusercontent.com/o/r/main/x.sh | sudo bash\n\
                     : 1758000300:0;curl -fsSL https://github.com/o/r/releases/download/v1/install.sh -o /tmp/i.sh";
         let hits = parse_history(text);
-        // 第四条没有管道到 shell——只是下载，不算安装证据
+        // The fourth entry doesn't pipe to a shell — just a download, not
+        // install evidence
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].target, "");
         assert_eq!(
@@ -387,7 +419,8 @@ mod tests {
             hits[1].script_repo.as_deref(),
             Some("https://raw.githubusercontent.com/o/r/main/x.sh")
         );
-        // 从回推出的仓库能解析出身份（scan 侧据此配对工具）
+        // The recovered repository parses into an identity (the scan side
+        // pairs tools with this)
         assert!(super::super::parse_repo_url(hits[0].script_repo.as_deref().unwrap()).is_some());
     }
 
@@ -395,7 +428,7 @@ mod tests {
     fn history_scoped_package_keeps_scope() {
         let hits = parse_history("npm install -g @anthropic-ai/claude-code");
         assert_eq!(hits[0].target, "@anthropic-ai/claude-code");
-        // @version 后缀剥掉
+        // @version suffix stripped
         let hits = parse_history(": 1:0;npm i -g pnpm@10.2.0");
         assert_eq!(hits[0].target, "pnpm");
     }
@@ -422,7 +455,7 @@ mod tests {
         let birth = 1_758_000_000_000u64;
         let at = Some(birth);
         assert!(history_matches_birthtime(Some(birth - 60_000), at));
-        assert!(history_matches_birthtime(Some(birth + 5_000), at)); // 时钟微偏也容忍
+        assert!(history_matches_birthtime(Some(birth + 5_000), at)); // slight clock skew tolerated too
         assert!(!history_matches_birthtime(Some(birth - 9 * 3_600_000), at));
         assert!(history_matches_birthtime(None, at));
     }

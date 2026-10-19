@@ -1,4 +1,5 @@
-//! CLI 域集成测试：端点安全面、安装上报闭环、注册表适配器（本地桩，不打真网）。
+//! CLI-domain integration tests: endpoint security surface, the install-report
+//! loop, and registry adapters (local stubs, no real network).
 
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ fn app() -> Router {
     build_router(Arc::new(Engine::new(None)), TOKEN.to_string())
 }
 
-/// 在同一个 app 实例上调用（有状态流程：上报 → 查询须共享引擎）
+/// Call against one shared app instance (stateful flow: report → query must
+/// share the engine)
 async fn call_on(
     app: &Router,
     method: &str,
@@ -56,12 +58,12 @@ async fn call(
     call_on(&app(), method, uri, token, body).await
 }
 
-/// 三源合一的注册表桩（真实监听端口；不打外网）
+/// A three-source registry stub (a real listening port; no external network)
 async fn spawn_registry_stub() -> String {
     async fn npm_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        // 完整 registry doc 形状（P1 循环 B 起 latest 走 dist-tags、time 供版本历史）
+        // Full registry-doc shape (latest comes from dist-tags; time feeds version history)
         axum::Json(json!({
             "dist-tags": { "latest": "9.9.9" },
             "description": "demo tool",
@@ -95,7 +97,7 @@ async fn spawn_registry_stub() -> String {
     async fn cask_latest(
         axum::extract::Path(_pkg): axum::extract::Path<String>,
     ) -> axum::Json<Value> {
-        // 逗号重打包序号形态（musescore 真例）
+        // Comma-repackaged version form (a real musescore case)
         axum::Json(json!({ "version": "4.8.0.123,4.8.0" }))
     }
     let app = Router::new()
@@ -122,7 +124,8 @@ async fn cli_requires_token() {
 
 #[tokio::test]
 async fn install_report_creates_agent_attribution() {
-    // 上报 → 清单立即可见（MCP 闭环；同一 app 实例共享引擎）
+    // Report → immediately visible in the inventory (the MCP loop; one shared
+    // app instance)
     let shared = app();
     let (status, body) = call_on(
         &shared,
@@ -149,7 +152,8 @@ async fn install_report_creates_agent_attribution() {
     assert_eq!(tools[0]["tool"]["name"], json!("newcli"));
     assert_eq!(tools[0]["tool"]["version"], json!("0.1.0"));
     assert_eq!(tools[0]["tool"]["attribution"]["kind"], json!("agent"));
-    // 刚上报（installed_at = now）→ 无更新源（unknown），无状态可陈述
+    // Just reported (installed_at = now) → no update source (unknown), no
+    // status to state
     assert_eq!(tools[0]["status"], Value::Null);
 }
 
@@ -174,8 +178,9 @@ async fn registry_adapters_query_stub() {
         format!("{base}/crates"),
         format!("{base}/formula"),
     );
-    // 分派键是版本来源（与安装来源解耦）：npm/pnpm/bun/npx 都走 NpmRegistry；
-    // 适配器一并解析简介/License（Agents 模块 P0），字段形态见各端真实应答
+    // The dispatch key is the version source (decoupled from install source):
+    // npm/pnpm/bun/npx all go through NpmRegistry; the adapter also parses
+    // description/license, with field shapes per each endpoint's real responses
     let npm = registry
         .fetch_latest(&VersionSource::NpmRegistry, &["foo".to_string()])
         .await;
@@ -183,8 +188,10 @@ async fn registry_adapters_query_stub() {
     assert_eq!(npm_meta.version, "9.9.9");
     assert_eq!(npm_meta.description.as_deref(), Some("demo tool"));
     assert_eq!(npm_meta.license.as_deref(), Some("MIT"));
-    // 版本历史（P1 循环 B）：time 对象 → 排除元键、时间倒序
-    let hist = npm_meta.history.expect("npm doc 带 time → 有历史");
+    // Version history: the time object → meta keys excluded, newest first
+    let hist = npm_meta
+        .history
+        .expect("an npm doc with time yields history");
     assert_eq!(hist.len(), 2);
     assert_eq!(hist[0].version, "9.9.9");
     assert_eq!(hist[1].version, "9.9.8");
@@ -196,8 +203,10 @@ async fn registry_adapters_query_stub() {
     assert_eq!(cargo_meta.version, "1.2.3");
     assert_eq!(cargo_meta.description.as_deref(), Some("a crate"));
     assert_eq!(cargo_meta.license.as_deref(), Some("Apache-2.0"));
-    let hist = cargo_meta.history.expect("crates versions 数组 → 有历史");
-    assert_eq!(hist[0].version, "1.2.3", "created_at 倒序");
+    let hist = cargo_meta
+        .history
+        .expect("the crates versions array yields history");
+    assert_eq!(hist[0].version, "1.2.3", "newest by created_at first");
     assert_eq!(hist[1].version, "1.1.0");
     let brew = registry
         .fetch_latest(&VersionSource::BrewApi, &["gh".to_string()])
@@ -206,11 +215,13 @@ async fn registry_adapters_query_stub() {
     assert_eq!(brew_meta.version, "4.5.6");
     assert_eq!(brew_meta.description.as_deref(), Some("a formula"));
     assert_eq!(brew_meta.license.as_deref(), Some("MIT"));
-    // 降级表：brew formula/cask API 无逐版发布时间 → history 恒 None
-    //（前端不渲染时间线——不拿安装时间冒充发布时间）
+    // Degradation table: the brew formula/cask APIs expose no per-release
+    // timestamps → history is always None (the frontend renders no timeline —
+    // install time must not impersonate release time)
     assert_eq!(brew_meta.history, None);
-    // cask 走姊妹端点，逗号重打包序号归一（与扫描侧同口径）；cask API 无
-    // desc/license 字段 → None（引擎侧保旧值）
+    // Casks go through the sister endpoint, with comma-repacked versions
+    // normalized (same policy as the scanner); the cask API has no
+    // desc/license fields → None (the engine keeps old values)
     let cask = registry
         .fetch_latest(&VersionSource::BrewCaskApi, &["musescore".to_string()])
         .await;
@@ -218,24 +229,30 @@ async fn registry_adapters_query_stub() {
     assert_eq!(cask_meta.version, "4.8.0.123");
     assert_eq!(cask_meta.description, None);
     assert_eq!(cask_meta.license, None);
-    assert_eq!(cask_meta.history, None, "cask 无逐版时间，诚实降级");
-    // 无版本来源的工具（standalone 无仓库地址）在引擎侧 version_source 就
-    // 是 None，根本不会进查询分派——"查不到"不发生在注册表层
+    assert_eq!(
+        cask_meta.history, None,
+        "casks have no per-release times; degrade honestly"
+    );
+    // Tools with no version source (standalone without a repo URL) have
+    // version_source None at the engine level and never reach query dispatch —
+    // "not found" cannot happen at the registry layer
 }
 
-/// npm 超大 packument 回退链（2026-09-29 修复回归锁）：完整 doc 超 2MB
-/// 上限（typescript ≈15.7MB / vite ≈39MB / @angular/cli ≈3.3MB，
-/// registry.npmjs.org 实测量级）→ 二次请求 `GET /<pkg>/latest` 拿
-/// latest+简介/License，history=None（诚实降级，不冒充时间线）；/latest
-/// 也失败 → 缺席保旧；小包完整 doc 路径不回归
+/// npm oversized-packument fallback chain (regression lock): a full doc over
+/// the 2MB cap (typescript ≈15.7MB / vite ≈39MB / @angular/cli ≈3.3MB,
+/// measured against registry.npmjs.org) → a second `GET /<pkg>/latest`
+/// request for latest + description/license, with history=None (honest
+/// degradation, no fake timeline); if /latest also fails → absent, keep the
+/// old value; the small-package full-doc path must not regress
 #[tokio::test]
 async fn npm_oversized_packument_falls_back_to_latest() {
     use axum::response::{IntoResponse, Response};
 
     async fn npm_doc(axum::extract::Path(pkg): axum::extract::Path<String>) -> Response {
         match pkg.as_str() {
-            // Content-Length 自动 = body 长度：2MB+1 已超 read_body_capped 的
-            // 上限（MAX_BODY_BYTES = 2MB），客户端在 Content-Length 检查即放弃
+            // Content-Length is automatically the body length: 2MB+1 already
+            // exceeds read_body_capped's cap (MAX_BODY_BYTES = 2MB), so the
+            // client gives up at the Content-Length check
             "huge" | "hugebroken" => vec![b'x'; 2 * 1024 * 1024 + 1].into_response(),
             _ => axum::Json(json!({
                 "dist-tags": { "latest": "9.9.9" },
@@ -251,8 +268,9 @@ async fn npm_oversized_packument_falls_back_to_latest() {
     }
     async fn npm_latest_doc(axum::extract::Path(pkg): axum::extract::Path<String>) -> Response {
         match pkg.as_str() {
-            // 完整 doc 已 200 证明包存在：/latest 5xx 按失败处理（缺席保旧），
-            // 不把已知存在的包判成"确认不存在"
+            // The full doc already 200'd, proving the package exists: a 5xx
+            // on /latest counts as failure (absent, keep old), never as
+            // "confirmed nonexistent"
             "hugebroken" => (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 "boom".to_string(),
@@ -291,36 +309,51 @@ async fn npm_oversized_packument_falls_back_to_latest() {
             ],
         )
         .await;
-    // 超限 → /latest 回退：latest + 简介/License 到手，history 诚实为 None
+    // Over the cap → /latest fallback: latest + description/license obtained,
+    // history honestly None
     let huge = found
         .get("huge")
         .cloned()
         .flatten()
-        .expect("超限回退 /latest 拿到确定答案");
+        .expect("the over-cap /latest fallback yields a definite answer");
     assert_eq!(huge.version, "5.9.3");
     assert_eq!(
         huge.description.as_deref(),
         Some("TypeScript is a language for application scale JavaScript")
     );
     assert_eq!(huge.license.as_deref(), Some("Apache-2.0"));
-    assert_eq!(huge.history, None, "/latest 无 time 对象 → 不冒充时间线");
-    // 回退通道也失败 → 缺席（上层保旧）
-    assert_eq!(found.get("hugebroken"), None, "回退失败缺席保旧");
-    // 正常小包：完整 doc 路径不回归（time 历史照常解析）
+    assert_eq!(
+        huge.history, None,
+        "/latest has no time object → no fake timeline"
+    );
+    // The fallback channel failing too → absent (upper layer keeps old)
+    assert_eq!(
+        found.get("hugebroken"),
+        None,
+        "fallback failure stays absent; old value kept"
+    );
+    // A normal small package: the full-doc path does not regress (time history parsed as usual)
     let small = found
         .get("small")
         .cloned()
         .flatten()
-        .expect("小包走完整 doc 主路径");
+        .expect("small packages take the full-doc main path");
     assert_eq!(small.version, "9.9.9");
     assert_eq!(small.description.as_deref(), Some("small tool"));
-    assert_eq!(small.history.expect("小包 time 对象照常解析").len(), 2);
+    assert_eq!(
+        small
+            .history
+            .expect("the small package's time object parses as usual")
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
 async fn check_updates_accepts_optional_keys_body() {
-    // 无 body（旧调用方/MCP）与带 keys（单工具检查）都接受；
-    // 实际网络查询是 spawn 的后台任务，不阻塞响应
+    // Both no body (legacy callers/MCP) and keys (single-tool check) are
+    // accepted; the actual network query is a spawned background task and
+    // does not block the response
     let (status, body) = call("POST", "/api/cli/check-updates", Some(TOKEN), None).await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(body["data"]["started"], json!(true));
@@ -338,7 +371,8 @@ async fn check_updates_accepts_optional_keys_body() {
 
 #[tokio::test]
 async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
-    // 上报存根来源未知 → check_latest_once 不猜源，latest 保持未检查
+    // A reported stub has unknown source → check_latest_once does not guess;
+    // latest stays unchecked
     let engine = Arc::new(Engine::new(None));
     let base = spawn_registry_stub().await;
     let registry = Arc::new(Registry::with_bases(
@@ -347,13 +381,15 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
         format!("{base}/formula"),
     ));
     engine.report_cli_install("x", Some("x"), Some("1.0.0"), "T");
-    // force=true（GUI 语义）：无 checked_at 时两态等价；节流路径见下方专项
+    // force=true (GUI semantics): equivalent without a checked_at; the throttle
+    // path has its dedicated test below
     check_latest_once(&engine, &registry, None, true).await;
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.latest, None);
     assert_eq!(snap.tools[0].status, None);
 
-    // server 查回后的"告知"入口：写 latest → 状态翻为有新版本（引擎单点判定）
+    // The "inform" entry point after the server queries back: writing latest →
+    // the state flips to has-update (single-point judgment in the engine)
     let key = snap.tools[0].tool.key.clone();
     engine.set_cli_latest([(key, Some("2.0.0".to_string()))].into());
     let snap2 = engine.cli_snapshot();
@@ -364,12 +400,15 @@ async fn check_latest_once_skips_unknown_source_and_set_latest_drives_status() {
     );
 }
 
-/// 2026-10-13 GitHub 降级裁定（Magpie 逆向落地）：名录 Agent 的查新走
-/// npm registry（匿名、不受 GitHub 限流），GitHub 仓库退为兜底。端到端锁
-/// 两个真机形态：① npm 安装的 codex（scan 名录回填过 repository）——旧
-/// 实现 repo 优先会被带去 GitHub；② standalone 的 codex（无包语义）——
-/// 名录 npm 身份回填 ident。GitHub API base 指向桩上不存在的路由：路由
-/// 若误走 GitRepo，latest 缺席，断言即失败（误路由可检测）。
+/// Roster agents check for updates via the npm registry (anonymous, immune
+/// to GitHub rate limits); the GitHub repository is the fallback. This
+/// end-to-end test locks two real-machine shapes: (1) an npm-installed codex
+/// (repository backfilled by the scan roster) — the old repo-first
+/// implementation would route it to GitHub; (2) a standalone codex (no
+/// package semantics) — the roster's npm identity backfills the ident. The
+/// GitHub API base points at a route that does not exist on the stub: if the
+/// dispatch wrongly takes the GitRepo path, latest comes back absent and the
+/// assertion fails (mis-routing is detectable).
 #[tokio::test]
 async fn check_latest_routes_roster_agents_to_npm_registry() {
     let engine = Arc::new(Engine::new(None));
@@ -418,34 +457,37 @@ async fn check_latest_routes_roster_agents_to_npm_registry() {
         mk("bin:codex:/x/bin", "codex", None),
     ]);
 
-    // 快照单点解析：注册表/名录身份压过自动层 repository
+    // Single-point snapshot resolution: registry/roster identity wins over the
+    // automatic-layer repository
     let snap = engine.cli_snapshot();
     for e in &snap.tools {
         assert_eq!(
             e.version_source,
             Some(noterm_engine::VersionSource::NpmRegistry),
-            "{} 应走 npm registry",
+            "{} must go through the npm registry",
             e.tool.key
         );
         assert_eq!(e.source_ident.as_deref(), Some("@openai/codex"));
     }
 
-    // 分组发查 → 写回（stub 恒答 9.9.9；两个形态同 ident 合并为一次查询）
+    // Batched query → write-back (the stub always answers 9.9.9; both shapes
+    // share an ident and merge into one query)
     check_latest_once(&engine, &registry, None, true).await;
     let snap = engine.cli_snapshot();
     for e in &snap.tools {
         assert_eq!(
             e.tool.latest.as_deref(),
             Some("9.9.9"),
-            "{} 查新应经 npm 通道写回",
+            "{} update check must be written back via the npm channel",
             e.tool.key
         );
     }
 }
 
-/// TTL 节流：HTTP/agent 入口（force=false）在 checked_at 后 6h 内不重查——
-/// GitHub 未认证限流 60 次/时/IP，agent 反复触发批量端点不能每次全量打；
-/// GUI 手动检查（force=true，Tauri 命令路径）不受限
+/// TTL throttle: HTTP/agent entry points (force=false) skip re-checking for
+/// 6h after checked_at — GitHub's unauthenticated limit is 60 req/h/IP and an
+/// agent hammering the batch endpoint must not trigger a full run every time;
+/// GUI manual checks (force=true, the Tauri command path) are unrestricted
 #[tokio::test]
 async fn check_latest_once_throttles_http_path_within_ttl() {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -503,29 +545,38 @@ async fn check_latest_once_throttles_http_path_within_ttl() {
         attribution: noterm_engine::Attribution::unknown(),
     });
 
-    // GUI 语义首查：真打注册表
+    // First query under GUI semantics: actually hits the registry
     check_latest_once(&engine, &registry, None, true).await;
     assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("9.9.9"));
-    let checked_at = snap.tools[0].tool.checked_at_ms.expect("检查后盖时间戳");
+    let checked_at = snap.tools[0]
+        .tool
+        .checked_at_ms
+        .expect("a check stamps the time");
 
-    // HTTP 语义重查（刚查过，TTL 内）：跳过——桩计数不涨、时间戳不动
+    // HTTP-semantics re-check (just checked, inside TTL): skipped — the stub
+    // hit count and timestamp stay put
     check_latest_once(&engine, &registry, None, false).await;
-    assert_eq!(hits.load(AtomicOrdering::SeqCst), 1, "TTL 内不重复打注册表");
+    assert_eq!(
+        hits.load(AtomicOrdering::SeqCst),
+        1,
+        "no repeat registry hits within the TTL"
+    );
     let snap = engine.cli_snapshot();
     assert_eq!(snap.tools[0].tool.checked_at_ms, Some(checked_at));
 
-    // GUI 语义重查：force 语义必查（时间戳刷新）
+    // GUI-semantics re-check: the force semantics always query (timestamp refreshes)
     check_latest_once(&engine, &registry, None, true).await;
     assert_eq!(hits.load(AtomicOrdering::SeqCst), 2);
     assert!(
         engine.cli_snapshot().tools[0].tool.checked_at_ms.unwrap() >= checked_at,
-        "强制检查刷新时间戳"
+        "a forced check refreshes the timestamp"
     );
 }
 
-/// 带自定义 Origin / 原始 body 的请求（现有 call 助手不支持额外 header）
+/// A request with a custom Origin / raw body (the existing call helper takes
+/// no extra headers)
 async fn raw_call(
     method: &str,
     uri: &str,
@@ -559,8 +610,9 @@ async fn raw_call(
     (status, json)
 }
 
-/// 跨站防护覆盖 CLI 写端点：持有令牌也拦——浏览器会自动带 Origin，
-/// 恶意网页拿不到自定义 header 里的令牌，但防的是令牌泄漏后的纵深
+/// Cross-site protection covers CLI write endpoints: rejected even with the
+/// token — browsers attach Origin automatically, and a hostile page cannot
+/// read the custom-header token; this is defense in depth against token leaks
 #[tokio::test]
 async fn install_report_rejects_cross_site_origin() {
     let (status, body) = raw_call(
@@ -575,7 +627,7 @@ async fn install_report_rejects_cross_site_origin() {
     assert_eq!(body["error"]["code"], json!("cross_site_origin"));
 }
 
-/// 畸形 JSON body → 400 invalid_body（不是 500/裸 422 泄漏）
+/// Malformed JSON body → 400 invalid_body (not a 500 or a raw leaking 422)
 #[tokio::test]
 async fn install_report_malformed_body_rejected() {
     let (status, body) = raw_call(
@@ -590,7 +642,8 @@ async fn install_report_malformed_body_rejected() {
     assert_eq!(body["error"]["code"], json!("invalid_body"));
 }
 
-/// 上报字段规范化：服务端 trim（空白名拒绝、空白可选字段归 None 不建存根）
+/// Report-field normalization: server-side trim (blank names rejected; blank
+/// optional fields become None without creating a stub)
 #[tokio::test]
 async fn install_report_trims_and_caps_fields() {
     let shared = app();
@@ -608,20 +661,21 @@ async fn install_report_trims_and_caps_fields() {
     assert_eq!(
         tools[0]["tool"]["name"],
         json!("spaced"),
-        "name 落库前 trim"
+        "name is trimmed before storage"
     );
     assert_eq!(
         tools[0]["tool"]["package"],
         Value::Null,
-        "空白可选字段归一为 None"
+        "blank optional fields normalize to None"
     );
     assert_eq!(
         tools[0]["tool"]["attribution"]["agent"],
         json!("Bot"),
-        "agent 落库前 trim"
+        "agent is trimmed before storage"
     );
 
-    // 超长字段拒绝（不截断——截断的包名会认领到错工具）
+    // Over-long fields rejected (not truncated — a truncated package name
+    // claims the wrong tool)
     let long = "x".repeat(257);
     let (status, body) = call_on(
         &shared,
@@ -635,8 +689,9 @@ async fn install_report_trims_and_caps_fields() {
     assert_eq!(body["error"]["code"], json!("invalid_input"));
 }
 
-/// registry 层三态语义：200 查到 / 404 确认不存在（None 值进映射）/
-/// 5xx 真相未知（缺席）——上层 check_latest_once 据此保旧值
+/// Registry-layer three-state semantics: 200 = found / 404 = confirmed
+/// nonexistent (a None value enters the map) / 5xx = unknown (absent) —
+/// check_latest_once above keeps old values accordingly
 #[tokio::test]
 async fn fetch_latest_three_state_semantics() {
     let app = Router::new().route(
@@ -679,17 +734,19 @@ async fn fetch_latest_three_state_semantics() {
         found.get("good").cloned().flatten().map(|m| m.version),
         Some("9.9.9".to_string())
     );
-    assert_eq!(found.get("bad"), None, "5xx 失败缺席");
+    assert_eq!(found.get("bad"), None, "a 5xx failure stays absent");
     assert_eq!(
         found.get("gone"),
         Some(&None),
-        "404 是确定性否定，必须以 None 进映射"
+        "a 404 is a definite negative and must enter the map as None"
     );
 }
 
-/// latest 三态语义（P1 回归锁）：200 → 写入新值；5xx（真相未知）→ 旧
-/// latest 与旧 checked_at 原样保留（TTL 不拦重查）；404（确认不存在）
-/// → 覆盖为 None 且刷新时间戳。一次网络抖动不能把已知最新版抹成"未检查"。
+/// latest three-state semantics (regression lock): 200 → write the new value;
+/// 5xx (unknown) → the old latest and old checked_at are kept verbatim (the
+/// TTL does not block re-checking); 404 (confirmed nonexistent) → overwritten
+/// to None with a fresh timestamp. One network hiccup must not wipe a known
+/// latest back to "unchecked"
 #[tokio::test]
 async fn check_latest_failure_preserves_known_latest() {
     fn npm_tool(key: &str, name: &str, package: &str) -> noterm_engine::CliTool {
@@ -753,13 +810,14 @@ async fn check_latest_failure_preserves_known_latest() {
     ));
 
     let engine = Arc::new(Engine::new(None));
-    // 一把进：逐个 seed 会互相清掉（apply_scan 语义是"没扫到的移除"）
+    // All at once: seeding one by one would clear the others (apply_scan
+    // semantics are "unscanned gets removed")
     engine.seed_cli_tools([
         npm_tool("npm:good:good", "good", "good"),
         npm_tool("npm:bad:bad", "bad", "bad"),
         npm_tool("npm:gone:gone", "gone", "gone"),
     ]);
-    // 预置已知 latest（模拟上一轮成功检查的结果）
+    // Pre-seed a known latest (simulating a previous successful check)
     engine.set_cli_latest(
         [
             ("npm:bad:bad".to_string(), Some("1.5.0".to_string())),
@@ -775,38 +833,39 @@ async fn check_latest_failure_preserves_known_latest() {
         .unwrap()
         .tool
         .checked_at_ms
-        .expect("预置检查应盖时间戳");
+        .expect("a pre-seeded check stamps the time");
 
     check_latest_once(&engine, &registry, None, true).await;
 
     let snap = engine.cli_snapshot();
     let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
-    // 200：正常写入
+    // 200: normal write
     assert_eq!(
         by_key("npm:good:good").tool.latest.as_deref(),
         Some("9.9.9")
     );
-    // 5xx：真相未知 → 旧值原样保留（latest 与 checked_at 都不动）
+    // 5xx: unknown → old values kept verbatim (both latest and checked_at stay)
     assert_eq!(
         by_key("npm:bad:bad").tool.latest.as_deref(),
         Some("1.5.0"),
-        "瞬时失败不清已知 latest"
+        "a transient failure must not clear a known latest"
     );
     assert_eq!(
         by_key("npm:bad:bad").tool.checked_at_ms,
         Some(bad_before),
-        "失败不盖时间戳——TTL 不会把失败工具拦在重查门外"
+        "failures stamp no timestamp — the TTL never locks failed tools out of re-checking"
     );
-    // 404：确认不存在 → 诚实清空并刷新时间戳
+    // 404: confirmed nonexistent → honestly cleared with a fresh timestamp
     assert_eq!(by_key("npm:gone:gone").tool.latest, None);
     assert!(
         by_key("npm:gone:gone").tool.checked_at_ms.unwrap() >= bad_before,
-        "确认不存在刷新时间戳"
+        "a confirmed-nonexistent refreshes the timestamp"
     );
 }
 
-/// 注册表元数据（简介/License）随版本检查一并写入引擎，且字段缺失/查询
-/// 失败都保旧值（Agents 模块 P0：详情页简介行与 License 行的数据链路）
+/// Registry metadata (description/license) is written into the engine along
+/// with the version check; missing fields or failed queries keep old values
+/// (the data path for the detail page's description and license rows)
 #[tokio::test]
 async fn check_latest_once_carries_description_and_license() {
     let app = Router::new().route(
@@ -814,8 +873,9 @@ async fn check_latest_once_carries_description_and_license() {
         get(
             |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
                 match pkg.as_str() {
-                    // 200 但没有 description/license 字段（真实注册表常态：
-                    // 无简介的包）→ 引擎侧保旧值
+                    // 200 without description/license fields (the real-registry
+                    // norm: packages without a description) → the engine keeps
+                    // old values
                     "plain" => (
                         axum::http::StatusCode::OK,
                         "{\"dist-tags\":{\"latest\":\"2.0.0\"}}".to_string(),
@@ -881,33 +941,37 @@ async fn check_latest_once_carries_description_and_license() {
 
     let snap = engine.cli_snapshot();
     let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
-    // 查到 + 字段齐全：版本与简介/License 全写
+    // Found + all fields: version and description/license all written
     let rich = by_key("npm:rich:rich");
     assert_eq!(rich.tool.latest.as_deref(), Some("3.0.0"));
     assert_eq!(rich.tool.description.as_deref(), Some("a tool"));
     assert_eq!(rich.tool.license.as_deref(), Some("MIT"));
-    // 查到但字段缺失：版本照写、简介/License 保旧值
+    // Found but fields missing: version written, description/license kept
     let plain = by_key("npm:plain:plain");
     assert_eq!(plain.tool.latest.as_deref(), Some("2.0.0"));
     assert_eq!(
         plain.tool.description.as_deref(),
         Some("旧简介"),
-        "字段缺失不清已知的简介"
+        "missing fields must not clear a known description"
     );
     assert_eq!(plain.tool.license.as_deref(), Some("MIT"));
 }
 
-/// 更新来源校验闭环（P1 循环 C）：独立工具经人工层 repo_url 绑定仓库后，
-/// 单工具 check 按版本来源分派走 GitHost 通道（GitHub API 桩）。查到 =
-/// 绑定有效（latest 写回、状态翻"有新版本"）；绑定到查不到的仓库 =
-/// 结果缺席保旧——latest 与 checked_at 都不动，诚实停在「未检查」（前端
-/// 仓库格副文案据此解释"绑定后无结果"，不新造错误 UI）。
+/// Update-source validation loop: once a standalone tool binds a repository
+/// via the manual-layer repo_url, a single-tool check dispatches through the
+/// GitHost channel (GitHub API stub). Found = the binding is valid (latest
+/// written back, state flips to has-update); bound to an unresolvable
+/// repository = the result is absent and old values kept — latest and
+/// checked_at both untouched, honestly resting at "unchecked" (the frontend's
+/// repo-field caption explains "no result after binding"; no new error UI).
 #[tokio::test]
 async fn repo_url_binding_validates_via_githost_check() {
-    // GitHub API 桩：o/valid 有 release；其余 404（404 会兜底 ls-remote 打
-    // 真网，所以无效绑定不用 GitHub 形，用通用 host git.invalid——RFC 2606
-    // 保留域，DNS 必败、离线也稳）。owner/repo 是两段路径，axum 参数不跨
-    // 斜杠，得用两个段参数拼回
+    // GitHub API stub: o/valid has a release; everything else 404s (a 404
+    // would fall back to ls-remote over the real network, so the invalid
+    // binding avoids the GitHub form and uses the generic host git.invalid —
+    // an RFC 2606 reserved domain, guaranteed DNS failure, stable offline).
+    // owner/repo is a two-segment path and axum params don't span slashes, so
+    // two segment params are joined back together
     let app = Router::new().route(
         "/repos/{owner}/{repo}/releases/latest",
         get(
@@ -967,7 +1031,7 @@ async fn repo_url_binding_validates_via_githost_check() {
     };
     engine.seed_cli_tools([standalone("bin:dws:dws"), standalone("bin:bad:bad")]);
 
-    // 绑定前：独立无源 → 不可查、无状态可陈述
+    // Before binding: standalone with no source → not checkable, no status to state
     let snap = engine.cli_snapshot();
     assert!(
         !snap
@@ -978,7 +1042,7 @@ async fn repo_url_binding_validates_via_githost_check() {
             .checkable
     );
 
-    // 人工层绑定（GUI 保存回调的语义：set_user 落地 repo_url）
+    // Manual-layer binding (the GUI save-callback semantics: set_user persists repo_url)
     assert!(engine.cli_set_user(
         "bin:dws:dws",
         noterm_engine::CliUserPatch {
@@ -994,15 +1058,16 @@ async fn repo_url_binding_validates_via_githost_check() {
         }
     ));
 
-    // 绑定即获版本追踪：checkable 亮起、版本来源 = GitHost（引擎单点
-    // version_source，server 的分派键与它同源）
+    // Binding grants version tracking: checkable lights up, version source =
+    // GitHost (the engine's single-point version_source; the server's dispatch
+    // key derives from it)
     let snap = engine.cli_snapshot();
     let dws = snap
         .tools
         .iter()
         .find(|t| t.tool.key == "bin:dws:dws")
         .unwrap();
-    assert!(dws.checkable, "绑定后可查");
+    assert!(dws.checkable, "checkable after binding");
     assert_eq!(
         noterm_engine::cli::status::version_source(&dws.tool, dws.repo_url.as_deref()),
         Some(VersionSource::GitRepo {
@@ -1011,7 +1076,8 @@ async fn repo_url_binding_validates_via_githost_check() {
         })
     );
 
-    // 绑定即验证：单工具检查（force=true，GUI 语义）走 GitHost 通道
+    // Binding as validation: a single-tool check (force=true, GUI semantics)
+    // takes the GitHost channel
     check_latest_once(
         &engine,
         &registry,
@@ -1022,14 +1088,22 @@ async fn repo_url_binding_validates_via_githost_check() {
 
     let snap = engine.cli_snapshot();
     let by_key = |k: &str| snap.tools.iter().find(|t| t.tool.key == k).unwrap();
-    // 有效绑定：latest 写回、时间戳刷新、状态翻"有新版本"（绑定验证通过）
+    // Valid binding: latest written back, timestamp refreshed, state flips to
+    // has-update (binding validated)
     let dws = by_key("bin:dws:dws");
     assert_eq!(dws.tool.latest.as_deref(), Some("2.0.0"));
-    assert!(dws.tool.checked_at_ms.is_some(), "有效检查盖时间戳");
+    assert!(
+        dws.tool.checked_at_ms.is_some(),
+        "a valid check stamps the time"
+    );
     assert_eq!(dws.status, Some(noterm_engine::CliStatus::UpdateAvailable));
-    // 无效绑定：查不到 = 缺席保旧 → 停在「未检查」，不假装验证过
+    // Invalid binding: not found = absent, keep old → rests at "unchecked",
+    // never pretending to have validated
     let bad = by_key("bin:bad:bad");
     assert_eq!(bad.tool.latest, None);
-    assert_eq!(bad.tool.checked_at_ms, None, "失败不盖时间戳");
+    assert_eq!(
+        bad.tool.checked_at_ms, None,
+        "a failure stamps no timestamp"
+    );
     assert_eq!(bad.status, Some(noterm_engine::CliStatus::NotChecked));
 }

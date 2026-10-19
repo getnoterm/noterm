@@ -2,13 +2,17 @@
 import { Info } from "@lucide/vue"
 
 /**
- * 标题旁的说明图标（ⓘ）：hover 弹出深色 tooltip，替代网页式的副标题长文案。
- * 气泡视觉与交互统一走全局 .nt-tip（style.css）——与详情页体检卡头部、
- * 条带格/树行悬停同一套语言；这里只负责图标形态。
+ * Info icon (ⓘ) beside a title: hover pops a dark tooltip, replacing
+ * web-style long subtitle copy. Bubble visuals and interactions go through
+ * the global .nt-tip (style.css) — the same language as the detail
+ * check-card headers and strip-cell/tree-row hovers; this component only
+ * owns the icon form.
  *
- * end：气泡向左展开（.nt-tip-end）。给贴窗口右缘的面板用——rail 卡片
- * 头部右侧空间不足 240px，左锚定气泡会被窗口边裁掉（2026-09-21 截图
- * 实测）；表单字段的 tip 位都在左缘，保持默认向右下展开。
+ * end: the bubble opens to the left (.nt-tip-end). For panels hugging the
+ * window's right edge — rail card headers have less than 240px to the
+ * right, and a left-anchored bubble gets clipped by the window edge
+ * (verified by screenshot); form-field tips all sit at the left edge and
+ * keep the default lower-right opening.
  */
 withDefaults(defineProps<{ text: string; end?: boolean }>(), { end: false })
 </script>

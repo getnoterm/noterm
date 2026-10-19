@@ -5,8 +5,10 @@ import { api } from "@/lib/commands"
 import type { ConfigEvent, NewProjectInput, ServiceEvent, ServiceSnapshot } from "@/lib/types"
 
 /**
- * 项目画廊：引擎侧列表快照的唯一前端镜像。
- * 状态以 service-event 增量更新（seq 丢弃乱序），冷启动与兜底走 list_projects 全量刷新。
+ * Project gallery: the single frontend mirror of the engine-side list
+ * snapshot. State updates incrementally via service-event (out-of-order
+ * events dropped by seq); cold start and fallback go through a full
+ * list_projects refresh.
  */
 export const useProjectsStore = defineStore("projects", () => {
   const snapshots = ref<ServiceSnapshot[]>([])
@@ -16,14 +18,15 @@ export const useProjectsStore = defineStore("projects", () => {
   let refreshRequested = false
   let eventRevision = 0
 
-  /** 运行中数量（含 starting/booting 展示窗口——"正在启动"对人也算"在跑"） */
+  /** Running count (including the starting/booting display window —
+   *  "starting" also counts as "running" to humans) */
   const runningCount = computed(
     () =>
       snapshots.value.filter((s) => s.state.status === "running" || s.state.status === "starting")
         .length,
   )
 
-  /** id → 名称映射（日志面板渲染用） */
+  /** id → name mapping (for log panel rendering) */
   function nameOf(id: string): string {
     if (id === "system") return "system"
     return snapshots.value.find((s) => s.config.id === id)?.config.name ?? id.slice(0, 6)
@@ -33,7 +36,8 @@ export const useProjectsStore = defineStore("projects", () => {
     eventRevision++
     const idx = snapshots.value.findIndex((s) => s.config.id === ev.project_id)
     if (idx < 0) {
-      // 新增项目的事件先于首次刷新到达：全量拉一次对齐
+      // An event for a newly added project arrives before the first
+      // refresh: pull everything once to align
       refresh().catch(() => {})
       return
     }
@@ -43,7 +47,8 @@ export const useProjectsStore = defineStore("projects", () => {
     }
   }
 
-  /** 访问入口自动识别（service-config）：原地更新对应项目的 url */
+  /** Access-entry auto-detection (service-config): update the matching
+   *  project's url in place */
   function applyConfigEvent(ev: ConfigEvent) {
     eventRevision++
     const idx = snapshots.value.findIndex((s) => s.config.id === ev.project_id)
@@ -74,7 +79,8 @@ export const useProjectsStore = defineStore("projects", () => {
         refreshRequested = false
         const revision = eventRevision
         const next = await api.listProjects()
-        // 读取期间的事件或刷新请求说明快照可能过期，重新读取后再替换。
+        // Events or refresh requests during the read mean the snapshot may
+        // be stale; read again before replacing.
         if (refreshRequested || revision !== eventRevision) {
           refreshRequested = true
           continue
@@ -119,7 +125,8 @@ export const useProjectsStore = defineStore("projects", () => {
   }
 })
 
-/** 生命周期操作（start/stop/restart 不改配置，直接走命令层，事件回推状态） */
+/** Lifecycle operations (start/stop/restart don't touch config; they go
+ * straight to the command layer, and state flows back via events) */
 export const serviceActions = {
   async start(id: string): Promise<void> {
     await api.startService(id)

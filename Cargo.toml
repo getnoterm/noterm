@@ -3,18 +3,22 @@ resolver = "2"
 members = ["src-tauri", "crates/noterm-engine", "crates/noterm-server", "crates/noterm-mcp"]
 
 [workspace.package]
-# 全仓唯一版本权威源（发版纪律，2026-10-08 定）：所有 crate 经
-# version.workspace = true 继承；tauri.conf.json 不写 version（Tauri 回落
-# 到 src-tauri 的 Cargo 版本→即此处）；package.json 由 CI 版本门禁强制
-# 同步。发 tag v* 时 CI 校验 tag == 此版本，不一致直接红（tailr 事故的
-# 防复发：tag 领先版本号 = 自动更新检测到却升不了的幽灵源）
+# The single authoritative version source for the whole workspace: every
+# crate inherits via version.workspace = true; tauri.conf.json carries no
+# version (Tauri falls back to the src-tauri Cargo version, i.e. this
+# one); package.json is kept in sync by the CI version guard. Tagging v*
+# makes CI verify tag == this version and fail otherwise — prevents
+# tag/version drift, which once produced ghost update sources the
+# auto-updater could detect but never install.
 version = "0.9.3"
 edition = "2024"
-# 双协议（2026-10-19 定，取代此前的"暂定 MIT"）：MIT 保最大采用度，
-# Apache-2.0 补专利授权与专利反制条款——NoTerm 有本地 HTTP API / MCP /
-# 代理设置这类可能进企业采购清单的能力，专利是法务必问项。双协议让用户
-# 自选，你不承担解释成本。SPDX 表达式，crates.io 原生支持；落地文件见
-# LICENSE-MIT / LICENSE-APACHE，CI license-guard 门禁强制两者不漂移。
+# Dual licensing: MIT for maximum adoption, Apache-2.0 for the patent
+# grant and patent-retaliation clause — NoTerm ships local HTTP API /
+# MCP / proxy settings that may end up on enterprise procurement lists,
+# where patents are a standard legal review item. Users pick either
+# license; we carry no explanation cost. SPDX expression, natively
+# supported by crates.io; full texts in LICENSE-MIT / LICENSE-APACHE;
+# the CI license-guard job keeps all three from drifting.
 license = "MIT OR Apache-2.0"
 authors = ["NoTerm Contributors"]
 

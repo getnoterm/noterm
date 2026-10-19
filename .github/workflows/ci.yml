@@ -1,8 +1,9 @@
 name: CI
 
-# 同 ref 的新推送取消排队中/进行中的旧 run——macOS runner 容量紧张
-# （2026-10-14 实证：E2E 排队 15 分钟后被 GitHub 判死 not acquired），
-# 连续 push 只跑最后一次，不等陈旧结果
+# A newer push to the same ref cancels queued/in-progress runs — macOS
+# runner capacity is tight (an E2E run once sat queued 15 minutes before
+# GitHub killed it as not acquired); consecutive pushes only run the
+# last one and never wait on stale results
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,10 +15,13 @@ on:
   pull_request:
 
 jobs:
-  # 版本门禁（发版纪律，2026-10-08 立——tailr 事故防复发：Agent 自动打新
-  # tag 但应用版本没跟上 → 自动更新检测到却永远升不了的幽灵更新）。权威
-  # 源唯一：workspace Cargo.toml（tauri.conf/package.json 均不得自持版本）。
-  # tag 构建时 tag 必须与权威版本一致；package.json 副本任何时候必须同步。
+  # Version guard (release discipline; prevents the tag/version drift
+  # that once produced ghost updates: an Agent pushed a new tag while
+  # the app version lagged → the auto-updater detected an update it
+  # could never install). Single authoritative source: workspace
+  # Cargo.toml (neither tauri.conf.json nor package.json may carry its
+  # own version). Tag builds require tag == authoritative version; the
+  # package.json copy must be in sync at all times.
   version-guard:
     name: Version consistency (single source + tag match)
     runs-on: ubuntu-latest
@@ -31,14 +35,14 @@ jobs:
         run: |
           PKG_VERSION=$(python3 -c "import json;print(json.load(open('package.json'))['version'])")
           if [ "$PKG_VERSION" != "$APP_VERSION" ]; then
-            echo "::error::package.json ($PKG_VERSION) 与 Cargo.toml ($APP_VERSION) 版本漂移——权威源是 workspace Cargo.toml"
+            echo "::error::package.json ($PKG_VERSION) drifted from Cargo.toml ($APP_VERSION) — the authoritative source is the workspace Cargo.toml"
             exit 1
           fi
 
       - name: tauri.conf.json does not carry its own version
         run: |
           if grep -q '"version"' src-tauri/tauri.conf.json; then
-            echo "::error::tauri.conf.json 自持了 version 字段——删除它，让 Tauri 回落到 Cargo 版本（单一权威源）"
+            echo "::error::tauri.conf.json carries its own version field — remove it so Tauri falls back to the Cargo version (single source of truth)"
             exit 1
           fi
 
@@ -47,15 +51,17 @@ jobs:
         run: |
           TAG_VERSION="${GITHUB_REF#refs/tags/v}"
           if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
-            echo "::error::tag v$TAG_VERSION 与应用版本 $APP_VERSION 不一致——先升 Cargo.toml 的版本再打 tag（否则自动更新会出现检测到却升不了的幽灵版本）"
+            echo "::error::tag v$TAG_VERSION does not match app version $APP_VERSION — bump the Cargo.toml version before tagging (otherwise the auto-updater sees a ghost version it detects but can never install)"
             exit 1
           fi
 
-  # 协议门禁（2026-10-19 立，类比版本门禁的防漂移思路）：协议从"暂定 MIT"
-  # 定为 MIT OR Apache-2.0 双协议后，权威源是 workspace Cargo.toml 的 SPDX
-  # 表达式，仓库根必须同时存在 LICENSE-MIT / LICENSE-APACHE 两份全文，且
-  # SPDX 表达式里点名的协议一个都不能少。少文件/漏协议会让 crates.io 的
-  # 元数据与仓库实际条款对不上——与版本漂移同一类危害。
+  # License guard (same anti-drift idea as the version guard): the
+  # authoritative source is the SPDX expression in workspace Cargo.toml;
+  # the repo root must contain the full texts LICENSE-MIT /
+  # LICENSE-APACHE together, and no license named in the SPDX expression
+  # may be missing. Missing files/licenses would desync crates.io
+  # metadata from the repo's actual terms — the same class of harm as
+  # version drift.
   license-guard:
     name: License consistency (SPDX expression + files)
     runs-on: ubuntu-latest
@@ -72,7 +78,7 @@ jobs:
             [ -f "$f" ] || MISSING="$MISSING $f"
           done
           if [ -n "$MISSING" ]; then
-            echo "::error::workspace Cargo.toml 声明 SPDX '$SPDX'，但仓库缺少协议全文文件：$MISSING"
+            echo "::error::workspace Cargo.toml declares SPDX '$SPDX' but the repo is missing license files:$MISSING"
             exit 1
           fi
 
@@ -103,9 +109,11 @@ jobs:
       - name: Unit tests (vitest)
         run: pnpm test:web
 
-      # runner 与基准生成机同为 macOS（SF Pro / PingFang SC 系统字体一致）；
-      # 基准不进 CI 会在别人改坏 UI 时静默腐烂（2026-09-27 评审修复）。
-      # webServer 复用上一步的构建产物（dist 在场不再重 build）
+      # Runner and baseline-generating machines are both macOS (same SF
+      # Pro / PingFang SC system fonts); without baselines in CI they
+      # would silently rot when someone breaks the UI. The webServer
+      # reuses the previous step's build output (dist present → no
+      # rebuild).
       - name: Install Playwright browsers
         run: pnpm exec playwright install chromium
 
@@ -124,10 +132,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # externalBin 前置（2026-10-09 分发定稿）：tauri-build 在构建脚本期校验
-      # src-tauri/binaries/noterm-mcp-<triple> 在盘，任何 cargo 命令（含
-      # clippy/test/check）都会先撞它。先出 mcp release 产物并暂存——stage
-      # 脚本是纯 shell（rustc -vV + cp），无需 node/pnpm
+      # externalBin staging first: tauri-build verifies during the build
+      # script that src-tauri/binaries/noterm-mcp-<triple> exists on
+      # disk, and any cargo command (clippy/test/check included) hits
+      # that first. Build the mcp release artifact and stage it before —
+      # the stage script is pure shell (rustc -vV + cp), no node/pnpm
+      # needed.
       - name: Stage noterm-mcp for externalBin
         run: |
           cargo build --release -p noterm-mcp

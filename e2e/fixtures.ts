@@ -4,9 +4,11 @@ import type { ServiceSnapshot } from "../src/lib/types"
 import { installTauriMock, type MockState } from "./tauri-mock"
 
 /**
- * E2E fixture：真实前端产物 + mock IPC，headless Chromium 运行（不占前台）。
- * 每个用例拿到独立 context：{ page, emit, invoked(), clipboard() }。
- * invoked/clipboard 是即时快照（跨 evaluate 的引用会失联，每次重新拉取）。
+ * E2E fixture: the real frontend bundle + mocked IPC, running in headless
+ * Chromium (no foreground window). Each case gets a fresh context:
+ * { page, emit, invoked(), clipboard() }. invoked/clipboard are
+ * point-in-time snapshots (references break across evaluates, so they
+ * are re-fetched every time).
  */
 
 const HOUR = 3_600_000
@@ -70,10 +72,12 @@ export function cliToolFixtures(): CliEntry[] {
         attribution: { kind: "agent", agent: "Claude Code", at_ms: now - 40 * 24 * HOUR },
         description: "GitHub 官方命令行工具",
         license: "MIT",
-        // Tools×Projects 依赖索引（工具侧）：被演示项目使用（id 是跳转键，
-        // 与 projectToolsFixtures 的 demo-api 同一身份）
+        // Tools×Projects dependency index (tool side): used by the demo
+        // project (id is the jump key, same identity as demo-api in
+        // projectToolsFixtures)
         used_by: [{ id: "demo-api", name: "演示 API 服务" }],
-        // 版本历史（服务端 8 条封顶形状；当前安装 2.97.0 在第二位）
+        // Version history (server-side shape capped at 8; the installed
+        // 2.97.0 sits second)
         version_history: [
           {
             version: "2.98.0",
@@ -101,7 +105,8 @@ export function cliToolFixtures(): CliEntry[] {
         latest: "2.1.263",
         installed_at_ms: now - 10 * 24 * HOUR,
         agent_confidence: "known",
-        // Agent 元数据另一组形态：已登出（灰点）+ 读了配置但没有挂载（诚实空态）
+        // Another shape of Agent metadata: logged out (gray dot) + config
+        // read but nothing mounted (honest empty state)
         login_state: false,
         mcp_servers: [],
         attribution: { kind: "manual" },
@@ -122,8 +127,9 @@ export function cliToolFixtures(): CliEntry[] {
         latest: "0.50.0",
         installed_at_ms: now - 20 * 24 * HOUR,
         agent_confidence: "known",
-        // Agent 元数据（引擎 agent_meta 探测形状）：已登录 + MCP 挂载名单
-        // （含 noterm 自举形态——「已接入 NoTerm」徽标的数据源）
+        // Agent metadata (the engine's agent_meta probe shape): logged in
+        // + MCP mount list (including the noterm bootstrap shape — the
+        // data source of the "connected to NoTerm" badge)
         login_state: true,
         mcp_servers: ["noterm", "exa", "playwright"],
         attribution: { kind: "unknown" },
@@ -167,8 +173,9 @@ export function cliToolFixtures(): CliEntry[] {
       pinned: false,
     },
     {
-      // npx 缓存形态：有新版 → 有更新按钮（npx -y pkg@latest 刷新缓存），
-      // 但右键/详情无卸载（缓存清理是 npm cache clean 的领地）
+      // npx cache shape: a newer version → an update button exists (npx
+      // -y pkg@latest refreshes the cache), but no uninstall in the
+      // context menu/detail (cache cleanup belongs to npm cache clean)
       tool: {
         key: "npx:chrome-devtools-mcp:chrome-devtools-mcp",
         name: "chrome-devtools-mcp",
@@ -206,15 +213,18 @@ export function cliToolFixtures(): CliEntry[] {
       update_cmd: "dws self update",
     },
     {
-      // 0.9.1 ④ 缺失态（cli_missing）：名录 Agent 的家目录配置还在（login/MCP
-      // 照探），命令行程序不在了（npm reify 间隙/卸载残态）——行内 warn 徽标 +
-      // 动作按钮隐藏 + 计数照常计入；重装后自动恢复
+      // Missing state (cli_missing): the rostered Agent's home-dir config
+      // is still there (login/MCP still probed), but the binary is gone
+      // (npm reify window / uninstall residue) — inline warn badge +
+      // action buttons hidden + still counted; recovers automatically on
+      // reinstall
       tool: {
         key: "npm:@google/gemini-cli:gemini",
         name: "gemini",
-        // 引擎缺失支路 = 保留上一轮扫描条目原样（不是清空形状）：path/version
-        // 等旧事实原样（path 已不在盘上，但字符串还在——消失保护的判定依据），
-        // 只打 cli_missing 标
+        // The engine's missing branch = keep the last scan's entry as-is
+        // (not a blanked shape): old facts like path/version remain (the
+        // path is no longer on disk but the string survives — what the
+        // disappearance guard keys on), only the cli_missing flag is set
         path: "/opt/homebrew/bin/gemini",
         source: "npm",
         package: "@google/gemini-cli",
@@ -224,13 +234,16 @@ export function cliToolFixtures(): CliEntry[] {
         installed_at_ms: now - 60 * 24 * HOUR,
         agent_confidence: "known",
         login_state: true,
-        // 配置事实照探（0.9.1 ④ 的价值主张：缺失但可感知）
+        // Config facts still probed (the value proposition: missing yet
+        // observable)
         mcp_servers: ["noterm"],
         cli_missing: true,
         attribution: { kind: "unknown" },
       },
-      // 旧事实照常计算：version=latest → 已是最新（缺失行不参与批量与更新箭头，
-      // 由 cli_missing 单字段把守，与 status 形状无关）
+      // Old facts still computed: version=latest → up to date (the
+      // missing row stays out of bulk actions and the update arrow,
+      // guarded by the single cli_missing field, independent of the
+      // status shape)
       status: "up_to_date",
       checkable: true,
       note: undefined,
@@ -239,7 +252,8 @@ export function cliToolFixtures(): CliEntry[] {
   ]
 }
 
-/** Tools×Projects 依赖索引的项目侧视图（cli 快照携带；demo-api ↔ gh 一条关联） */
+/** Project-side view of the Tools×Projects dependency index (carried by
+ * the cli snapshot; one link demo-api ↔ gh) */
 export function projectToolsFixtures(): ProjectLocalTools[] {
   return [
     {
@@ -253,15 +267,16 @@ export function projectToolsFixtures(): ProjectLocalTools[] {
 export interface MockedApp {
   page: Page
   state: MockState
-  /** 模拟 Rust 侧事件广播（service-event / cli-event …） */
+  /** Emulate a Rust-side event broadcast (service-event / cli-event …) */
   emit: (event: string, payload: unknown) => Promise<void>
-  /** invoke 调用记录（即时快照） */
+  /** invoke call log (point-in-time snapshot) */
   invoked: () => Promise<Array<{ cmd: string; args: unknown }>>
-  /** 剪贴板写入记录（即时快照） */
+  /** Clipboard write log (point-in-time snapshot) */
   clipboard: () => Promise<string[]>
-  /** 当前弹出中的原生菜单（条目 id 列表），无弹出菜单时为 null */
+  /** The currently popped-up native menu (item id list), null when none */
   menu: () => Promise<{ id: string; items: Array<{ id: string }> } | null>
-  /** 模拟点击当前弹出菜单的条目（经动作通道投递，同真实 muda 链路） */
+  /** Emulate a click on a popped-up menu item (delivered through the
+   * action channel, same chain as the real muda path) */
   clickMenuItem: (itemId: string) => Promise<void>
 }
 
@@ -273,24 +288,29 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
     projectTools: projectToolsFixtures(),
   }
   const context = await browser.newContext({
-    // freeze：截图稳定优先（reduce 让 View Transitions 直切）；动效契约测试
-    // 用 freeze=false（no-preference），过渡保持真实参数
+    // freeze: screenshot stability first (reduce makes View Transitions
+    // cut directly); motion-contract tests use freeze=false
+    // (no-preference) so transitions keep their real parameters
     reducedMotion: freeze ? "reduce" : "no-preference",
   })
   await context.addInitScript(installTauriMock, state)
   const page = await context.newPage()
-  // 浏览器侧报错转发到测试输出（mock 漏实现/前端崩溃的第一现场）
+  // Forward browser-side errors to test output (the first crime scene
+  // for mock gaps/frontend crashes)
   page.on("pageerror", (err) => console.error(`[pageerror] ${err.stack ?? err.message}`))
   page.on("console", (msg) => {
     if (msg.type() === "error") console.error(`[console.error] ${msg.text()}`)
   })
   await page.goto("/")
-  // 挂载就绪屏障：首个演示项目可见 = App onMounted 的 IPC 初始化链走完、
-  // 画廊首渲染落地。没有这道屏障，紧随其后的 emit（menu-action 等）可能
-  // 早于监听注册被 mock 静默丢弃，偶发截图红
+  // Mount-ready barrier: the first demo project visible = App
+  // onMounted's IPC init chain has run and the gallery's first render has
+  // landed. Without it, a closely following emit (menu-action etc.) can
+  // land before listeners register and be silently dropped by the mock —
+  // flaky screenshot failures
   await page.getByText("演示 API 服务").first().waitFor({ state: "visible" })
   if (freeze) {
-    // 截图稳定性：禁 CSS 过渡/动画（reducedMotion 管媒体查询与 View Transitions）
+    // Screenshot stability: disable CSS transitions/animations
+    // (reducedMotion governs media queries and View Transitions)
     await page.addStyleTag({
       content:
         "*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}",
@@ -335,9 +355,10 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
 }
 
 const test = base.extend<{ app: MockedApp; appRaw: MockedApp }>({
-  /** 常规用例：冻结动效（截图稳定） */
+  /** Regular cases: motion frozen (stable screenshots) */
   app: async ({ browser }, use) => makeApp(browser, true, use),
-  /** 动效/过渡断言用：不冻结，保留真实 transition 参数 */
+  /** For motion/transition assertions: not frozen, real transition
+   *  parameters kept */
   appRaw: async ({ browser }, use) => makeApp(browser, false, use),
 })
 

@@ -1,7 +1,8 @@
-//! noterm-engine：NoTerm 的进程管理核心库。
+//! noterm-engine: the process-management core library for NoTerm.
 //!
-//! 纯 Rust 实现，不依赖 Tauri。Phase 2 的 `noterm-mcp`（stdio 二进制）
-//! 与 `noterm-app`（GUI）共同复用本 crate，因此任何改动都不得引入 Tauri 依赖。
+//! Pure Rust with no Tauri dependency. Both the Phase 2 `noterm-mcp`
+//! (stdio binary) and `noterm-app` (GUI) reuse this crate, so no change here
+//! may introduce a Tauri dependency.
 
 pub mod cli;
 pub mod engine;
@@ -37,10 +38,11 @@ pub use types::{
     now_ms, random_bytes_or_time,
 };
 
-/// 引擎版本，取自 package.version
+/// Engine version, taken from package.version
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 引擎自检信息，GUI / MCP 启动时上报，确认引擎层就绪
+/// Engine self-check message, reported by GUI / MCP at startup to confirm
+/// the engine layer is ready
 pub fn engine_info() -> String {
     format!("noterm-engine v{ENGINE_VERSION} ready")
 }

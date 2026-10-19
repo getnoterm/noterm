@@ -5,12 +5,14 @@ import { api } from "@/lib/commands"
 import type { LogEvent, LogLine } from "@/lib/types"
 
 export type LogLevel = "info" | "warn" | "error"
-/** 过滤档：全部 / stdout / stderr+错误（"报错"= stderr 流 ∪ 系统 error 级） */
+/** Filter tiers: all / stdout / stderr+errors ("err" = stderr stream ∪ system-level error) */
 export type LogFilter = "all" | "out" | "err"
 
-/** 面板条目；project 字段是项目 id（渲染时经 projects.nameOf 解析名称）。
- *  stream 与 level 解耦：大量服务把常规日志打到 stderr，不能一律渲染成红色
- *  "错误"——err 流中性色展示，红色只留给系统级 error 事件 */
+/** Panel entry; the project field is a project id (resolved to a name via
+ *  projects.nameOf at render time). stream and level are decoupled: plenty
+ *  of services log routine output to stderr, which must not all render as
+ *  red "errors" — the err stream displays in a neutral color, and red is
+ *  reserved for system-level error events */
 export interface LogEntry {
   time: string
   project: string
@@ -19,8 +21,10 @@ export interface LogEntry {
   msg: string
 }
 
-/** 每项目内存环上限：详情页显示最后 200 条，留一倍过滤上下文；
- *  超出立即从环头丢弃——日志是"最近的上下文"，不是无限累积的档案 */
+/** Per-project in-memory ring cap: the detail page shows the last 200
+ *  lines, leaving one extra window of filter context; overflow is dropped
+ *  from the ring head immediately — logs are "recent context", not an
+ *  ever-growing archive */
 const PER_PROJECT_MAX = 500
 
 function timestamp(tsMs?: number): string {
@@ -29,13 +33,16 @@ function timestamp(tsMs?: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-/** 右侧浮岛日志面板：订阅引擎 service-log 实时流；启动时经 tail_logs
- *  拉取各项目持久化的历史输出（引擎侧 1MB 截半压实，前端环按项目 500 条） */
+/** Right floating-island log panel: subscribes to the engine's service-log
+ *  live stream; at startup, pulls each project's persisted historical
+ *  output via tail_logs (engine side compacts at 1MB by halving; frontend
+ *  ring caps at 500 lines per project) */
 export const useLogsStore = defineStore("logs", () => {
   const entries = ref<LogEntry[]>([])
   const filter = ref<LogFilter>("all")
   let inited = false
-  /** 每项目条目计数（entries 是全项目扁平数组，环淘汰按项目算） */
+  /** Per-project entry counts (entries is a flat array across projects;
+   *  ring eviction is computed per project) */
   const counts = new Map<string, number>()
 
   const filtered = computed(() => {
@@ -58,14 +65,19 @@ export const useLogsStore = defineStore("logs", () => {
     })
   }
 
-  /** 每项目"已入面板"的行 seq 集合（滑动窗口）：订阅之后、回填 tail 之前
-   *  产生的行会走两条通道到达（实时事件 + tail 快照都含它），按 seq 精确去重。
-   *  不能用水位线（seq ≤ max 即丢）——回填的历史行 seq 天然更小，会被误杀 */
+  /** Per-project set of line seqs already shown in the panel (sliding
+   *  window): lines produced after subscribing but before the tail backfill
+   *  arrive over two channels (the live event + the tail snapshot both
+   *  contain them), deduplicated precisely by seq. A watermark (drop
+   *  seq ≤ max) won't do — backfilled history lines have naturally smaller
+   *  seqs and would be killed by mistake */
   const shownSeq = new Map<string, Set<number>>()
   const SHOWN_WINDOW = 1024
 
-  /** 标记 seq 已入面板；重复到达返回 false。窗口裁剪按"当前 seq − 半窗"删旧，
-   *  双通道并存的重复只发生在启动窗口内，1024 的余量绰绰有余 */
+  /** Mark a seq as shown; a duplicate arrival returns false. Window
+   *  trimming drops old entries below "current seq − half window";
+   *  duplicates from the two coexisting channels only occur within the
+   *  startup window, and a 1024 margin is ample */
   function markShown(project: string, seq: number): boolean {
     let set = shownSeq.get(project)
     if (!set) {
@@ -83,7 +95,8 @@ export const useLogsStore = defineStore("logs", () => {
     return true
   }
 
-  /** 服务行 → 面板条目；重复到达（seq 已入面板）返回 null */
+  /** Service line → panel entry; duplicate arrivals (seq already shown)
+   *  return null */
   function serviceEntry(project: string, line: LogLine): LogEntry | null {
     if (!markShown(project, line.seq)) return null
     return {
@@ -95,8 +108,10 @@ export const useLogsStore = defineStore("logs", () => {
     }
   }
 
-  /** 启动回填：把引擎从日志文件加载的最近输出拉进内存（tail_logs 取每项目
-   *  最后 500 条），按时间排序后并入——历史行带真实时间戳，重启不再失忆 */
+  /** Startup backfill: pull the recent output the engine loaded from log
+   *  files into memory (tail_logs fetches the last 500 lines per project),
+   *  sort by time, then merge — history lines carry real timestamps, so a
+   *  restart no longer loses memory */
   async function loadRecent(projectIds: string[]) {
     if (projectIds.length === 0) return
     const batches = await Promise.all(
@@ -116,7 +131,8 @@ export const useLogsStore = defineStore("logs", () => {
     for (const { entry } of merged) append(entry)
   }
 
-  /** 系统级提示（含操作结果反馈）；服务输出走 pushService */
+  /** System-level notices (including action-result feedback); service
+   *  output goes through the service-line path */
   function push(project: string, level: LogLevel, msg: string) {
     append({ time: timestamp(), project, level, stream: "system", msg })
   }
@@ -126,7 +142,8 @@ export const useLogsStore = defineStore("logs", () => {
     const count = (counts.get(entry.project) ?? 0) + 1
     counts.set(entry.project, count)
     if (count <= PER_PROJECT_MAX) return
-    // 淘汰该项目最旧的 (count - MAX) 条：其余项目的条目穿插其间，按索引精确剔除
+    // Evict the project's oldest (count - MAX) entries: other projects'
+    // entries are interleaved, so remove exactly by index
     const drop = count - PER_PROJECT_MAX
     const idxs: number[] = []
     for (let i = 0; i < entries.value.length && idxs.length < drop; i++) {
@@ -136,7 +153,8 @@ export const useLogsStore = defineStore("logs", () => {
     counts.set(entry.project, PER_PROJECT_MAX)
   }
 
-  /** 清空：带 id 只清该项目（内存 + 持久化文件），不带清全部视图 */
+  /** Clear: with an id, clears only that project (memory + persisted
+   *  file); without, clears the whole view */
   function clear(projectId?: string) {
     if (projectId == null) {
       entries.value = []
@@ -151,7 +169,7 @@ export const useLogsStore = defineStore("logs", () => {
   return { entries, filter, filtered, init, loadRecent, push, clear }
 })
 
-/** 手写便捷别名：系统级提示（非服务输出） */
+/** Hand-written convenience alias: system-level notices (not service output) */
 export function systemLog(store: ReturnType<typeof useLogsStore>, level: LogLevel, msg: string) {
   store.push("system", level, msg)
 }

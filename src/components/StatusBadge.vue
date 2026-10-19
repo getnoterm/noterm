@@ -4,16 +4,19 @@ import { statusLabel, t } from "@/lib/i18n"
 import type { ServiceStatus } from "@/lib/types"
 
 /**
- * 状态展示（v5 §6）：
- * - 胶囊（默认）：详情页头专用——那里状态是页面第一信息，允许 pill 强调；
- * - 密集（dense）：卡片/密集列表用「色点 + 文字」，不吃底色、不抢视线。
- * booting（running 的 3s 展示窗口）按启动中呈现；dot 脉冲保留。
+ * Status display:
+ * - Pill (default): detail header only — status is the page's primary
+ *   information there and pill emphasis is allowed;
+ * - Dense: cards/dense lists use "color dot + text", no background fill, no
+ *   attention grabbing.
+ * booting (the 3s display window for running) renders as starting; the dot
+ * pulse stays.
  */
 const props = defineProps<{
   status: ServiceStatus
-  /** 启动展示窗口内的 running 仍按"启动中"呈现 */
+  /** running within the boot display window still renders as "starting" */
   booting?: boolean
-  /** 密集形态：色点 + 文字（无胶囊底），卡片/列表用 */
+  /** Dense form: color dot + text (no pill background), for cards/lists */
   dense?: boolean
 }>()
 
@@ -57,7 +60,7 @@ const view = computed(() => {
 </script>
 
 <template>
-  <!-- aria-live：状态变化（崩溃/恢复）对读屏可感知 -->
+  <!-- aria-live: status changes (crash/recovery) are perceivable to screen readers -->
   <span
     v-if="dense"
     class="inline-flex shrink-0 items-center gap-[5px] text-[11px] font-medium"

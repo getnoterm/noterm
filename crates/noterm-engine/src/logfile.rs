@@ -1,9 +1,13 @@
-//! 每项目日志持久化：追加写 + 1MB 上限截半压实 + 启动回填。
+//! Per-project log persistence: append-only writes + compact-to-half at the
+//! 1MB cap + startup backfill.
 //!
-//! 文件为人类可读的纯文本（`logs/<project_id>.log`，每项目一个），用户可以
-//! 直接 `tail` 或整份贴给 Agent 排查。行格式：`YYYY-MM-DD HH:MM:SS [OUT|ERR] text`。
-//! 大小控制：只追加；单次写入后超限就把文件重写为最新的一半——不搞多文件轮转、
-//! 不搞时间过期（大小上限天然只留最近的，久远日志本就无意义）。
+//! Files are human-readable plain text (`logs/<project_id>.log`, one per
+//! project); users can `tail` them directly or paste a whole file to an
+//! Agent for debugging. Line format: `YYYY-MM-DD HH:MM:SS [OUT|ERR] text`.
+//! Size control: append only; once a write pushes past the cap, the file is
+//! rewritten to keep the newest half — no multi-file rotation, no
+//! time-based expiry (a size cap naturally keeps only the recent tail;
+//! ancient logs carry no value anyway).
 
 use crate::ring::RingBuffer;
 use crate::types::{LogLine, LogStream};
@@ -13,16 +17,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 单项目日志文件上限：超出即截半压实（保留最新一半）
+/// Per-project log file cap: exceeded → compact to half (keep the newest half)
 pub const LIMIT_BYTES: u64 = 1024 * 1024;
 
 pub struct LogPersistor {
     path: PathBuf,
-    /// 序列化同项目的追加/压实（stdout+stderr 两个管道任务会并发写）
+    /// Serializes appends/compaction for one project (the stdout+stderr
+    /// pipe tasks write concurrently)
     lock: Mutex<()>,
-    /// 常驻追加句柄：话痨服务（vite dev 等）每行 open/close 是无谓开销；
-    /// 压实/清空/删除后置 None，下次追加时重开。
-    /// 锁序恒为 lock → file，杜绝交叉死锁
+    /// Persistent append handle: open/close per line is wasted work for
+    /// chatty services (vite dev etc.); set to None after compaction /
+    /// truncation / deletion, reopened on the next append.
+    /// Lock order is always lock → file, ruling out cross deadlocks
     file: Mutex<Option<File>>,
 }
 
@@ -35,8 +41,9 @@ impl LogPersistor {
         }
     }
 
-    /// 追加一行；文件超限时截半压实。IO 失败静默降级——持久化永远不能
-    /// 影响进程管理主链路。
+    /// Appends one line; compacts to half when the file exceeds the cap.
+    /// IO failures degrade silently — persistence must never affect the
+    /// main process-management flow.
     pub fn append(&self, line: &LogLine) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut slot = self.file.lock().unwrap_or_else(|e| e.into_inner());
@@ -53,15 +60,17 @@ impl LogPersistor {
         if writeln!(f, "{}", format_line(line)).is_err() {
             return;
         }
-        // 句柄 fstat：比路径 stat 少一次路径解析
+        // fstat on the handle: saves a path resolution vs. stat by path
         if f.metadata().map(|m| m.len()).unwrap_or(0) > LIMIT_BYTES {
-            drop(slot.take()); // 压实重写前放掉句柄，压实后下次追加重开
+            drop(slot.take()); // release the handle before the compaction rewrite; reopened on next append
             compact(&self.path);
         }
     }
 
-    /// 把持久化的历史输出回填进内存环（应用启动时调用；环自身负责容量淘汰）。
-    /// 每行从 `seq` 计数器领序号，与实时行共用同一计数器保持全局单调
+    /// Backfills persisted history into the in-memory ring (called at app
+    /// startup; the ring handles its own capacity eviction). Each line takes
+    /// its sequence number from the `seq` counter, shared with live lines to
+    /// keep it globally monotonic
     pub fn load_into(&self, ring: &RingBuffer, seq: &AtomicU64) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(f) = File::open(&self.path) else {
@@ -75,14 +84,15 @@ impl LogPersistor {
         }
     }
 
-    /// 清空日志文件（UI「清空」语义：内存环由调用方一并清）
+    /// Truncates the log file (UI "Clear" semantics: the caller clears the
+    /// in-memory ring as well)
     pub fn truncate(&self) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         *self.file.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let _ = fs::write(&self.path, b"");
     }
 
-    /// 删除日志文件（项目删除时调用；不存在则无事发生）
+    /// Removes the log file (called on project deletion; a no-op if missing)
     pub fn remove_file(&self) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         *self.file.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -90,7 +100,8 @@ impl LogPersistor {
     }
 }
 
-/// 截半压实：保留文件后半（最新的）行。内容级纯函数，便于单测。
+/// Compact to half: keep the second (newest) half of the file's lines.
+/// Pure function on content, easy to unit test.
 fn compact_string(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let keep_from = lines.len() - lines.len() / 2;
@@ -107,7 +118,7 @@ fn compact(path: &Path) {
     }
 }
 
-/// `2026-09-17 21:24:01 [OUT] vite ready`（本地时区）
+/// `2026-09-17 21:24:01 [OUT] vite ready` (local timezone)
 fn format_line(line: &LogLine) -> String {
     let ts = match jiff::Timestamp::from_millisecond(line.ts_ms as i64) {
         Ok(ts) => ts,
@@ -125,8 +136,9 @@ fn format_line(line: &LogLine) -> String {
     )
 }
 
-/// 解析行 → LogLine；时间按本机时区折回 epoch。无法解析的行静默跳过
-/// （手工编辑/未来格式变更的兜底）。
+/// Parse a line into a LogLine; times fold back to epoch via the local
+/// timezone. Unparseable lines are skipped silently (fallback for manual
+/// edits / future format changes).
 fn parse_line(s: &str) -> Option<LogLine> {
     let (date, rest) = s.split_once(' ')?;
     let (time, rest) = rest.split_once(' ')?;
@@ -147,7 +159,7 @@ fn parse_line(s: &str) -> Option<LogLine> {
     };
     Some(LogLine {
         ts_ms,
-        seq: 0, // 真实序号由 load_into 从共享计数器分配
+        seq: 0, // real sequence number assigned by load_into from the shared counter
         stream,
         text: text.to_string(),
     })
@@ -170,10 +182,11 @@ mod tests {
     #[test]
     fn format_parse_round_trip() {
         let original = line("listening on 0.0.0.0:7700", LogStream::Err, now_ms());
-        let parsed = parse_line(&format_line(&original)).expect("应可解析");
+        let parsed = parse_line(&format_line(&original)).expect("should parse");
         assert_eq!(parsed.stream, LogStream::Err);
         assert_eq!(parsed.text, original.text);
-        // 时间截断到秒（文件格式的精度），毫秒部分不参与往返
+        // Time truncated to seconds (file-format precision); the
+        // millisecond part does not round-trip
         assert_eq!(parsed.ts_ms / 1000, original.ts_ms / 1000);
     }
 

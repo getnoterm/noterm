@@ -1,16 +1,18 @@
 import { ref } from "vue"
 
 /**
- * 画廊多选状态机（Finder 惯例：Cmd/Ctrl 加减选、Shift 范围选、键盘游标）。
- * 从 App.vue 抽出成纯状态逻辑以便单测；行序经 `orderedIds` 以函数传入，
- * 不与筛选/搜索的具体来源耦合（调用方传当前可见顺序的 getter）。
+ * Gallery multi-selection state machine (Finder conventions: Cmd/Ctrl
+ * toggles, Shift range-selects, keyboard cursor). Extracted from App.vue as
+ * pure state logic for unit testing; row order comes in as a function via
+ * `orderedIds`, decoupled from any specific filter/search source (the caller
+ * passes a getter for the currently visible order).
  */
 export function useGallerySelection(orderedIds: () => string[]) {
-  /** 多选集合 */
+  /** The multi-selection set */
   const selectedIds = ref<string[]>([])
-  /** Shift+点选范围基线 */
+  /** Shift+click range anchor */
   const anchorId = ref<string | null>(null)
-  /** 键盘游标行（方向键移动的目标） */
+  /** Keyboard cursor row (target of arrow-key movement) */
   const focusedId = ref<string | null>(null)
 
   function isSelected(id: string) {
@@ -29,7 +31,8 @@ export function useGallerySelection(orderedIds: () => string[]) {
       : [...selectedIds.value, id]
   }
 
-  /** Shift+点选：从锚点（上次选中项）到当前项的连续范围 */
+  /** Shift+click: the contiguous range from the anchor (last selected item)
+   *  to the current item */
   function rangeSelectTo(id: string) {
     const order = orderedIds()
     const from = order.indexOf(anchorId.value ?? id)
@@ -48,7 +51,9 @@ export function useGallerySelection(orderedIds: () => string[]) {
     anchorId.value = selectedIds.value[0] ?? null
   }
 
-  /** 单选落位（方向键移动、右键未选中行、焦点进区共用）：游标/选中/锚点一起归位 */
+  /** Land a single selection (shared by arrow-key movement, right-click on
+   *  an unselected row, focus entering the area): cursor/selection/anchor
+   *  all settle together */
   function selectSingle(id: string) {
     focusedId.value = id
     selectedIds.value = [id]

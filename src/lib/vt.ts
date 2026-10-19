@@ -1,14 +1,22 @@
 /**
- * View Transitions 包装：不支持时直接执行更新，支持时走浏览器形变动画。
- * 卡片 ↔ 详情页共用 view-transition-name "active-project-card"，CSS 规则见 style.css。
+ * View Transitions wrapper: run the update directly when unsupported, or go
+ * through the browser's morph animation when supported. The card ↔ detail
+ * page share the view-transition-name "active-project-card"; CSS rules live
+ * in style.css.
  *
- * 编排契约（对齐原型 v4）：
- * 1. 调用方须在进入本函数**之前**把锚点类打到旧视图元素上（浏览器先截旧
- *    快照、后执行回调）；本函数返回的 Promise 在动画结束后才 resolve，
- *    调用方在其 then 中清理锚点，避免残留导致下次形变起点错乱。
- * 2. 回调引起的状态切换必须**瞬时落位**——被切换元素不得携带 CSS/Vue 过渡：
- *    形变期间真实 DOM 被快照覆盖，在途过渡不可见，且新快照会截到过渡起点，
- *    揭幕瞬间必然硬切（形变尾部 pop 的根因）。动画一律由快照承担。
+ * Orchestration contract (aligned with the design prototype):
+ * 1. The caller must apply the anchor class to the old-view element
+ *    **before** entering this function (the browser snapshots the old state
+ *    first, then runs the callback); the Promise returned here resolves
+ *    only after the animation ends, and the caller cleans the anchor up in
+ *    its then, so leftovers can't corrupt the next morph's starting point.
+ * 2. State changes made in the callback must land **instantly** — the
+ *    switched elements must not carry CSS/Vue transitions: during the morph
+ *    the real DOM is covered by snapshots, in-flight transitions are
+ *    invisible, and the new snapshot would capture the transition's
+ *    starting point, guaranteeing a hard cut at the reveal (the root cause
+ *    of the pop at the end of morphs). Animation is always the snapshots'
+ *    job.
  */
 import { nextTick } from "vue"
 
@@ -18,7 +26,8 @@ type ViewTransitionCapableDocument = Document & {
 
 export async function withViewTransition(update: () => void | Promise<void>): Promise<void> {
   const doc = document as ViewTransitionCapableDocument
-  // 前庭敏感用户（prefers-reduced-motion）跳过形变动画，只做内容切换
+  // Vestibular-sensitive users (prefers-reduced-motion) skip the morph
+  // animation; content just switches
   if (!doc.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     await update()
     await nextTick()
@@ -26,9 +35,10 @@ export async function withViewTransition(update: () => void | Promise<void>): Pr
   }
   const transition = doc.startViewTransition(async () => {
     await update()
-    // 等 Vue 完成渲染再让浏览器截取新快照，否则快照里还是旧 DOM
+    // Wait for Vue to finish rendering before the browser captures the new
+    // snapshot, otherwise the snapshot still holds the old DOM
     await nextTick()
   })
-  // 被跳过的过渡（如动画中重复触发）会 reject，按正常结束处理
+  // Skipped transitions (e.g. re-triggered mid-animation) reject; treat as a normal end
   await transition.finished.catch(() => {})
 }

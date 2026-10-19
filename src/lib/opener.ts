@@ -1,11 +1,11 @@
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener"
 
-/** 调系统浏览器打开访问入口；失败抛出由调用方呈现 */
+/** Open the access URL in the system browser; failures throw for the caller to present */
 export async function openExternal(url: string): Promise<void> {
   await openUrl(url)
 }
 
-/** 在 Finder 中显示项目目录 */
+/** Reveal the project directory in Finder */
 export async function revealInFinder(path: string): Promise<void> {
   await revealItemInDir(path)
 }

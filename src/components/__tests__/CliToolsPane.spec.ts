@@ -13,8 +13,9 @@ import { revealInFinder } from "@/lib/opener"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useToastsStore } from "@/stores/toasts"
 
-// Tauri IPC / 事件层 mock：组件单测不触碰真实壳。监听器捕获进数组——
-// 测试可模拟 Rust 侧事件广播（cli-action-log 等）
+// Tauri IPC / event-layer mocks: component unit tests never touch the real
+// shell. Listeners are captured into an array — tests can simulate
+// Rust-side event broadcasts (cli-action-log etc.)
 const eventListeners: Array<{ event: string; handler: (e: { payload: unknown }) => void }> = []
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (event: string, handler: (e: { payload: unknown }) => void) => {
@@ -36,7 +37,7 @@ vi.mock("@/lib/nativeMenu", () => ({
       entries: Array<{ type: string; id?: string; disabled?: boolean }>,
       onAction: (id: string) => void,
     ) => {
-      // 暴露给测试侧：直接调用 onAction 模拟菜单选中
+      // Exposed to the test side: calling onAction directly simulates a menu selection
       ;(popupNativeMenu as unknown as { lastEntries: unknown }).lastEntries = entries
       ;(popupNativeMenu as unknown as { lastAction: unknown }).lastAction = onAction
     },
@@ -59,7 +60,7 @@ vi.mock("@/lib/commands", () => ({
 
 type EntryFixture = Partial<Omit<CliEntry, "tool">> & { tool?: Partial<CliTool> }
 
-/** 构造快照条目：tool 片段先并入底版，再展开外层字段（顺序错了会让片段覆盖整只 tool） */
+/** Build a snapshot entry: merge the tool fragment into the base first, then spread the outer fields (the wrong order would let the fragment overwrite the whole tool) */
 function entry(partial: EntryFixture = {}): CliEntry {
   const { tool, ...rest } = partial
   return {
@@ -85,15 +86,16 @@ function entry(partial: EntryFixture = {}): CliEntry {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
-  // ask 的 Once 实现不受 clearAllMocks 影响：未消费的 Once 会跨用例泄漏
-  //（FIFO 错位把后面的确认全部串味），每个用例从干净队列起步
+  // ask's Once implementations survive clearAllMocks: an unconsumed Once
+  // leaks across test cases (FIFO misalignment taints every later
+  // confirmation), so each case starts from a clean queue
   vi.mocked(ask).mockReset()
   eventListeners.length = 0
 })
 
-describe("CliToolsPane 渲染", () => {
+describe("CliToolsPane rendering", () => {
   it.each(["card", "list"] as const)(
-    "挂载不崩（%s 视图，覆盖各状态/来源/归因）",
+    "mounts without crashing (%s view, covering all statuses/sources/attributions)",
     async (viewForm) => {
       vi.mocked(api.cliSnapshot).mockResolvedValue({
         tools: [
@@ -136,7 +138,7 @@ describe("CliToolsPane 渲染", () => {
     },
   )
 
-  it("详情浮层与归因修正 sheet 打开不崩", async () => {
+  it("detail overlay and attribution-fix sheet open without crashing", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -148,13 +150,14 @@ describe("CliToolsPane 渲染", () => {
       attachTo: document.body,
     })
     await new Promise((r) => setTimeout(r, 0))
-    // 点第一张卡片进详情（卡片为 article，键盘 Enter 同路径）
+    // Click the first card to open the detail (cards are article elements; Enter takes the same path)
     const card = wrapper.find("article")
     await card.trigger("click")
     expect(wrapper.text()).toContain(t("cli.infoSource"))
-    // 详情语境上报 TitleBar（v6 收敛后只剩 ⋯ 菜单/置顶所需的最小集）；
-    // brew + 有新版本 → 可卸载、注册表页可开；canReveal 随路径在场
-    //（2026-09-29 频率归位对调：工具域 Finder 收 ⋯ 菜单）
+    // Detail context reported to the TitleBar (the minimal set the ⋯
+    // menu/pin need); brew + update available → uninstallable, registry
+    // page openable; canReveal follows the path's presence (Finder lives
+    // in the ⋯ menu in the tools domain)
     const last = wrapper.emitted("detail-change")?.at(-1)?.[0]
     expect(last).toMatchObject({
       name: "demo",
@@ -164,9 +167,10 @@ describe("CliToolsPane 渲染", () => {
       canRegistry: true,
       canUninstall: true,
     })
-    // 页头动作行（v6 动作归位）：更新（有新版本）+ 检查更新在场；Finder
-    // 不在动作行（频率归位对调收 ⋯ 菜单）（按钮文案精确匹配——「更新」是
-    // 「检查更新」的子串，不能用 contains 糊弄）
+    // Page-header action row (v6 action placement): update (new version
+    // available) + check-for-updates present; Finder is not in the action
+    // row (it lives in the ⋯ menu). Button copy is matched exactly —
+    // "Update" is a substring of "Check for updates", so contains won't do
     const actionButtons = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
@@ -174,14 +178,15 @@ describe("CliToolsPane 渲染", () => {
     expect(actionButtons).toContain(t("cli.update"))
     expect(actionButtons).toContain(t("cli.checkUpdates"))
     expect(actionButtons).not.toContain(t("cli.revealInFinder"))
-    // 更新 = accent 实底主按钮（2026-10-05 detail-fix 裁定），检查更新保持中性
+    // Update = accent solid primary button; check-for-updates stays neutral
     const updateBtn = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
       .find((b) => b.text().trim() === t("cli.update"))
     expect(updateBtn?.classes()).toContain("bg-accent")
-    // 常用指令卡（右栏）：label 上 value 下；点命令行 = 框选 + 复制，
-    // 卡内不再出现 CopyValue 的复制图标（.copy-item）
+    // Common commands card (right rail): label above, value below;
+    // clicking a command line = select + copy; the CopyValue copy icon no
+    // longer appears inside the card (.copy-item)
     const cmdCard = wrapper.findAll("section").find((s) => s.text().includes(t("cli.cmdCard")))
     expect(cmdCard).toBeTruthy()
     expect(cmdCard?.findAll(".copy-item") ?? []).toHaveLength(0)
@@ -189,7 +194,7 @@ describe("CliToolsPane 渲染", () => {
     expect(cmdRow?.text()).toContain("brew install demo")
     await cmdRow?.trigger("click")
     expect(writeText).toHaveBeenCalledWith("brew install demo")
-    // 打开归因修正 sheet（入口在归因值区；Teleport 到 body，不在 wrapper 树内）
+    // Open the attribution-fix sheet (entry is in the attribution value area; it Teleports to body, outside the wrapper tree)
     await wrapper
       .findAll("button")
       .find((b) => b.attributes("title") === t("cli.attribEditHint"))
@@ -197,12 +202,12 @@ describe("CliToolsPane 渲染", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).toContain("修正安装归因")
     wrapper.unmount()
-    // 卸载自清：TitleBar 不残留在详情态
+    // Self-cleanup on unmount: the TitleBar doesn't stay stuck in detail state
     const afterUnmount = wrapper.emitted("detail-change")?.at(-1)?.[0]
     expect(afterUnmount).toBeNull()
   })
 
-  it("归因修正：选项是一组贴在一起的单选段，选 AI 出 Agent 名输入框", async () => {
+  it("attribution fix: options form one tight radio group; picking AI reveals the Agent name input", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -231,7 +236,7 @@ describe("CliToolsPane 渲染", () => {
     wrapper.unmount()
   })
 
-  it("备注即点即编：点击占位进入输入，失焦自动保存（无保存按钮）", async () => {
+  it("note is click-to-edit: clicking the placeholder enters input; blur auto-saves (no save button)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -254,7 +259,7 @@ describe("CliToolsPane 渲染", () => {
     expect(api.cliSetUser).toHaveBeenCalledWith("npm:demo:demo", { note: "公司内部工具" })
   })
 
-  it("卡片更新钮：有新版本时先于检查钮出现，点击走 update 动作", async () => {
+  it("card update button: appears before the check button when an update is available; clicking runs the update action", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -265,7 +270,7 @@ describe("CliToolsPane 渲染", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
-    // 更新钮在前（最高频动作），检查钮在后
+    // Update button first (highest-frequency action), check button after
     const btns = wrapper.findAll(".control-btn")
     expect(btns.length).toBe(2)
     expect(btns[0].attributes("title")).toBe(t("cli.update"))
@@ -275,7 +280,7 @@ describe("CliToolsPane 渲染", () => {
     wrapper.unmount()
   })
 
-  it("卡片更新钮：无新版且无自配升级命令时不出（仅检查钮）", async () => {
+  it("card update button: absent with no new version and no self-configured upgrade command (check button only)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry({ status: "up_to_date" })],
       seq: 1,
@@ -292,7 +297,7 @@ describe("CliToolsPane 渲染", () => {
     wrapper.unmount()
   })
 
-  it("卡片 ⟳ 只检查该工具（携带身份键），不是全量", async () => {
+  it("card ⟳ checks only that tool (carrying the identity key), not everything", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -310,7 +315,7 @@ describe("CliToolsPane 渲染", () => {
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
   })
 
-  it("区域键盘：方向键移动游标选中（列表视图 role=option + aria-activedescendant）", async () => {
+  it("region keyboard: arrows move the cursor selection (list view role=option + aria-activedescendant)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry(),
@@ -329,22 +334,22 @@ describe("CliToolsPane 渲染", () => {
     const rows = wrapper.findAll("[data-row-id]")
     expect(rows).toHaveLength(3)
 
-    // 首次 ArrowDown 落位第一行（游标空 → 0），再按到第二行
+    // The first ArrowDown lands on the first row (empty cursor → 0); press again to reach the second row
     await region.trigger("keydown", { key: "ArrowDown" })
     expect(rows[0].classes()).toContain("row-selected")
     expect(rows[0].attributes("aria-selected")).toBe("true")
     await region.trigger("keydown", { key: "ArrowDown" })
     expect(rows[1].classes()).toContain("row-selected")
     expect(rows[0].classes()).not.toContain("row-selected")
-    // 键盘游标随行推进（屏幕阅读器位置）
+    // The keyboard cursor advances with the row (screen reader position)
     const listbox = wrapper.find('[role="listbox"]')
     expect(listbox.attributes("aria-activedescendant")).toBe("cli-row-s:a:a")
-    // 列表视图左右键不消费（仅上下移动）
+    // List view doesn't consume left/right keys (vertical movement only)
     await region.trigger("keydown", { key: "ArrowRight" })
     expect(rows[1].classes()).toContain("row-selected")
   })
 
-  it("区域键盘：卡片网格方向键 + Enter 进详情（区域模型，卡片自身不可聚焦）", async () => {
+  it("region keyboard: card grid arrows + Enter opens the detail (region model; cards themselves are not focusable)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry(),
@@ -359,7 +364,7 @@ describe("CliToolsPane 渲染", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
-    // 区域模型：卡片不再是独立按钮（Tab 停靠点收敛到区域容器）
+    // Region model: cards are no longer standalone buttons (Tab stops converge on the region container)
     const card = wrapper.find("article")
     expect(card.attributes("role")).toBeUndefined()
     expect(card.attributes("tabindex")).toBeUndefined()
@@ -373,14 +378,14 @@ describe("CliToolsPane 渲染", () => {
     await region.trigger("keydown", { key: "ArrowLeft" })
     expect(cards[0].classes()).toContain("is-selected")
 
-    // Enter 打开游标行详情；进入详情即清空列表选中
+    // Enter opens the cursor row's detail; entering the detail clears the list selection
     await region.trigger("keydown", { key: "Enter" })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).toContain(t("cli.infoSource"))
     expect(wrapper.find("article").exists()).toBe(false)
   })
 
-  it("⌘/⇧ 点击多选、⌘A 全选、空白点击清空（Finder 惯例）", async () => {
+  it("⌘/⇧ click multi-selects, ⌘A selects all, blank click clears (Finder conventions)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry(),
@@ -398,29 +403,29 @@ describe("CliToolsPane 渲染", () => {
     const region = wrapper.find("[data-tools-region]")
     const cards = wrapper.findAll("article")
 
-    // ⌘ 点击第二张：加减选该卡（不进详情）
+    // ⌘-click the second card: toggles that card (no detail open)
     await cards[1].trigger("click", { metaKey: true })
     expect(cards[1].classes()).toContain("is-selected")
     expect(cards[0].classes()).not.toContain("is-selected")
-    // ⇧ 点击第三张：从锚点（第二张）起范围选
+    // ⇧-click the third card: range-select from the anchor (the second card)
     await cards[2].trigger("click", { shiftKey: true })
     expect(cards[1].classes()).toContain("is-selected")
     expect(cards[2].classes()).toContain("is-selected")
-    // 选中数上报（App 状态栏消费）
+    // Selection count reported (consumed by the App status bar)
     expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([2])
 
-    // ⌘A 全选
+    // ⌘A selects all
     await region.trigger("keydown", { key: "a", metaKey: true })
     for (const c of cards) expect(c.classes()).toContain("is-selected")
     expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([3])
 
-    // 点击区域空白（非行非按钮）清空多选
+    // Click blank space in the region (not a row, not a button) clears the multi-selection
     await region.trigger("click")
     for (const c of cards) expect(c.classes()).not.toContain("is-selected")
     expect(wrapper.emitted("selection-change")?.at(-1)).toEqual([0])
   })
 
-  it("右键未选中的行：选择重置为该行（Finder 惯例）", async () => {
+  it("right-clicking an unselected row: the selection resets to that row (Finder convention)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry(), entry({ tool: { key: "s:a:a", name: "a" } })],
       seq: 1,
@@ -437,7 +442,7 @@ describe("CliToolsPane 渲染", () => {
     expect(rows[0].classes()).not.toContain("row-selected")
   })
 
-  it("归因 sheet：window 级 Esc 关闭 sheet，且不连带关掉详情", async () => {
+  it("attribution sheet: window-level Esc closes the sheet without also closing the detail", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -457,16 +462,17 @@ describe("CliToolsPane 渲染", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).toContain(t("cli.attrFixTitle"))
 
-    // sheet Teleport 到 body，Esc 必须由 window 级监听接住（挂 pane 根 div
-    // 收不到——2026-09-27 评审修复）；同时 pane 的详情关闭监听须放行
+    // The sheet Teleports to body, so Esc must be caught by a
+    // window-level listener (one on the pane root div would never fire);
+    // meanwhile the pane's detail-close listener must yield
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).not.toContain(t("cli.attrFixTitle"))
-    expect(wrapper.text()).toContain(t("cli.infoSource")) // sheet 的 Esc 不吃掉详情
+    expect(wrapper.text()).toContain(t("cli.infoSource")) // the sheet's Esc doesn't swallow the detail
     wrapper.unmount()
   })
 
-  it("右键菜单：状态动作置顶/危险沉底，终端动作携带二进制目录", async () => {
+  it("context menu: status actions on top / destructive at the bottom; the terminal action carries the binary's directory", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -486,7 +492,7 @@ describe("CliToolsPane 渲染", () => {
       }
     ).lastEntries
     const ids = entries.filter((e) => e.type === "item").map((e) => e.id)
-    // 与项目域右键同构：状态动作置顶（检查/更新）→ 查看/打开 → 配置 → 卸载沉底
+    // Same shape as the projects-domain context menu: status actions on top (check/update) → view/open → config → uninstall at the bottom
     expect(ids[0]).toBe("check")
     expect(ids[1]).toBe("update")
     expect(ids).toContain("terminal")
@@ -494,12 +500,12 @@ describe("CliToolsPane 渲染", () => {
     expect(ids).toContain("copyPath")
     expect(ids).toContain("pin")
     expect(ids).toContain("ignore")
-    expect(ids.at(-1)).toBe("uninstall") // 危险动作沉底
-    expect(ids).not.toContain("copyInstall") // 无安装命令原文时不出现
+    expect(ids.at(-1)).toBe("uninstall") // destructive action at the bottom
+    expect(ids).not.toContain("copyInstall") // absent when there is no verbatim install command
     const terminalItem = entries.find((e) => e.id === "terminal")
     expect(terminalItem?.disabled).toBeFalsy()
 
-    // 选中「在终端中打开」→ 携带二进制所在目录（目录语义）
+    // Selecting "Open in Terminal" → carries the binary's directory (directory semantics)
     const onAction = (popupNativeMenu as unknown as { lastAction: (id: string) => void }).lastAction
     onAction("terminal")
     await flushPromises()
@@ -507,7 +513,7 @@ describe("CliToolsPane 渲染", () => {
     wrapper.unmount()
   })
 
-  it("无匹配文案说「工具」而不是复用项目域的「项目」", async () => {
+  it('no-match copy says "tools" instead of reusing the projects domain\'s "projects"', async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry()],
       seq: 1,
@@ -522,7 +528,7 @@ describe("CliToolsPane 渲染", () => {
   })
 })
 
-it("卸载两步确认：expose 触发 → 原生 ask（error 图标=不可撤销）→ 确认走 cli_run_action", async () => {
+it("uninstall two-step confirmation: expose trigger → native ask (error icon = irreversible) → confirm goes through cli_run_action", async () => {
   vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [entry()], seq: 1 } as CliSnapshot)
   const store = useCliToolsStore()
   await store.init()
@@ -532,8 +538,9 @@ it("卸载两步确认：expose 触发 → 原生 ask（error 图标=不可撤�
   })
   await new Promise((r) => setTimeout(r, 0))
   await wrapper.find("article").trigger("click")
-  // 第一步意图（⋯ 菜单项的等价入口）→ 原生 ask（参数级断言：error 图标 +
-  // 标题 + ok 按钮）；mock 确认（返回 okLabel 本体，合同见 tauri-mock）
+  // First step, intent (the equivalent of the ⋯ menu item) → native ask
+  // (parameter-level assertions: error icon + title + ok button); mock
+  // confirmation (returns the okLabel itself; contract in tauri-mock)
   vi.mocked(ask).mockResolvedValue(true)
   wrapper.vm.confirmUninstallSelected()
   await flushPromises()
@@ -549,8 +556,8 @@ it("卸载两步确认：expose 触发 → 原生 ask（error 图标=不可撤�
   wrapper.unmount()
 })
 
-it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载、取消确认不执行", async () => {
-  // ignored：状态非 update_available → 动作行不出「更新」，但卸载仍可用
+it("action boundaries: ignored gets no update-button semantics, standalone binaries get no uninstall, cancelled confirmation executes nothing", async () => {
+  // ignored: status isn't update_available → the action row omits "Update", but uninstall stays available
   vi.mocked(api.cliSnapshot).mockResolvedValue({
     tools: [
       entry({ status: "ignored" }),
@@ -575,8 +582,9 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
     attachTo: document.body,
   })
   await new Promise((r) => setTimeout(r, 0))
-  // 第一张卡（demo，brew+ignored）：动作行无「更新」按钮（检查更新仍在；
-  // 「更新」是「检查更新」的子串，须按整钮文案精确比对）
+  // First card (demo, brew+ignored): the action row has no "Update"
+  // button (check-for-updates is still there; "Update" is a substring of
+  // "Check for updates", so compare full button copy exactly)
   await wrapper.findAll("article")[0].trigger("click")
   let ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
   expect(ctx).toMatchObject({ canUninstall: true })
@@ -587,12 +595,14 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
   expect(ignoredButtons).not.toContain(t("cli.update"))
   expect(ignoredButtons).toContain(t("cli.checkUpdates"))
   await wrapper.vm.closeDetail()
-  // 第二张卡（standalone）：无包语义 → 卸载不可用；动作行不出现
+  // Second card (standalone): no package semantics → uninstall unavailable; not shown in the action row
   await wrapper.findAll("article")[1].trigger("click")
   ctx = wrapper.emitted("detail-change")?.at(-1)?.[0]
   expect(ctx).toMatchObject({ canUninstall: false })
-  // 取消确认（ask false）：不打 cli_run_action——重新选中（详情开着时画廊
-  // 未挂载；closeDetail 已清 selected，confirm 会早退、ask 根本不发）
+  // Cancelled confirmation (ask false): no cli_run_action — re-select
+  // first (while the detail is open the gallery is unmounted; closeDetail
+  // already cleared selected, so confirm would early-return and ask would
+  // never fire)
   await wrapper.vm.closeDetail()
   await new Promise((r) => setTimeout(r, 0))
   await wrapper.findAll("article")[0].trigger("click")
@@ -604,8 +614,8 @@ it("动作边界：已忽略不出更新按钮语义、独立二进制无卸载�
   wrapper.unmount()
 })
 
-describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
-  /** 可变快照：模拟引擎事件回流后的状态推进 */
+describe("CliToolsPane action feedback (nearby hints in the status badge slot)", () => {
+  /** Mutable snapshot: simulates state advancement after engine events flow back */
   function mutableSnapshot() {
     const base = entry()
     const snap = { tools: [base], seq: 1, running_actions: {} } as CliSnapshot
@@ -613,7 +623,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     return snap
   }
 
-  it("更新执行中：状态徽章位转 spinner（更新中…）、⟳ 禁用", async () => {
+  it("update in flight: the status badge slot becomes a spinner (updating…), ⟳ disabled", async () => {
     const snap = mutableSnapshot()
     snap.running_actions = { "npm:demo:demo": "update" }
     const store = useCliToolsStore()
@@ -628,7 +638,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("检查：徽章位转检测中，落地后回到结果徽章（无关引用变化不误判、无 toast）", async () => {
+  it("check: the badge slot shows checking, then returns to the result badge once landed (unrelated reference changes don't misfire; no toast)", async () => {
     const snap = mutableSnapshot()
     snap.tools[0].tool.checked_at_ms = 1_000
     snap.tools[0].tool.latest = "2.0.0"
@@ -641,20 +651,20 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 点卡片 ⟳：徽章位进入检测中
+    // Click the card ⟳: the badge slot enters checking
     await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
     expect(wrapper.text()).toContain(t("cli.checking"))
 
-    // 无关事件回流（checked_at/latest 均未变，仅引用变化）：仍检测中、不 toast
+    // An unrelated event flows back (checked_at/latest both unchanged, reference change only): still checking, no toast
     snap.seq = 2
     await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).toContain(t("cli.checking"))
     expect(toasts.items).toHaveLength(0)
 
-    // 结果落地（checked_at 刷新 + latest 变化）：回到结果徽章，检测中消失
+    // The result lands (checked_at refreshed + latest changed): back to the result badge, checking gone
     snap.seq = 3
     snap.tools[0].tool.checked_at_ms = 2_000
     snap.tools[0].tool.latest = "3.0.0"
@@ -666,7 +676,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("动作输出卡：执行中/失败可见，成功随 end 收起，失败可手动关闭", async () => {
+  it("action output card: visible while running/on failure, collapses on successful end, failures closable manually", async () => {
     mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -677,7 +687,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await wrapper.find("article").trigger("click")
     await flushPromises()
 
-    // 冷开回填不对称：成功过的留档不建卡（结局由徽章位呈现）
+    // Cold-open backfill asymmetry: an archived success creates no card (the outcome is presented by the badge slot)
     vi.mocked(api.cliActionLog).mockResolvedValue({
       kind: "update",
       running: false,
@@ -688,7 +698,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
 
-    // 实时事件：begin 重置 + 块追加 → 执行中可见
+    // Live events: begin resets + chunk appends → visible while running
     const emitLog = eventListeners.find((l) => l.event === "cli-action-log")?.handler
     expect(emitLog).toBeTruthy()
     const key = "npm:demo:demo"
@@ -699,12 +709,12 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     expect(wrapper.text()).toContain(t("cli.actionLogTitle"))
     expect(wrapper.text()).toContain("probe 1.2.3")
 
-    // 成功 end（ok=true）：卡收起，结果交给徽章位
+    // Successful end (ok=true): the card collapses, the result goes to the badge slot
     emitLog?.({ payload: { key, kind: "check", text: "", running: false, ok: true } })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain(t("cli.actionLogTitle"))
 
-    // 失败 end（ok=false）：卡长驻 + 失败标记；× 手动关闭
+    // Failed end (ok=false): the card persists + a failure mark; × closes it manually
     emitLog?.({ payload: { key, kind: "check", text: "", running: true, ok: null } })
     await new Promise((r) => setTimeout(r, 0))
     emitLog?.({ payload: { key, kind: "check", text: "boom output", running: true, ok: null } })
@@ -719,7 +729,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("帮助手册（v6 右栏折叠卡）：默认不出，点卡片头实时拉全文，再点收起", async () => {
+  it("help manual (v6 right-rail collapsible card): absent by default, clicking the header fetches the full text live, click again to collapse", async () => {
     mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -730,13 +740,13 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await wrapper.find("article").trigger("click")
     await flushPromises()
 
-    // 折叠卡头部在场（右栏），正文默认不渲染、不拉取
+    // The collapsible header is present (right rail); the body is not rendered or fetched by default
     const helpHeader = wrapper.findAll("button").find((b) => b.text().includes(t("cli.helpManual")))
     expect(helpHeader).toBeTruthy()
     expect(wrapper.text()).not.toContain("Usage: demo")
     expect(api.cliFetchHelp).not.toHaveBeenCalled()
 
-    // 点开卡片头 → 实时拉取全文
+    // Click the header open → fetch the full text live
     vi.mocked(api.cliFetchHelp).mockResolvedValue(
       "Usage: demo [options]\nCommands:\n  start    Start demo",
     )
@@ -747,7 +757,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     expect(wrapper.text()).toContain("Usage: demo [options]")
     expect(wrapper.text()).toContain("start    Start demo")
 
-    // 再点收起
+    // Click again to collapse
     await wrapper
       .findAll("button")
       .find((b) => b.text().includes(t("cli.helpManual")))
@@ -755,7 +765,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain("Usage: demo [options]")
 
-    // 失败态：面板内呈现不可用文案，不静默
+    // Failure state: the unavailable copy is shown inside the panel, not silently
     vi.mocked(api.cliFetchHelp).mockRejectedValue(new Error("no help"))
     await wrapper
       .findAll("button")
@@ -766,8 +776,8 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("fgrid 结构：短事实两列成对、可执行文件跨列收尾、行条件渲染不占格", async () => {
-    // 完整行：包名/来源/安装于/License/归因/备注/识别方式/仓库(有 repo)…
+  it("fgrid structure: short facts pair in two columns, the executable spans to finish, conditionally-rendered rows take no cell", async () => {
+    // Full rows: package/source/installed/License/attribution/note/recognized-via/repo (when present)…
     const wrapper = await mountWithTools([
       agentEntry({
         repo_url: undefined,
@@ -786,19 +796,19 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     const cells = grid.findAll(".fcell")
     expect(cells.length).toBeGreaterThanOrEqual(8)
     const labels = cells.map((c) => c.find("small").text())
-    // 首行两列成对：包名 | 来源（grid 自动配对，DOM 序即列序）
+    // First row pairs two columns: package | source (the grid pairs automatically; DOM order is column order)
     expect(labels[0]).toBe(t("cli.infoPackage"))
     expect(labels[1]).toBe(t("cli.infoSource"))
-    // 每格结构：small 标签 + fval 值（标签骑在值上方）
+    // Cell structure: small label + fval value (the label rides above the value)
     expect(cells[0].find(".fval").exists()).toBe(true)
     expect(cells[0].find(".fval").classes()).toContain("mono")
-    // 长值收尾：最后一格 = 可执行文件，且 .wide 跨两列
+    // Long value finishes: the last cell = executable, and .wide spans both columns
     const last = cells[cells.length - 1]
     expect(last.classes()).toContain("wide")
     expect(last.find("small").text()).toBe(t("cli.infoPath"))
-    // 版本不在信息块（页头已说，不重复）
+    // Version is not in the info block (the header already says it, no repeat)
     expect(labels).not.toContain(t("cli.infoVersion"))
-    // License 无值的条目：行不渲染（不占格）
+    // Entries without a License value: the row is not rendered (takes no cell)
     wrapper.unmount()
 
     const bare = await mountWithTools([entry({ tool: { license: undefined } })])
@@ -807,7 +817,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     bare.unmount()
   })
 
-  it("独立安装工具：自定义命令两格成对 + 文件事实成对，动作行出检查/更新", async () => {
+  it("standalone-installed tool: custom commands pair in two cells + file facts pair up; the action row shows check/update", async () => {
     const wrapper = await mountWithTools([
       entry({
         status: null,
@@ -827,14 +837,17 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     await wrapper.find("article").trigger("click")
     const cells = wrapper.find('[data-parity="detail-fgrid"]').findAll(".fcell")
     const labels = cells.map((c) => c.find("small").text())
-    // 仓库(提示)/检查命令/升级命令/文件大小/代码签名 都在场；
-    // 检查命令与升级命令各占一格（成对同排）
+    // Repo (hint)/check command/upgrade command/file size/code signing
+    // are all present; the check and upgrade commands each take one cell
+    // (paired in the same row)
     expect(labels).toContain(t("cli.infoCheckCmd"))
     expect(labels).toContain(t("cli.infoUpdateCmd"))
     expect(labels).toContain(t("cli.infoFileSize"))
     expect(labels).toContain(t("cli.infoCodeSigned"))
-    // 动作行：自配检查/升级命令 → 检查更新 + 更新都在；Finder 不在动作行
-    //（2026-09-29 频率归位对调——工具域收 ⋯ 菜单，canReveal 上报菜单可用性）
+    // Action row: self-configured check/upgrade commands → both
+    // check-for-updates and update are present; Finder is not in the
+    // action row (it lives in the ⋯ menu in the tools domain; canReveal
+    // reports the menu availability)
     const actionButtons = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
@@ -846,7 +859,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     wrapper.unmount()
   })
 
-  it("更新完成：徽章位回到已是最新（终态就近呈现，无 toast）", async () => {
+  it("update completes: the badge slot returns to up-to-date (terminal state presented nearby, no toast)", async () => {
     const snap = mutableSnapshot()
     const store = useCliToolsStore()
     await store.init()
@@ -856,7 +869,7 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 右键菜单「更新」→ 引擎完成（promise resolve）→ 事件回流翻终态徽章
+    // Context-menu "Update" → engine completes (promise resolves) → events flow back and flip the terminal badge
     await wrapper.find("article").trigger("contextmenu")
     await new Promise((r) => setTimeout(r, 0))
     const onAction = (popupNativeMenu as unknown as { lastAction: (id: string) => void }).lastAction
@@ -866,20 +879,20 @@ describe("CliToolsPane 动作反馈（状态徽章位就近提示）", () => {
     snap.seq = 2
     onAction("update")
     await flushPromises()
-    // mock 的 cli-event 是 300ms 真延迟，测试里手动重拉模拟事件回流后的取快照
+    // The mocked cli-event has a real 300ms delay; the test manually refetches to simulate the post-event snapshot
     await store.refresh()
     await new Promise((r) => setTimeout(r, 0))
     expect(api.cliRunAction).toHaveBeenCalledWith("npm:demo:demo", "update")
     expect(wrapper.text()).toContain(t("cli.statusLatest"))
     expect(wrapper.text()).not.toContain(t("cli.updating"))
-    expect(toasts.items).toHaveLength(0) // 成功路径就近呈现，不刷 toast
+    expect(toasts.items).toHaveLength(0) // the success path presents nearby, no toast
     wrapper.unmount()
   })
 })
 
-// ---------- Agent 语义并入工具域（2026-09-29 IA 收敛，折叠自 AgentsPane.spec） ----------
+// ---------- Agent semantics folded into the tools domain (collapsed from AgentsPane.spec) ----------
 
-/** 构造识别为 Agent 的条目（agent_confidence 有值 = 名录/人工识别命中） */
+/** Build an entry recognized as an Agent (agent_confidence present = roster/manual recognition hit) */
 function agentEntry(partial: EntryFixture = {}): CliEntry {
   const { tool, ...rest } = partial
   return entry({
@@ -901,8 +914,9 @@ function agentEntry(partial: EntryFixture = {}): CliEntry {
   })
 }
 
-/** 独立 pinia 挂载助手：每次全新 store（同测试内多次挂载共享 store 会让
- *  init() 早退、上一份快照残留）；attachTo 保证事件派发生效 */
+/** Standalone pinia mount helper: a fresh store each time (mounting twice
+ *  in one test sharing a store would make init() early-return and leak
+ *  the previous snapshot); attachTo makes event dispatch effective */
 async function mountWithTools(tools: CliEntry[], filter = "all") {
   setActivePinia(createPinia())
   vi.mocked(api.cliSnapshot).mockResolvedValue({ tools, seq: 1 } as CliSnapshot)
@@ -916,19 +930,20 @@ async function mountWithTools(tools: CliEntry[], filter = "all") {
   return wrapper
 }
 
-describe("详情反向索引（识别为 Agent 的工具详情专属）", () => {
-  it("归因到该 Agent 的工具成行（词边界感知匹配），行点击同 pane 落到工具详情", async () => {
+describe("detail reverse index (exclusive to details of tools recognized as Agents)", () => {
+  it("tools attributed to that Agent form rows (word-boundary matching); clicking a row lands on the tool detail in the same pane", async () => {
     const wrapper = await mountWithTools([
-      agentEntry(), // codex：详情主体
-      entry(), // demo：attribution "Claude Code"，与 codex 无词关系
+      agentEntry(), // codex: the detail subject
+      entry(), // demo: attribution "Claude Code", no word relation to codex
       entry({
         status: "up_to_date",
         tool: {
           key: "npm:chalk:chalk",
           name: "chalk",
           package: "chalk",
-          // 词边界感知的前缀匹配（2026-09-28 评审 P2-4）：品牌词开头命中。
-          // 旧"互含"形态 "OpenAI Codex" 已不再命中（见下方反向断言）
+          // Word-boundary-aware prefix matching: a leading brand word hits.
+          // The old mutual-containment form "OpenAI Codex" no longer hits
+          // (see the negative assertions below)
           attribution: { kind: "agent", agent: "Codex CLI" },
         },
       }),
@@ -936,21 +951,21 @@ describe("详情反向索引（识别为 Agent 的工具详情专属）", () => 
         tool: {
           key: "brew:gh:gh",
           name: "gh",
-          attribution: { kind: "agent", agent: "Codex" }, // 整词命中
+          attribution: { kind: "agent", agent: "Codex" }, // whole-word hit
         },
       }),
       entry({
         tool: {
           key: "npm:other:other",
           name: "other",
-          attribution: { kind: "agent", agent: "Claude Code" }, // 别家 Agent
+          attribution: { kind: "agent", agent: "Claude Code" }, // a different Agent
         },
       }),
       entry({
         tool: {
           key: "npm:brandless:brandless",
           name: "brandless",
-          // 非品牌词开头的上报名不认领（"code"⊄"Claude Code" 同构）
+          // A reported name not starting with the brand word isn't claimed (same shape as "code" ⊄ "Claude Code")
           attribution: { kind: "agent", agent: "OpenAI Codex" },
         },
       }),
@@ -958,14 +973,14 @@ describe("详情反向索引（识别为 Agent 的工具详情专属）", () => 
         tool: {
           key: "npm:mine:mine",
           name: "mine",
-          attribution: { kind: "manual" }, // 非上报归因，不进清单
+          attribution: { kind: "manual" }, // not an agent-reported attribution; stays out of the list
         },
       }),
     ])
-    await wrapper.find("article").trigger("click") // codex 详情
+    await wrapper.find("article").trigger("click") // codex detail
     expect(wrapper.text()).toContain(t("cli.installedByAgent"))
 
-    // 反向索引行：gh + chalk（Codex / Codex CLI 命中），无其余
+    // Reverse-index rows: gh + chalk (Codex / Codex CLI hits), nothing else
     const section = wrapper.findAll("h3").find((h) => h.text() === t("cli.installedByAgent"))
     expect(section).toBeTruthy()
     const list = section?.element.parentElement
@@ -975,7 +990,7 @@ describe("详情反向索引（识别为 Agent 的工具详情专属）", () => 
     expect(list?.textContent).not.toContain("brandless")
     expect(list?.textContent).not.toContain("mine")
 
-    // 行点击 → 同 pane 直达该工具详情（无跨域：detail-change 跟随目标）
+    // Row click → straight to that tool's detail in the same pane (no cross-domain hop: detail-change follows the target)
     await wrapper.find('button[title="chalk"]').trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     const ctx = wrapper.emitted("detail-change")?.at(-1)?.[0] as { name: string }
@@ -983,14 +998,14 @@ describe("详情反向索引（识别为 Agent 的工具详情专属）", () => 
     wrapper.unmount()
   })
 
-  it("普通工具详情不渲染反向索引块", async () => {
+  it("regular tool details don't render the reverse-index block", async () => {
     const wrapper = await mountWithTools([entry()])
     await wrapper.find("article").trigger("click")
     expect(wrapper.text()).not.toContain(t("cli.installedByAgent"))
     wrapper.unmount()
   })
 
-  it("反向索引空态：诚实陈述「暂无安装记录」，不出引导语", async () => {
+  it('reverse-index empty state: an honest "no install records yet", no guidance copy', async () => {
     const wrapper = await mountWithTools([
       agentEntry(),
       entry({ tool: { attribution: { kind: "agent", agent: "Claude Code" } } }),
@@ -1001,30 +1016,30 @@ describe("详情反向索引（识别为 Agent 的工具详情专属）", () => 
   })
 })
 
-describe("归因链接（同域跳转到归因 Agent 的详情）", () => {
-  it("归因到识别名录中的 Agent：卡片归因行可点，点击打开该 Agent 详情", async () => {
+describe("attribution links (same-domain jump to the attributed Agent's detail)", () => {
+  it("attributed to an Agent in the recognition roster: the card's attribution row is clickable and opens that Agent's detail", async () => {
     const wrapper = await mountWithTools([
-      agentEntry(), // codex：名录在册
+      agentEntry(), // codex: on the roster
       entry({
         tool: {
           key: "brew:gh:gh",
           name: "gh",
-          attribution: { kind: "agent", agent: "Codex" }, // 在册 → 链接
+          attribution: { kind: "agent", agent: "Codex" }, // on the roster → link
         },
       }),
     ])
     const ghCard = wrapper.findAll("article").find((a) => a.text().includes("gh"))
     const link = ghCard?.findAll("button").find((b) => b.text() === "Codex 装的")
     expect(link).toBeTruthy()
-    await link?.trigger("click") // .stop：不触发卡片自身的进详情
+    await link?.trigger("click") // .stop: doesn't trigger the card's own detail-open
     await new Promise((r) => setTimeout(r, 0))
     const ctx = wrapper.emitted("detail-change")?.at(-1)?.[0] as { name: string }
     expect(ctx.name).toBe("codex")
     wrapper.unmount()
   })
 
-  it("归因的 Agent 不在识别名录：纯文本不出链接（跳不到的链接是死链接）", async () => {
-    const wrapper = await mountWithTools([entry()]) // demo：attribution "Claude Code" 无在册条目
+  it("attributed Agent not in the recognition roster: plain text, no link (a link that leads nowhere is a dead link)", async () => {
+    const wrapper = await mountWithTools([entry()]) // demo: attribution "Claude Code" has no roster entry
     const card = wrapper.find("article")
     const btn = Array.from(card.element.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "Claude Code 装的",
@@ -1033,7 +1048,7 @@ describe("归因链接（同域跳转到归因 Agent 的详情）", () => {
     wrapper.unmount()
   })
 
-  it("详情信息表归因行保留修正 sheet 入口，↗ 链接跳该 Agent 详情", async () => {
+  it("the detail info-table attribution row keeps the fix-sheet entry; the ↗ link jumps to that Agent's detail", async () => {
     const wrapper = await mountWithTools([
       agentEntry(),
       entry({
@@ -1049,11 +1064,11 @@ describe("归因链接（同域跳转到归因 Agent 的详情）", () => {
       .find((a) => a.text().includes("gh"))
       ?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
-    // 修正 sheet 入口原样在场
+    // The fix-sheet entry is still present
     expect(
       wrapper.findAll("button").find((b) => b.attributes("title") === t("cli.attribEditHint")),
     ).toBeTruthy()
-    // ↗ 同域跳转
+    // ↗ same-domain jump
     const jump = wrapper
       .findAll("a")
       .find((a) => a.attributes("title") === t("cli.attribViewAgent"))
@@ -1066,15 +1081,15 @@ describe("归因链接（同域跳转到归因 Agent 的详情）", () => {
   })
 })
 
-describe("侧栏与名录落位入口（openAgentDetail / openToolDetail）", () => {
-  it("openAgentDetail：按名字打开识别出的 Agent 详情；名录没有的名字静默不动", async () => {
+describe("sidebar and roster landing entries (openAgentDetail / openToolDetail)", () => {
+  it("openAgentDetail: opens the recognized Agent's detail by name; names absent from the roster silently do nothing", async () => {
     const wrapper = await mountWithTools([agentEntry(), entry()])
     const vm = wrapper.vm as unknown as { openAgentDetail: (name: string) => Promise<void> }
     await vm.openAgentDetail("codex")
     await new Promise((r) => setTimeout(r, 0))
     const ctx = wrapper.emitted("detail-change")?.at(-1)?.[0] as { name: string }
     expect(ctx.name).toBe("codex")
-    // 名录里没有的名字：不改变任何状态
+    // A name not in the roster: no state changes
     const count = wrapper.emitted("detail-change")?.length ?? 0
     await vm.openAgentDetail("不存在的名字")
     await new Promise((r) => setTimeout(r, 0))
@@ -1082,16 +1097,16 @@ describe("侧栏与名录落位入口（openAgentDetail / openToolDetail）", ()
     wrapper.unmount()
   })
 
-  it("openToolDetail：详情态直达目标详情（详情→详情），同键幂等空操作", async () => {
+  it("openToolDetail: in detail state, goes straight to the target detail (detail→detail); the same key is an idempotent no-op", async () => {
     const wrapper = await mountWithTools([agentEntry(), entry()])
-    await wrapper.find("article").trigger("click") // 打开 codex 详情
+    await wrapper.find("article").trigger("click") // open the codex detail
     expect(wrapper.text()).toContain(t("cli.infoSource"))
     const vm = wrapper.vm as unknown as { openToolDetail: (key: string) => Promise<void> }
     await vm.openToolDetail("npm:demo:demo")
     await new Promise((r) => setTimeout(r, 0))
     const ctx = wrapper.emitted("detail-change")?.at(-1)?.[0] as { name: string }
     expect(ctx.name).toBe("demo")
-    // 同键直达是幂等空操作
+    // Going straight to the same key is an idempotent no-op
     await vm.openToolDetail("npm:demo:demo")
     const ctx2 = wrapper.emitted("detail-change")?.at(-1)?.[0] as { name: string }
     expect(ctx2.name).toBe("demo")
@@ -1099,14 +1114,14 @@ describe("侧栏与名录落位入口（openAgentDetail / openToolDetail）", ()
   })
 })
 
-describe("工具详情增强行（registry 元数据与文件事实）", () => {
+describe("tool detail enhanced rows (registry metadata and file facts)", () => {
   async function openDetailWith(tool: Partial<CliTool>) {
     const wrapper = await mountWithTools([agentEntry({ tool })])
     await wrapper.find("article").trigger("click")
     return wrapper
   }
 
-  it("简介/License/文件大小/代码签名：有值渲染、无值不占行", async () => {
+  it("description/License/file size/code signing: rendered when present, absent values take no row", async () => {
     const full = await openDetailWith({
       description: "OpenAI 的编程 Agent 命令行",
       license: "Apache-2.0",
@@ -1122,7 +1137,7 @@ describe("工具详情增强行（registry 元数据与文件事实）", () => {
     expect(full.text()).toContain(t("cli.codeSigned"))
     full.unmount()
 
-    // 空值：全部不渲染（不留"未知"占位行）
+    // Empty values: none render (no "unknown" placeholder rows)
     const bare = await openDetailWith({})
     expect(bare.text()).not.toContain(t("cli.infoLicense"))
     expect(bare.text()).not.toContain(t("cli.infoFileSize"))
@@ -1130,25 +1145,25 @@ describe("工具详情增强行（registry 元数据与文件事实）", () => {
     bare.unmount()
   })
 
-  it("代码签名双态：未签名=警告点+文字（None 不渲染）", async () => {
+  it("code-signing dual state: unsigned = warning dot + text (None doesn't render)", async () => {
     const unsigned = await openDetailWith({ code_signed: false, file_size: 1024 })
     expect(unsigned.text()).toContain(t("cli.codeUnsigned"))
     expect(unsigned.text()).not.toContain(t("cli.codeSigned"))
-    // v6 fgrid：着色在 .fval 值容器上（色点 + 文字同格）
+    // v6 fgrid: the coloring sits on the .fval value container (dot + text in the same cell)
     const cell = unsigned
       .findAll(".fcell")
       .find((c) => c.find("small").text() === t("cli.infoCodeSigned"))
     expect(cell?.find(".fval").classes()).toContain("text-status-warning-deep")
     unsigned.unmount()
 
-    // code_signed 未探得（undefined）：行不渲染，大小照常
+    // code_signed undetermined (undefined): the row doesn't render; the size shows as usual
     const unknownSign = await openDetailWith({ file_size: 2048 })
     expect(unknownSign.text()).not.toContain(t("cli.infoCodeSigned"))
     expect(unknownSign.text()).toContain("2 KB")
     unknownSign.unmount()
   })
 
-  it("文件大小格式化：KB/MB/GB 递进", async () => {
+  it("file size formatting: KB/MB/GB progression", async () => {
     const w = await openDetailWith({ file_size: 512 * 1024 * 1024 })
     expect(w.text()).toContain("512 MB")
     w.unmount()
@@ -1158,8 +1173,8 @@ describe("工具详情增强行（registry 元数据与文件事实）", () => {
   })
 })
 
-describe("Agent 识别的人工兜底（右键菜单 → cli_set_user kind）", () => {
-  it("未标记时给两个方向；标记后只给恢复自动识别", async () => {
+describe("manual fallback for Agent recognition (context menu → cli_set_user kind)", () => {
+  it("unmarked offers both directions; marked offers only restore-auto-detection", async () => {
     const wrapper = await mountWithTools([agentEntry()])
     await wrapper.find("article").trigger("contextmenu")
     await new Promise((r) => setTimeout(r, 0))
@@ -1180,7 +1195,7 @@ describe("Agent 识别的人工兜底（右键菜单 → cli_set_user kind）", 
     wrapper.unmount()
   })
 
-  it("已人工标记（kind 有值）→ 菜单只出恢复自动识别，点击走 clear_kind", async () => {
+  it("manually marked (kind present) → the menu shows only restore-auto-detection; clicking goes through clear_kind", async () => {
     const wrapper = await mountWithTools([agentEntry({ kind: "tool" })])
     await wrapper.find("article").trigger("contextmenu")
     await new Promise((r) => setTimeout(r, 0))
@@ -1201,17 +1216,17 @@ describe("Agent 识别的人工兜底（右键菜单 → cli_set_user kind）", 
   })
 })
 
-describe("Finder 频率归位对调（2026-09-29：工具域收 ⋯ 菜单）", () => {
-  it("动作行无 Finder；expose 的 revealSelected 供 TitleBar ⋯ 菜单调用（revealInFinder 携二进制路径）", async () => {
+describe("Finder frequency swap (the tools domain keeps it in the ⋯ menu)", () => {
+  it("no Finder in the action row; the exposed revealSelected serves the TitleBar ⋯ menu (revealInFinder carries the binary path)", async () => {
     const wrapper = await mountWithTools([entry()])
     await wrapper.find("article").trigger("click")
-    // 动作行不再有 Finder（对调：项目域进动作行、工具域收菜单）
+    // The action row no longer has Finder (the swap: the projects domain gets the action row, the tools domain the menu)
     const actionButtons = wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
       .map((b) => b.text().trim())
     expect(actionButtons).not.toContain(t("cli.revealInFinder"))
-    // ⋯ 菜单路径：App 经 onCliDetailAction("reveal") 调 expose 方法
+    // ⋯ menu path: App calls the exposed method via onCliDetailAction("reveal")
     const vm = wrapper.vm as unknown as { revealSelected: () => void }
     vm.revealSelected()
     await flushPromises()
@@ -1220,27 +1235,27 @@ describe("Finder 频率归位对调（2026-09-29：工具域收 ⋯ 菜单）", 
   })
 })
 
-describe("详情态 ⋯ 菜单的 Agent 标记（2026-09-28 评审 P1-2）", () => {
+describe("Agent marking in the detail-state ⋯ menu", () => {
   function wrapperCtx(wrapper: ReturnType<typeof mount>) {
     return wrapper.emitted("detail-change")?.at(-1)?.[0] as { agentState: string }
   }
 
-  it("detail-change 携带 agentState 三态：none / auto / manual（TitleBar ⋯ 菜单据此出项）", async () => {
-    // auto：名录识别、无人工标记
+  it("detail-change carries the three agentState values: none / auto / manual (the TitleBar ⋯ menu keys off it)", async () => {
+    // auto: roster recognition, no manual mark
     const auto = await mountWithTools([agentEntry()])
     await auto.find("article").trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapperCtx(auto).agentState).toBe("auto")
     auto.unmount()
 
-    // none：无识别、无标记
+    // none: no recognition, no mark
     const none = await mountWithTools([entry({ tool: { agent_confidence: undefined } })])
     await none.find("article").trigger("click")
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapperCtx(none).agentState).toBe("none")
     none.unmount()
 
-    // manual：人工标记在场（kind 有值即 manual，无论方向）
+    // manual: a manual mark is present (any kind value means manual, regardless of direction)
     const manual = await mountWithTools([agentEntry({ kind: "agent" })])
     await manual.find("article").trigger("click")
     await new Promise((r) => setTimeout(r, 0))
@@ -1248,7 +1263,7 @@ describe("详情态 ⋯ 菜单的 Agent 标记（2026-09-28 评审 P1-2）", () 
     manual.unmount()
   })
 
-  it("暴露的详情标记方法走同一写入口（kind / clear_kind）", async () => {
+  it("exposed detail marking methods share the same write entry (kind / clear_kind)", async () => {
     const wrapper = await mountWithTools([agentEntry()])
     await wrapper.find("article").trigger("click")
     const vm = wrapper.vm as unknown as {
@@ -1269,10 +1284,11 @@ describe("详情态 ⋯ 菜单的 Agent 标记（2026-09-28 评审 P1-2）", () 
   })
 })
 
-describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
-  it("agent_confidence 有值渲染对应文案；None 不渲染（未知留尊严）", async () => {
-    // 识别只剩 manual（人工标记）/ known（内置名录）两态——依赖嗅探已按
-    // 2026-09-29 裁定删除，引擎不再产出 sniffed
+describe("recognized-via info row", () => {
+  it("agent_confidence renders the matching copy when present; None doesn't render (leave the unknown its dignity)", async () => {
+    // Recognition has only two states left — manual (manual mark) / known
+    // (built-in roster); dependency sniffing is gone and the engine no
+    // longer emits sniffed
     for (const [confidence, label] of [
       ["manual", t("cli.agentConfManual")],
       ["known", t("cli.agentConfKnown")],
@@ -1284,7 +1300,7 @@ describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
       wrapper.unmount()
     }
 
-    // None：不渲染（未知留尊严）
+    // None: doesn't render (leave the unknown its dignity)
     const bare = await mountWithTools([entry({ tool: { agent_confidence: undefined } })])
     await bare.find("article").trigger("click")
     expect(bare.text()).not.toContain(t("cli.infoAgentConfidence"))
@@ -1292,9 +1308,9 @@ describe("识别方式信息行（2026-09-28 评审 P2-6）", () => {
   })
 })
 
-describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
-  it("登录态三态：true=绿点已登录、false=灰点未登录、undefined 不渲染", async () => {
-    // true：绿点 + 已登录（色点+文字，同代码签名行语言）
+describe("Agent metadata (login state and MCP mounts)", () => {
+  it("login state three values: true = green dot signed in, false = gray dot signed out, undefined doesn't render", async () => {
+    // true: green dot + signed in (dot + text, same language as the code-signing row)
     const signedIn = await mountWithTools([agentEntry({ tool: { login_state: true } })])
     await signedIn.find("article").trigger("click")
     expect(signedIn.text()).toContain(t("cli.infoLoginState"))
@@ -1305,7 +1321,7 @@ describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
     expect(cellTrue?.find(".fval").classes()).toContain("text-status-running-deep")
     signedIn.unmount()
 
-    // false：灰点 + 未登录
+    // false: gray dot + signed out
     const signedOut = await mountWithTools([agentEntry({ tool: { login_state: false } })])
     await signedOut.find("article").trigger("click")
     expect(signedOut.text()).toContain(t("cli.loggedOut"))
@@ -1315,14 +1331,14 @@ describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
     expect(cellFalse?.find(".fval").classes()).toContain("text-ink-muted")
     signedOut.unmount()
 
-    // undefined（未适配/配置文件缺失）：行不渲染（未知留尊严）
+    // undefined (not adapted / config file missing): the row doesn't render (leave the unknown its dignity)
     const unknown = await mountWithTools([agentEntry({ tool: { login_state: undefined } })])
     await unknown.find("article").trigger("click")
     expect(unknown.text()).not.toContain(t("cli.infoLoginState"))
     unknown.unmount()
   })
 
-  it("MCP 挂载三态：名单渲染（noterm 行带徽标）/ 空名单诚实空态 / undefined 不渲染", async () => {
+  it("MCP mounts three values: a list renders (noterm row gets a badge) / an empty list gets an honest empty state / undefined doesn't render", async () => {
     const mounted = await mountWithTools([agentEntry({ tool: { mcp_servers: ["exa", "noterm"] } })])
     await mounted.find("article").trigger("click")
     const section = mounted.findAll("h3").find((h) => h.text() === t("cli.mcpMounts"))
@@ -1330,30 +1346,30 @@ describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
     const container = section?.element.nextElementSibling as HTMLElement | undefined
     const rows = Array.from(container?.children ?? [])
     expect(rows).toHaveLength(2)
-    // noterm 徽标只落在 noterm 行（自举通道：名单含 noterm = 已接入）
+    // The noterm badge lands only on the noterm row (bootstrap channel: a list containing noterm = wired in)
     const notermRow = rows.find((r) => r.textContent?.includes("noterm"))
     expect(notermRow?.textContent).toContain(t("cli.mcpNoterm"))
     const exaRow = rows.find((r) => r.textContent?.includes("exa"))
     expect(exaRow?.textContent).not.toContain(t("cli.mcpNoterm"))
-    // 行首图标真实渲染（模板引用未导入的组件会静默渲染为空——AGENTS.md 已知坑）
+    // Row-leading icons actually render (a template-referenced but unimported component silently renders empty — known pitfall in AGENTS.md)
     expect(rows.every((r) => r.querySelector("svg") !== null)).toBe(true)
     mounted.unmount()
 
-    // Some([])：区块渲染 + 诚实空态（读了配置、没有挂载）
+    // Some([]): the block renders + an honest empty state (config was read, nothing mounted)
     const empty = await mountWithTools([agentEntry({ tool: { mcp_servers: [] } })])
     await empty.find("article").trigger("click")
     expect(empty.text()).toContain(t("cli.mcpMounts"))
     expect(empty.text()).toContain(t("cli.mcpEmpty"))
     empty.unmount()
 
-    // undefined（未适配/无配置文件）：区块不渲染
+    // undefined (not adapted / no config file): the block doesn't render
     const none = await mountWithTools([agentEntry({ tool: { mcp_servers: undefined } })])
     await none.find("article").trigger("click")
     expect(none.text()).not.toContain(t("cli.mcpMounts"))
     none.unmount()
   })
 
-  it("非 Agent 工具不渲染登录态行与 MCP 区块（即使字段有值）", async () => {
+  it("non-Agent tools don't render the login-state row or the MCP block (even when the fields have values)", async () => {
     const plain = await mountWithTools([
       entry({
         tool: {
@@ -1372,7 +1388,7 @@ describe("Agent 元数据（登录态与 MCP 挂载，P1 循环 A）", () => {
   })
 })
 
-describe("侧栏工具域的 Agents 筛选项", () => {
+describe("Agents filter item in the sidebar tools domain", () => {
   function mountSidebar(props: Record<string, unknown>) {
     return mount(ProjectSidebar, {
       props: {
@@ -1387,17 +1403,17 @@ describe("侧栏工具域的 Agents 筛选项", () => {
     })
   }
 
-  it("Agents 筛选项：计数渲染；选中态随 toolsFilter；点击 emit selectTools（可再点取消）", async () => {
+  it("Agents filter item: count renders; active state follows toolsFilter; clicking emits selectTools (click again to toggle off)", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "all" })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.find('[data-nav-key="tool:agents"] .nav-count').text()).toBe("3")
     expect(wrapper.text()).toContain(t("cli.navAgents"))
-    // 非激活态
+    // Inactive state
     expect(wrapper.find('[data-nav-key="tool:agents"]').classes()).not.toContain("is-active")
-    // 非激活态点击 → selectTools("agents")（形式同「可更新」）
+    // Clicking while inactive → selectTools("agents") (same form as "Updatable")
     await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
     expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("agents")
-    // 模拟 App 应用筛选回流：激活态出现，再点取消回 "all"（筛选项通用交互）
+    // Simulate App applying the filter flowing back: the active state appears; click again to toggle off back to "all" (standard filter-item interaction)
     await wrapper.setProps({ toolsFilter: "agents" })
     expect(wrapper.find('[data-nav-key="tool:agents"]').classes()).toContain("is-active")
     await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
@@ -1405,19 +1421,19 @@ describe("侧栏工具域的 Agents 筛选项", () => {
     wrapper.unmount()
   })
 
-  it("AI 安装位已由 Agents 取代：旧键与旧条目不在场；键盘导航键序含 tool:agents", async () => {
+  it("Agents replaced the AI-installed slot: old keys and old entries are absent; the keyboard-navigation key order includes tool:agents", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 0 })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain("AI 安装")
     expect(wrapper.find('[data-nav-key="tool:ai"]').exists()).toBe(false)
     expect(wrapper.find('[data-nav-key^="agent:"]').exists()).toBe(false)
-    // 键序含 Agents 筛选项（游标不断链）
+    // The key order includes the Agents filter item (cursor chain unbroken)
     expect(wrapper.find('[data-nav-key="tool:agents"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })
 
-describe("侧栏高亮唯一性（游标与选中项不双高亮，2026-09-30 真机事故回归）", () => {
+describe("sidebar highlight uniqueness (cursor and selected item never both highlighted; regression for a real-machine incident)", () => {
   function mountSidebar(props: Record<string, unknown>) {
     return mount(ProjectSidebar, {
       props: {
@@ -1432,7 +1448,7 @@ describe("侧栏高亮唯一性（游标与选中项不双高亮，2026-09-30 �
     })
   }
 
-  /** 任意时刻高亮条目（is-active ∪ is-cursor）的 nav 键集合 */
+  /** Nav keys of the highlighted entries (is-active ∪ is-cursor) at any moment */
   function highlightedKeys(wrapper: ReturnType<typeof mount>): string[] {
     return wrapper
       .findAll(".nav-item")
@@ -1440,36 +1456,36 @@ describe("侧栏高亮唯一性（游标与选中项不双高亮，2026-09-30 �
       .map((n) => n.attributes("data-nav-key") ?? "")
   }
 
-  it("再点取消（toggle-off）后游标随选择结果落位：不残留第二高亮", async () => {
+  it("after toggle-off the cursor lands on the selection result: no leftover second highlight", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "agents" })
     await new Promise((r) => setTimeout(r, 0))
-    // 点已选中的 Agents = 取消 → 选择回「全部工具」
+    // Clicking the already-selected Agents = toggle off → selection returns to "All tools"
     await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
     expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("all")
-    // App 回流 toolsFilter="all" 后：高亮只有一条，落在选择项上
+    // After App flows toolsFilter="all" back: exactly one highlight, on the selected item
     await wrapper.setProps({ toolsFilter: "all" })
     expect(highlightedKeys(wrapper)).toEqual(["tool:all"])
     wrapper.unmount()
   })
 
-  it("恢复性聚焦打回非选中条目（toggle-off 后 focusin Agents）不拖走游标", async () => {
+  it("restorative focus landing on a non-selected item (focusin on Agents after toggle-off) doesn't drag the cursor away", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "all" })
     await new Promise((r) => setTimeout(r, 0))
-    // 模拟窗口再激活：restoreRegionFocus 把焦点打回最后点过的 Agents 按钮
+    // Simulate window reactivation: restoreRegionFocus returns focus to the last-clicked Agents button
     const agents = wrapper.find('[data-nav-key="tool:agents"]').element as HTMLElement
     agents.focus()
     await wrapper.find('[data-nav-key="tool:agents"]').trigger("focusin")
-    // Agents 不是选中项 → 游标回落选中项，仍只有一条高亮
+    // Agents isn't the selected item → the cursor falls back to the selection; still exactly one highlight
     expect(highlightedKeys(wrapper)).toEqual(["tool:all"])
     wrapper.unmount()
   })
 
-  it("键盘导航不断链：toggle-off 后方向键从选中项继续漫游并即时激活", async () => {
+  it("keyboard navigation keeps the chain: after toggle-off, arrows keep roaming from the selected item and apply immediately", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 3, toolsFilter: "agents" })
     await new Promise((r) => setTimeout(r, 0))
     await wrapper.find('[data-nav-key="tool:agents"]').trigger("click")
     await wrapper.setProps({ toolsFilter: "all" })
-    // 方向键：游标从「全部工具」下移一位并即时应用筛选（Finder 惯例）
+    // Arrow key: the cursor moves down one from "All tools" and applies the filter immediately (Finder convention)
     await wrapper.find("nav").trigger("keydown", { key: "ArrowDown" })
     expect(wrapper.emitted("selectTools")?.at(-1)?.[0]).toBe("updatable")
     await wrapper.setProps({ toolsFilter: "updatable" })
@@ -1478,15 +1494,15 @@ describe("侧栏高亮唯一性（游标与选中项不双高亮，2026-09-30 �
   })
 })
 
-describe("被项目使用（Tools×Projects 依赖索引）", () => {
-  /** 打开指定名字工具的详情（卡片形态） */
+describe("used by projects (Tools×Projects dependency index)", () => {
+  /** Open the detail of the tool with the given name (card form) */
   async function openTool(wrapper: Awaited<ReturnType<typeof mount>>, name: string) {
     const card = wrapper.findAll("article").find((a) => a.text().includes(name))
-    if (!card) throw new Error(`找不到工具卡片 ${name}`)
+    if (!card) throw new Error(`tool card not found: ${name}`)
     await card.trigger("click")
   }
 
-  it("有值渲染项目行（图标+项目名），点击 emit open-project 携带稳定 id + 展示名", async () => {
+  it("values render project rows (icon + project name); clicking emits open-project with the stable id + display name", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry({
@@ -1519,7 +1535,7 @@ describe("被项目使用（Tools×Projects 依赖索引）", () => {
     wrapper.unmount()
   })
 
-  it("None 与空数组都不渲染区块（没有项目使用 = 无事可说，不出空态不出引导语）", async () => {
+  it("None and empty arrays both skip the block (no projects using it = nothing to say; no empty state, no guidance copy)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [
         entry({
@@ -1548,7 +1564,7 @@ describe("被项目使用（Tools×Projects 依赖索引）", () => {
   })
 })
 
-describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
+describe("standalone tool removal (Trash semantics)", () => {
   function standaloneEntry(partial: EntryFixture = {}): CliEntry {
     return entry({
       status: null,
@@ -1565,15 +1581,15 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     })
   }
 
-  it("detail-change 携带 canRemove：独立无包语义可删，brew/无路径/有包名不可删", async () => {
-    // 独立工具 → 可删（⋯ 菜单据此出「删除工具…」）
+  it("detail-change carries canRemove: standalone without package semantics is removable; brew / no path / with a package name are not", async () => {
+    // Standalone tool → removable (the ⋯ menu shows "Remove Tool…" based on this)
     const w = await mountWithTools([standaloneEntry()])
     await w.find("article").trigger("click")
     const ctx = w.emitted("detail-change")?.at(-1)?.[0]
     expect(ctx).toMatchObject({ canRemove: true, canUninstall: false })
     w.unmount()
 
-    // brew：有包管理器归属 → 不可删（走卸载）
+    // brew: owned by a package manager → not removable (goes through uninstall)
     const brew = await mountWithTools([entry()])
     await brew.find("article").trigger("click")
     expect(brew.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({
@@ -1582,7 +1598,7 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     })
     brew.unmount()
 
-    // 无路径（pending 存根形态）/ 有包名（包语义在身）→ 均不可删
+    // No path (pending stub form) / with a package name (package semantics) → neither is removable
     const noPath = await mountWithTools([standaloneEntry({ tool: { path: "" } })])
     await noPath.find("article").trigger("click")
     expect(noPath.emitted("detail-change")?.at(-1)?.[0]).toMatchObject({ canRemove: false })
@@ -1593,14 +1609,14 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     withPkg.unmount()
   })
 
-  it("两步确认：expose 触发 → 原生 ask（warning 图标=可恢复）→ 确认走 cli_run_action(remove)", async () => {
+  it("two-step confirmation: expose trigger → native ask (warning icon = recoverable) → confirm goes through cli_run_action(remove)", async () => {
     const wrapper = await mountWithTools([standaloneEntry()])
     await wrapper.find("article").trigger("click")
     vi.mocked(ask).mockResolvedValueOnce(true)
     wrapper.vm.confirmRemoveSelected()
     await flushPromises()
     await Promise.resolve()
-    // 图标区分场景：废纸篓可恢复=warning（卸载是 error）
+    // The icon distinguishes the scenario: recoverable via Trash = warning (uninstall is error)
     expect(ask).toHaveBeenLastCalledWith(
       t("cli.removeBody"),
       expect.objectContaining({
@@ -1613,7 +1629,7 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     wrapper.unmount()
   })
 
-  it("资格不符不弹确认；取消确认不执行", async () => {
+  it("ineligible shows no confirmation; cancelled confirmation executes nothing", async () => {
     const wrapper = await mountWithTools([entry()]) // brew + package
     await wrapper.find("article").trigger("click")
     vi.mocked(ask).mockClear()
@@ -1623,7 +1639,7 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
     expect(api.cliRunAction).not.toHaveBeenCalled()
     wrapper.unmount()
 
-    // 独立工具：取消路径不打命令
+    // Standalone tool: the cancel path runs no command
     const w2 = await mountWithTools([standaloneEntry()])
     await w2.find("article").trigger("click")
     vi.mocked(ask).mockResolvedValueOnce(false)
@@ -1634,8 +1650,8 @@ describe("独立工具删除（P1 循环 C，废纸篓语义）", () => {
   })
 })
 
-describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
-  /** standalone 条目底版（repo 绑定态由用例覆写；无源不可查是绑定前常态） */
+describe("update-source verification loop (verify on bind)", () => {
+  /** Standalone entry base (the repo-binding state is overwritten per case; no source to check is the norm before binding) */
   function repoEntry(partial: EntryFixture = {}): CliEntry {
     return entry({
       status: null,
@@ -1652,10 +1668,10 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     })
   }
 
-  it("仓库绑定保存后自动触发单工具检查（携带身份键）", async () => {
+  it("saving a repo binding auto-triggers a single-tool check (carrying the identity key)", async () => {
     const wrapper = await mountWithTools([repoEntry()])
     await wrapper.find("article").trigger("click")
-    // 无仓库 → 仓库格出添加入口（即点即编）
+    // No repo → the repo field shows the add entry (click-to-edit)
     const hint = wrapper.findAll("button").find((b) => b.text() === t("cli.repoHint"))
     expect(hint).toBeTruthy()
     await hint?.trigger("click")
@@ -1666,12 +1682,12 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     expect(api.cliSetUser).toHaveBeenCalledWith("bin:tman:/Users/x/.local/bin", {
       repo_url: "github.com/any/tman",
     })
-    // 绑定即验证：自动一次单工具检查（force 语义在壳层，此处只见调用形状）
+    // Verify on bind: one automatic single-tool check (the force semantics live in the shell; only the call shape is visible here)
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("bin:tman:/Users/x/.local/bin")
     wrapper.unmount()
   })
 
-  it("仓库形状不合格：toast 拦截，不写不查", async () => {
+  it("malformed repo shape: intercepted with a toast; nothing written, nothing checked", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [repoEntry()], seq: 1 } as CliSnapshot)
     const store = useCliToolsStore()
     await store.init()
@@ -1694,7 +1710,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     wrapper.unmount()
   })
 
-  it("副文案条件渲染：绑定且未检查在场；查到（已是最新/有新版本）与未绑定不在场", async () => {
+  it("secondary-copy conditional rendering: present when bound and not checked; absent when found (up to date / update available) or unbound", async () => {
     const bound = await mountWithTools([
       repoEntry({ status: "not_checked", checkable: true, repo_url: "github.com/any/tman" }),
     ])
@@ -1702,7 +1718,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     expect(bound.text()).toContain(t("cli.repoNoResult"))
     bound.unmount()
 
-    // 查到了（已是最新）→ 绑定有效，副文案退场
+    // Found (up to date) → the binding works; the secondary copy exits
     const landed = await mountWithTools([
       repoEntry({
         status: "up_to_date",
@@ -1715,19 +1731,21 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     expect(landed.text()).not.toContain(t("cli.repoNoResult"))
     landed.unmount()
 
-    // 未绑定（无仓库值的独立工具）→ 副文案不在场
+    // Unbound (standalone tool with no repo value) → the secondary copy is absent
     const unbound = await mountWithTools([repoEntry()])
     await unbound.find("article").trigger("click")
     expect(unbound.text()).not.toContain(t("cli.repoNoResult"))
     unbound.unmount()
   })
 
-  it("绑定时恰有检查在跑：验证排队，当前检查落地后补发（P2-2）", async () => {
-    // 单工具检查是全局单槽（checkingKey）：A 的手动检查在跑时保存 B 的
-    // 仓库绑定——验证必须排队等 A 落地后补发，不能被在跑的检查吞掉
-    //（吞掉即"绑定保存了却没验证"的静默漏洞）
-    const a = entry() // npm:demo:demo，checkable → 手动检查可发起
-    const b = repoEntry() // standalone 无源 → 仓库行可绑定
+  it("a check happens to be running when binding: the verification queues and re-dispatches after the current check lands", async () => {
+    // The single-tool check is a global single slot (checkingKey): saving
+    // B's repo binding while A's manual check is running — the
+    // verification must queue and re-dispatch after A lands, never get
+    // swallowed by the running check (swallowing it is the silent hole of
+    // "binding saved but never verified")
+    const a = entry() // npm:demo:demo, checkable → a manual check can start
+    const b = repoEntry() // standalone with no source → the repo row is bindable
     const snap = { tools: [a, b], seq: 1, running_actions: {} } as CliSnapshot
     vi.mocked(api.cliSnapshot).mockImplementation(async () => structuredClone(snap) as CliSnapshot)
     const store = useCliToolsStore()
@@ -1738,13 +1756,13 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // A 的手动检查（卡片 ⟳）：在跑、不落地
+    // A's manual check (card ⟳): running, not landing
     await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
     expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("npm:demo:demo")
 
-    // 检查未落地时保存 B 的仓库绑定：绑定落库，验证排队（尚未补发）
+    // Save B's repo binding while the check hasn't landed: the binding persists, the verification queues (not yet re-dispatched)
     const bCard = wrapper.findAll("article")[1]
     await bCard.trigger("click")
     await wrapper
@@ -1760,7 +1778,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     })
     expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
 
-    // A 的检查落地（checked_at 刷新）→ 排队的 B 绑定验证补发
+    // A's check lands (checked_at refreshed) → B's queued binding verification re-dispatches
     snap.seq = 2
     snap.tools[0].tool.checked_at_ms = 1_234
     await store.refresh()
@@ -1770,7 +1788,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     wrapper.unmount()
   })
 
-  it("失败反馈分路：校验失败静默（副文案唯一反馈）、手动失败 toast（P2-3）", async () => {
+  it("failure feedback split: verification failures stay silent (the secondary copy is the only feedback); manual failures toast", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({
       tools: [entry(), repoEntry()],
       seq: 1,
@@ -1785,14 +1803,16 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
 
-    // 手动检查失败：error toast 保留（点检查必须有可见反馈）
+    // Manual check failure: the error toast stays (clicking check must have visible feedback)
     await wrapper.find('[title="检查更新"]').trigger("click")
     await flushPromises()
     expect(toasts.items).toHaveLength(1)
     expect(toasts.items[0].kind).toBe("error")
 
-    // 绑定校验路径失败：不 toast——校验是探索性的，失败是合法结果，
-    // error toast 与仓库格副文案并出就是双重信号打架
+    // Binding-verification path failure: no toast — verification is
+    // exploratory and failure is a legitimate outcome; an error toast
+    // alongside the repo field's secondary copy would be two signals
+    // fighting
     await wrapper.findAll("article")[1].trigger("click")
     await wrapper
       .findAll("button")
@@ -1803,12 +1823,12 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
     await input.trigger("keydown.enter")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledTimes(2)
-    // 校验失败不再加 toast（仍只有手动那条）
+    // The verification failure adds no toast (still only the manual one)
     expect(toasts.items).toHaveLength(1)
     wrapper.unmount()
   })
 
-  it("15s 兜底熄火分路：手动超时 toast、校验超时静默（P2-3）", async () => {
+  it("15s fallback-stop split: manual timeout toasts, verification timeout stays silent", async () => {
     vi.useFakeTimers()
     try {
       const snap = {
@@ -1829,14 +1849,14 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
       })
       await flushPromises()
 
-      // 手动检查不落地：15s 兜底熄火 + error toast
+      // The manual check doesn't land: 15s fallback stop + error toast
       await wrapper.find('[title="检查更新"]').trigger("click")
       await flushPromises()
       vi.advanceTimersByTime(15_000)
       await flushPromises()
       expect(pushSpy).toHaveBeenCalledWith(t("cli.checkFailed"), "error")
 
-      // 绑定校验同样不落地：兜底熄火但静默（副文案是唯一反馈）
+      // The binding verification likewise doesn't land: the fallback stops it but silently (the secondary copy is the only feedback)
       pushSpy.mockClear()
       await wrapper.findAll("article")[1].trigger("click")
       await flushPromises()
@@ -1860,7 +1880,7 @@ describe("更新来源校验闭环（P1 循环 C，绑定即验证）", () => {
   })
 })
 
-describe("版本历史时间线（v6 .tl 形态）", () => {
+describe("version history timeline (v6 .tl form)", () => {
   const DAYS = 20
   const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()
   const history = [
@@ -1886,31 +1906,31 @@ describe("版本历史时间线（v6 .tl 形态）", () => {
     return wrapper
   }
 
-  /** 时间线行的标记 span（按文案收窄） */
+  /** The mark spans of a timeline row (narrowed by copy) */
   function tagSpans(wrapper: Awaited<ReturnType<typeof mount>>, text: string) {
     return wrapper.findAll("span").filter((s) => s.text() === text)
   }
 
-  it("有值渲染：版本号 + 相对时间 + 标记（首位≠当前=最新 accent、当前安装版=中性）", async () => {
+  it("renders when present: version + relative time + mark (first slot ≠ current = latest in accent; installed version = neutral)", async () => {
     const wrapper = await mountHistoryDetail({ version: "2.97.0", version_history: history })
     expect(wrapper.text()).toContain(t("cli.versionHistory"))
     expect(wrapper.text()).toContain("2.98.0")
-    // 相对时间（muted 文案，relDate 的天级措辞）
+    // Relative time (muted copy; relDate's day-level wording)
     expect(wrapper.text()).toContain(t("cli.relDaysAgo", { n: DAYS }))
-    // 标记各恰好一枚：最新（首位且 ≠ 当前安装 2.97.0）、当前安装（2.97.0 行）
+    // Exactly one of each mark: latest (first slot and ≠ installed 2.97.0), current install (the 2.97.0 row)
     const latest = tagSpans(wrapper, t("cli.tlLatest"))
     const current = tagSpans(wrapper, t("cli.tlCurrent"))
     expect(latest).toHaveLength(1)
     expect(current).toHaveLength(1)
-    // 顺序：最新（更新）在当前安装（更旧）之前——时间线按发布时间倒序
+    // Order: latest (newer) before current install (older) — the timeline is in reverse release-time order
     expect(
       latest[0].element.compareDocumentPosition(current[0].element) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    // 色点配方（v6 mockup）：最新 = accent、当前安装 = 运行绿
+    // Dot recipe (v6 mockup): latest = accent, current install = running green
     const dotOf = (el: HTMLElement) => {
       const dot = el.parentElement?.parentElement?.querySelector("span")
-      expect(dot, "时间线行里找不到色点").toBeTruthy()
+      expect(dot, "no color dot found in the timeline row").toBeTruthy()
       return dot as HTMLElement
     }
     expect(dotOf(latest[0].element).className).toContain("bg-accent")
@@ -1918,21 +1938,21 @@ describe("版本历史时间线（v6 .tl 形态）", () => {
     wrapper.unmount()
   })
 
-  it("已是最新（首位即当前版）：只标「当前安装」，不重复出「最新」", async () => {
+  it('up to date (first slot is the current version): only "current install" is marked, no duplicate "latest"', async () => {
     const wrapper = await mountHistoryDetail({ version: "2.98.0", version_history: history })
     expect(tagSpans(wrapper, t("cli.tlCurrent"))).toHaveLength(1)
     expect(tagSpans(wrapper, t("cli.tlLatest"))).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it("当前版不在最近条目里：只有「最新」，当前安装标记缺席（诚实）", async () => {
+  it('current version not among recent entries: only "latest"; the current-install mark is absent (honest)', async () => {
     const wrapper = await mountHistoryDetail({ version: "1.0.0", version_history: history })
     expect(tagSpans(wrapper, t("cli.tlLatest"))).toHaveLength(1)
     expect(tagSpans(wrapper, t("cli.tlCurrent"))).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it("None 与空数组不渲染区块（brew/git 源无逐版时间——诚实降级）", async () => {
+  it("None and empty arrays skip the block (brew/git sources have no per-version times — honest degradation)", async () => {
     const none = await mountHistoryDetail({ version_history: undefined })
     expect(none.text()).not.toContain(t("cli.versionHistory"))
     none.unmount()
@@ -1942,14 +1962,14 @@ describe("版本历史时间线（v6 .tl 形态）", () => {
   })
 })
 
-// ---------- 0.9.1 ②「全部更新」条（行为权威：迭代规划 §三 §四） ----------
+// ---------- The "Update all" bar ----------
 
-describe("Update all 条（0.9.1 ②）", () => {
-  /** 三只可更新工具（demo/aa/bb），快照可变以模拟引擎事件回流 */
+describe("Update all bar", () => {
+  /** Three updatable tools (demo/aa/bb); the snapshot is mutable to simulate engine events flowing back */
   function updatableSnap() {
     const snap = {
       tools: [
-        entry(), // npm:demo:demo demo 1.0.0 → 2.0.0（homebrew）
+        entry(), // npm:demo:demo demo 1.0.0 → 2.0.0 (homebrew)
         entry({
           tool: {
             key: "npm:a:a",
@@ -1980,13 +2000,13 @@ describe("Update all 条（0.9.1 ②）", () => {
 
   const bar = (wrapper: ReturnType<typeof mount>) => wrapper.find('[data-parity="update-bar"]')
 
-  /** 待命条里的「全部更新」主按钮 */
+  /** The standby bar's "Update all" primary button */
   const runButton = (wrapper: ReturnType<typeof mount>) =>
     bar(wrapper)
       .findAll("button")
       .find((b) => b.text().includes(t("cli.updateAllButton")))
 
-  /** 挂载（默认「可更新」视图——2026-10-13 作用域裁定后条只在此类视图出场） */
+  /** Mount (defaults to the "updatable" view — the bar only appears in such views) */
   async function mountCard(filter = "updatable") {
     const store = useCliToolsStore()
     await store.init()
@@ -1998,7 +2018,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     return wrapper
   }
 
-  it("待命态：视图内 ≥2 可更新才出现（N 个工具有更新 + 名单 + accent 主按钮）；1 个不打扰", async () => {
+  it("standby: appears with ≥2 updatable in view (N tools with updates + name list + accent primary button); a single one doesn't disturb", async () => {
     const snap = updatableSnap()
     const wrapper = await mountCard()
     expect(bar(wrapper).exists()).toBe(true)
@@ -2006,7 +2026,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     expect(wrapper.text()).toContain("demo, aa, bb")
     expect(runButton(wrapper)?.classes()).toContain("bg-accent")
 
-    // 只剩一只可更新：整条不出现（单工具就地 ↓ 即可）
+    // Only one updatable left: the whole bar disappears (a single tool just gets its inline ↓)
     snap.tools = [snap.tools[0]]
     snap.seq = 2
     await useCliToolsStore().refresh()
@@ -2015,10 +2035,11 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("作用域（2026-10-13 二次裁定）：all / src:<tag> 视图不出条，updatable / agents 出条且批量集随视图", async () => {
+  it("scope: all / src:<tag> views show no bar; updatable / agents show it and the batch set follows the view", async () => {
     const snap = updatableSnap()
-    // demo / aa 识别为名录 Agent、bb 保持普通工具：agents 视图批量=2（阈值按视图内计数），
-    // updatable 视图批量=3
+    // demo / aa recognized as roster Agents, bb stays a regular tool: the
+    // agents-view batch = 2 (the threshold counts within the view), the
+    // updatable-view batch = 3
     snap.tools[0].tool.agent_confidence = "known"
     snap.tools[1].tool.agent_confidence = "known"
     const store = useCliToolsStore()
@@ -2028,24 +2049,24 @@ describe("Update all 条（0.9.1 ②）", () => {
       attachTo: document.body,
     })
     await new Promise((r) => setTimeout(r, 0))
-    // all 视图：哪怕全量可更新集 3 只也不出条
+    // The all view: no bar even with the full updatable set of 3
     expect(bar(wrapper).exists()).toBe(false)
-    // src:npm 来源视图：不出条
+    // The src:npm source view: no bar
     await wrapper.setProps({ filter: "src:npm" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(false)
-    // updatable 视图：出条，批量=视图内全部可更新（3）
+    // The updatable view: bar appears, batch = all updatable in view (3)
     await wrapper.setProps({ filter: "updatable" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(true)
     expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 3 }))
-    // agents 视图：出条，批量=视图内（识别为 Agent）的可更新条目（demo/aa 共 2）
+    // The agents view: bar appears, batch = the updatable entries (recognized as Agents) in view (demo/aa, 2 total)
     await wrapper.setProps({ filter: "agents" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(true)
     expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 2 }))
     expect(wrapper.text()).toContain("demo, aa")
-    // 确认标题随视图内集合（N=2，不含视图外的 bb）——原生 ask 的参数断言
+    // The confirmation title follows the in-view set (N=2, excluding the out-of-view bb) — parameter assertions on the native ask
     vi.mocked(ask).mockResolvedValueOnce(false)
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
@@ -2056,7 +2077,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("搜索态收起条（瞬态语境），清空搜索恢复", async () => {
+  it("search state collapses the bar (transient context); clearing the search restores it", async () => {
     updatableSnap()
     const wrapper = await mountCard()
     expect(bar(wrapper).exists()).toBe(true)
@@ -2069,7 +2090,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("原生风险确认（精简单段正文）：取消不执行；确认后串行推进（前一个落地才发下一个），批内行内按钮同步 busy", async () => {
+  it("native risk confirmation (trimmed single-paragraph body): cancel executes nothing; after confirming, advances serially (the next fires only after the previous lands), and the batch's inline row buttons go busy in sync", async () => {
     const snap = updatableSnap()
     const toasts = useToastsStore()
     const order: string[] = []
@@ -2080,7 +2101,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     })
     const wrapper = await mountCard()
 
-    // 待命 → 「全部更新」→ 原生 ask（精简单段正文 + 标题带视图内 N）
+    // Standby → "Update all" → native ask (trimmed single-paragraph body + title with the in-view N)
     vi.mocked(ask).mockResolvedValueOnce(false)
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
@@ -2092,10 +2113,10 @@ describe("Update all 条（0.9.1 ②）", () => {
         cancelLabel: t("common.cancel"),
       }),
     )
-    // 取消：不发起任何动作
+    // Cancelled: no action is fired
     expect(api.cliRunAction).not.toHaveBeenCalled()
 
-    // 再开、确认（ask true）→ 运行态；demo 在途时只发过第一个（串行），aa/bb 行内按钮 busy
+    // Reopen and confirm (ask true) → running state; while demo is in flight only the first has fired (serial); aa/bb inline buttons busy
     vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
@@ -2105,7 +2126,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     const aaUpdateBtn = aaCard?.findAll(".control-btn")[0]
     expect((aaUpdateBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(true)
 
-    // demo 落地（引擎回填版本 + 前端刷新）→ 才发 aa → bb；全部走完进结果态
+    // demo lands (engine backfills versions + front-end refresh) → only then aa → bb; after all finish, the result state
     snap.tools[0].tool.version = "2.0.0"
     snap.tools[0].tool.latest = "2.0.0"
     snap.tools[0].status = "up_to_date"
@@ -2119,7 +2140,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     releaseDemo()
     await flushPromises()
     expect(order).toEqual(["npm:demo:demo", "npm:a:a", "npm:b:b"])
-    // 结果行常驻：成功聚合 from → to（动作前后 store 版本）；成功零 toast
+    // The result row persists: successes aggregate from → to (store versions before/after the action); success gets zero toasts
     expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
     expect(wrapper.text()).toContain("demo 1.0.0 → 2.0.0")
     expect(wrapper.text()).toContain("aa 1.0.0 → 1.1.0")
@@ -2128,7 +2149,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("部分失败：结果行聚合失败者与原因、不 toast；失败者保持原版本、行内 ↓ 可重试", async () => {
+  it("partial failure: the result row aggregates the failures and reasons, no toast; the failed keep their old versions and their inline ↓ retries", async () => {
     const snap = updatableSnap()
     const toasts = useToastsStore()
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
@@ -2156,14 +2177,14 @@ describe("Update all 条（0.9.1 ②）", () => {
       }),
     )
     expect(toasts.items).toHaveLength(0)
-    // 失败者（aa）保持原版本：行内更新钮仍在且可用（失败就地可挽回）
+    // The failed one (aa) keeps its old version: the inline update button is still there and enabled (failures are recoverable in place)
     const aaCard = wrapper.findAll("article").find((a) => a.text().includes("aa"))
     const aaBtn = aaCard?.findAll(".control-btn")[0]
     expect((aaBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(false)
     wrapper.unmount()
   })
 
-  it("结果行让位：下一轮新可更新集（≥2）出现时重置回待命", async () => {
+  it("the result row yields: resets to standby when the next round's new updatable set (≥2) appears", async () => {
     const snap = updatableSnap()
     vi.mocked(api.cliRunAction).mockImplementation(async () => {
       for (const tool of snap.tools) {
@@ -2177,8 +2198,9 @@ describe("Update all 条（0.9.1 ②）", () => {
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
-    // 下一轮：aa 又有新版本 + 清单来了新工具 cc（上一批没处理过的集 ≥2）
-    // → 结果行让位，待命条回来
+    // Next round: aa gets a new version + a new tool cc arrives (a set ≥2
+    // the previous batch never processed) → the result row yields and the
+    // standby bar returns
     snap.tools[1].status = "update_available"
     snap.tools[1].tool.latest = "1.2.0"
     snap.tools.push(
@@ -2202,7 +2224,7 @@ describe("Update all 条（0.9.1 ②）", () => {
     wrapper.unmount()
   })
 
-  it("失败遗留不让位（结果行刚说过的事不原地再说一遍）", async () => {
+  it("failed leftovers don't trigger yielding (the result row doesn't repeat what it just said in place)", async () => {
     const snap = updatableSnap()
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
       if (key !== "npm:demo:demo") throw new Error("安装脚本退出 1")
@@ -2215,14 +2237,14 @@ describe("Update all 条（0.9.1 ②）", () => {
     vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
-    // 批后剩余可更新集 = aa/bb 两只失败遗留（≥2 但全是失败者）→ 待命条不出
+    // The post-batch updatable set = the two failed leftovers aa/bb (≥2 but all failures) → no standby bar
     expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
     expect(wrapper.text()).toContain("2 个未成功")
     expect(runButton(wrapper)).toBeUndefined()
     wrapper.unmount()
   })
 
-  it("切走视图只隐藏不丢状态：结果态切回来还在（让位只随清单内容不随视图切换）", async () => {
+  it("switching views only hides without losing state: the result state is still there when switching back (yielding follows list content only, not view switches)", async () => {
     const snap = updatableSnap()
     vi.mocked(api.cliRunAction).mockImplementation(async () => {
       for (const tool of snap.tools) {
@@ -2236,11 +2258,11 @@ describe("Update all 条（0.9.1 ②）", () => {
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
     expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
-    // 切到 all 视图：条隐藏（all 不出场）但状态保留
+    // Switch to the all view: the bar hides (all never shows it) but the state is kept
     await wrapper.setProps({ filter: "all" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(false)
-    // 切回 updatable：结果态原样还在（未因视图切换被重置）
+    // Switch back to updatable: the result state is intact (not reset by the view switch)
     await wrapper.setProps({ filter: "updatable" })
     await new Promise((r) => setTimeout(r, 0))
     expect(bar(wrapper).exists()).toBe(true)
@@ -2249,10 +2271,10 @@ describe("Update all 条（0.9.1 ②）", () => {
   })
 })
 
-// ---------- 0.9.1 ④ 缺失态（cli_missing：配置在、命令行程序不在） ----------
+// ---------- Missing state (cli_missing: config present, CLI binary gone) ----------
 
-describe("缺失态（0.9.1 ④）", () => {
-  /** 名录 Agent 的缺失条目：家目录配置还在（login/MCP 照探）、本体不在 */
+describe("Missing state", () => {
+  /** A missing entry for a roster Agent: home-directory config still there (login/MCP still probed), the binary gone */
   function missingEntry(partial: EntryFixture = {}): CliEntry {
     return entry({
       tool: {
@@ -2267,25 +2289,25 @@ describe("缺失态（0.9.1 ④）", () => {
         cli_missing: true,
         attribution: { kind: "unknown" },
       },
-      status: "update_available", // 证明缺失徽标顶替版本四态
+      status: "update_available", // proves the missing badge replaces the four version states
       ...partial,
     })
   }
 
-  it("卡片行：warn 徽标 + 人话副行（允许折行）+ 动作按钮整组隐藏 + 版本不带更新箭头", async () => {
+  it("card row: warn badge + plain-language subline (wrapping allowed) + the whole action-button group hidden + version without the update arrow", async () => {
     const wrapper = await mountWithTools([missingEntry()])
     const card = wrapper.find("article")
     expect(card.text()).toContain(t("cli.missingBadge"))
     expect(card.text()).toContain(t("cli.missingNote"))
     expect(card.findAll(".control-btn")).toHaveLength(0)
     expect(card.text()).not.toContain("→")
-    // warn 语言走 warning token（色点 + warning-deep 文字）
+    // The warn language uses the warning tokens (dot + warning-deep text)
     const badge = card.findAll("span").find((s) => s.text() === t("cli.missingBadge"))
     expect(badge?.classes().join(" ")).toContain("text-status-warning-deep")
     wrapper.unmount()
   })
 
-  it("列表行：徽标顶替状态、副行说明、版本列纯版本（无更新箭头）", async () => {
+  it("list row: the badge replaces the status, the subline explains, the version column is version-only (no update arrow)", async () => {
     vi.mocked(api.cliSnapshot).mockResolvedValue({ tools: [missingEntry()], seq: 1 } as CliSnapshot)
     const store = useCliToolsStore()
     await store.init()
@@ -2300,9 +2322,10 @@ describe("缺失态（0.9.1 ④）", () => {
     wrapper.unmount()
   })
 
-  it("缺失条目不进批量：一只正常 + 一只缺失不凑数（条不出）；两正常 + 缺失 = 待命计数 2", async () => {
-    // 条只在「可更新」视图出场（2026-10-13 作用域裁定）——缺失条目 status 为
-    // update_available 会进视图，但 cli_missing 挡在批量资格外
+  it("missing entries stay out of the batch: one normal + one missing doesn't add up (no bar); two normal + missing = standby count 2", async () => {
+    // The bar only appears in "updatable" views — a missing entry with
+    // status update_available enters the view, but cli_missing keeps it
+    // out of batch eligibility
     const w1 = await mountWithTools([entry(), missingEntry()], "updatable")
     expect(w1.find('[data-parity="update-bar"]').exists()).toBe(false)
     w1.unmount()
@@ -2331,7 +2354,7 @@ describe("缺失态（0.9.1 ④）", () => {
     w2.unmount()
   })
 
-  it("详情：照常可开，login/MCP 照展，动作行隐藏，缺带来说明；语境无卸载/删除", async () => {
+  it("detail: opens as usual, login/MCP still shown, action row hidden, the missing explanation present; context has no uninstall/remove", async () => {
     const wrapper = await mountWithTools([missingEntry()])
     await wrapper.find("article").trigger("click")
     await new Promise((r) => setTimeout(r, 0))
@@ -2339,7 +2362,7 @@ describe("缺失态（0.9.1 ④）", () => {
     expect(wrapper.text()).toContain(t("cli.mcpMounts"))
     expect(wrapper.text()).toContain(t("cli.missingBadge"))
     expect(wrapper.text()).toContain(t("cli.missingNote"))
-    // 状态胶囊被缺失徽标顶替；动作行（更新/检查更新）整组不出
+    // The status pill is replaced by the missing badge; the action row (update/check) doesn't appear at all
     expect(wrapper.text()).not.toContain(t("cli.statusUpdate"))
     const actions = wrapper.find('[data-parity="detail-actions"]')
     expect(actions.findAll("button")).toHaveLength(0)
@@ -2348,7 +2371,7 @@ describe("缺失态（0.9.1 ④）", () => {
     wrapper.unmount()
   })
 
-  it("右键菜单：无检查/更新/卸载项（置顶/忽略等记录级动作照常）", async () => {
+  it("context menu: no check/update/uninstall items (record-level actions like pin/ignore still there)", async () => {
     const wrapper = await mountWithTools([missingEntry()])
     await wrapper.find("article").trigger("contextmenu")
     await new Promise((r) => setTimeout(r, 0))

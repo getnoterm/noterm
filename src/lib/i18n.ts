@@ -4,9 +4,11 @@ import { ref } from "vue"
 import type { FailReason, ServiceState, ServiceStatus } from "@/lib/types"
 
 /**
- * 轻量 i18n：无框架依赖的字典 + 响应式 locale。
- * zh 为权威键集（MessageKey 由 zh 推导），en 缺键/多键在编译期即报错。
- * 切换语言经 set_locale 命令同步给 Rust（托盘菜单文案跟随）。
+ * Lightweight i18n: framework-free dictionaries + a reactive locale.
+ * zh is the authoritative key set (MessageKey is derived from zh); missing
+ * or extra keys in en fail at compile time.
+ * Switching the language syncs to Rust via the set_locale command (tray
+ * menu copy follows).
  */
 export type Locale = "zh" | "en"
 
@@ -17,12 +19,12 @@ function stored(): Locale {
     const v = localStorage.getItem(STORAGE_KEY)
     if (v === "en" || v === "zh") return v
   } catch {
-    /* 存储不可用（隐私模式等）——回退默认 */
+    /* Storage unavailable (private mode, etc.) — fall back to the default */
   }
   return "zh"
 }
 
-/** 当前语言（模板/computed 中经 t() 读取即建立响应式依赖） */
+/** Current language (reading via t() in templates/computeds establishes the reactive dependency) */
 export const locale = ref<Locale>(stored())
 
 const zh = {
@@ -323,7 +325,7 @@ const zh = {
     languageFt: "NoTerm 的窗口和菜单将使用此语言。",
     terminal: "终端",
     terminalFt: "在终端中打开服务时使用。会自动检测已安装的终端。",
-    // ---------- 网络（0.9.2，文案对齐 docs/design/settings-native.html 原型） ----------
+    // ---------- Network (copy aligned with the docs/design/settings-native.html prototype) ----------
     proxy: "代理",
     mode: "模式",
     proxyAuto: "自动",
@@ -367,7 +369,7 @@ const zh = {
     noteKeepOld: "{n} 个运行中的服务在重启前仍使用旧的代理设置。",
     restartN: "重启 {n} 个服务",
     restartingN: "正在重启 {n} 个服务…",
-    // ---------- MCP 与集成 ----------
+    // ---------- MCP & integration ----------
     mcpInfo: "MCP 信息",
     port: "端口",
     accessToken: "访问令牌",
@@ -401,7 +403,7 @@ const zh = {
     pathRequired: "请填写项目路径",
     commandRequired: "请填写启动命令",
     urlFormat: "访问入口需以 http:// 或 https:// 开头",
-    // 引擎命令层错误码（CmdError.code；display 文案随界面语言）
+    // Engine command-layer error codes (CmdError.code; display copy follows the UI language)
     projectNotFound: "项目不存在：{detail}",
     projectExists: "项目 id 已存在：{detail}",
     alreadyRunning: "服务已在运行",
@@ -411,7 +413,7 @@ const zh = {
     ioError: "IO 错误：{detail}",
     configError: "配置解析错误：{detail}",
     internal: "{detail}",
-    // CLI 执行域（engine CliRunError / 壳层 CmdError）
+    // CLI execution domain (engine CliRunError / shell CmdError)
     toolNotFound: "工具不存在，可能已被卸载",
     toolNoBinary: "该工具没有可执行文件路径",
     helpUnavailable: "无法获取帮助输出（工具可能不支持 --help，或启动了交互界面）",
@@ -439,14 +441,14 @@ const zh = {
     openTerminalTimeout: "打开终端超时",
     openTerminalFailed: "打开终端失败：{detail}",
   },
-  // 网络病因码（engine CliRunError.hint → 追加在错误文案后）
+  // Network cause codes (engine CliRunError.hint → appended after the error copy)
   errorHints: {
     githubRateLimit:
       "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，可在 设置 → 网络 中配置代理",
     dnsHijack: "网络疑似被劫持（目标网站地址被指向了本机）——可在 设置 → 网络 中配置代理后重试",
     resolveFailed: "网址解析失败——检查网络是否连通，或到 设置 → 网络 配置代理后重试",
   },
-  // 服务失败归因码（引擎 FailReason → 前端文案；码表见 types.rs）
+  // Service failure attribution codes (engine FailReason → frontend copy; code table in types.rs)
   failReason: {
     portInUse: "端口已被其他程序占用，可能有另一个实例在运行",
     missingDependency: "缺少依赖包，尝试重新安装依赖（如 npm install）",
@@ -610,7 +612,7 @@ const zh = {
     versionHistory: "版本历史",
     tlCurrent: "当前安装",
     tlLatest: "最新",
-    // 0.9.1 ②「全部更新」条（行为权威：迭代规划 §三 §四；成功零 toast，结果行接棒）
+    // "Update all" row (behavior authority: iteration plan §3/§4; zero toasts on success — the results row takes over)
     updateAllCount: "{n} 个工具有更新：",
     updateAllRunning: "正在更新 {name}…（{i}/{n}）",
     updateAllDoneLead: "已更新 {n} 个：",
@@ -622,7 +624,7 @@ const zh = {
     updateAllConfirmTitle: "全部更新 {n} 个工具？",
     updateAllConfirmBody:
       "更新会替换工具本体，正在运行的会话不受影响；个别工具可能失败，失败的保持原版本，可单独重试。",
-    // 0.9.1 ④ 缺失态（cli_missing）：配置在、命令行程序不在
+    // Missing state (cli_missing): config present, command-line binary gone
     missingBadge: "CLI 未找到",
     missingNote: "设置与登录态还在，命令行程序不在了；重装后自动恢复",
   },
@@ -632,7 +634,7 @@ export type MessageKey = {
   [K in keyof typeof zh]: `${K & string}.${keyof (typeof zh)[K] & string}`
 }[keyof typeof zh]
 
-/** en 与 zh 键集强制一致（缺键/多键编译期报错） */
+/** en is forced to match the zh key set exactly (missing/extra keys fail at compile time) */
 const en: Record<MessageKey, string> = {
   "common.cancel": "Cancel",
   "common.close": "Close",
@@ -1211,10 +1213,12 @@ const en: Record<MessageKey, string> = {
 
 const DICTS: Record<Locale, Record<string, string>> = { zh: flatten(zh), en }
 
-/** 测试辅助：扁平化后的 zh/en 字典（键集一致性另由 en 的类型标注在编译期保证） */
+/** Test helper: the flattened zh/en dictionaries (key-set consistency is
+ *  separately guaranteed at compile time by en's type annotation) */
 export const __dicts = DICTS
 
-/** 嵌套字典 → "a.b.c" 扁平表（zh 仅供键推导与扁平化，en 直接写成扁平表） */
+/** Nested dict → flat "a.b.c" table (zh exists only for key derivation and
+ *  flattening; en is written as a flat table directly) */
 function flatten(node: Record<string, unknown>, prefix = ""): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(node)) {
@@ -1225,7 +1229,8 @@ function flatten(node: Record<string, unknown>, prefix = ""): Record<string, str
   return out
 }
 
-/** 字典翻译；{name} 形式参数插值。键类型由 zh 字典推导，拼错编译期报错 */
+/** Dictionary translation; {name}-style parameter interpolation. Key types
+ *  are derived from the zh dict — typos fail at compile time */
 export function t(key: MessageKey, params?: Record<string, string | number>): string {
   let text = DICTS[locale.value][key] ?? key
   if (params) {
@@ -1236,12 +1241,12 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   return text
 }
 
-/** 人话状态文案（对应 Rust ServiceStatus::human_label 的本地化版本） */
+/** Human-readable status copy (localized counterpart of Rust ServiceStatus::human_label) */
 export function statusLabel(status: ServiceStatus): string {
   return t(`status.${status}`)
 }
 
-/** 归因码 → i18n 键段（引擎 snake_case → 词典 camelCase） */
+/** Attribution code → i18n key segment (engine snake_case → dictionary camelCase) */
 const FAIL_REASON_KEY: Record<
   Exclude<FailReason, { crash_loop: { attempts: number } }>,
   | "portInUse"
@@ -1263,8 +1268,10 @@ const FAIL_REASON_KEY: Record<
   repeated_exit: "repeatedExit",
 }
 
-/** 失败归因的人话文案：按 fail_reason 码本地化，技术细节（exit code /
- *  OS 错误原文）按语言习惯以括号缀尾。无码时回落原始 message（旧快照兼容） */
+/** Human-readable copy for failure attribution: localized by fail_reason
+ *  code, with technical details (exit code / raw OS error) appended in
+ *  parentheses per language convention. Falls back to the raw message when
+ *  the code is absent (old-snapshot compatibility) */
 export function failReasonText(
   state: Pick<ServiceState, "fail_reason" | "message">,
   opts?: { withDetail?: boolean },
@@ -1279,13 +1286,15 @@ export function failReasonText(
   return locale.value === "en" ? `${text} (${detail})` : `${text}（${detail}）`
 }
 
-/** 命令层错误（CmdError {code, detail, hint}）→ 人话：按 errors.<code> 本地化，
- * 未知码/旧字符串原样回落（日志通道与技术细节不做翻译）；hint 是网络病因码，
- * 按 errorHints.<code> 本地化后追加在文案尾部 */
+/** Command-layer error (CmdError {code, detail, hint}) → human-readable
+ *  text: localized via errors.<code>, with unknown codes / legacy strings
+ *  passed through as-is (the log channel and technical details stay
+ *  untranslated); hint is a network cause code, localized via
+ *  errorHints.<code> and appended after the copy */
 export function tError(e: unknown): string {
   if (e && typeof e === "object" && "code" in e) {
     const { code, detail, hint } = e as { code: string; detail?: string; hint?: string }
-    // 引擎码是 snake_case，词典键是 camelCase，此处转换
+    // Engine codes are snake_case, dictionary keys are camelCase — convert here
     const camel = code.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
     const key = `errors.${camel}`
     let base: string
@@ -1309,50 +1318,56 @@ export function tError(e: unknown): string {
   return typeof e === "string" ? e : String(e)
 }
 
-/** set_locale 同步封装：非 Tauri 环境（单测/浏览器直开）静默失败 */
+/** set_locale sync wrapper: fails silently outside Tauri (unit tests /
+ *  direct browser open) */
 function syncLocaleToRust(next: Locale): void {
   try {
     invoke("set_locale", { locale: next }).catch(() => {})
   } catch {
-    /* invoke 同步抛错（__TAURI_INTERNALS__ 缺失） */
+    /* invoke throws synchronously (__TAURI_INTERNALS__ missing) */
   }
 }
 
-/** 跨窗口广播封装：主/设置两个 webview 是隔离的 JS 上下文，语言切换必须
- *  经事件互相跟随（localStorage 同源共享只管下次启动，事件管即时性）；
- *  非 Tauri 环境静默失败 */
+/** Cross-window broadcast wrapper: the main and settings webviews are
+ *  isolated JS contexts, so language switches must follow each other via
+ *  events (shared same-origin localStorage only covers the next launch;
+ *  events cover immediacy); fails silently outside Tauri */
 function broadcastLocale(next: Locale): void {
   try {
     void emit("locale-changed", next).catch(() => {})
   } catch {
-    /* __TAURI_INTERNALS__ 缺失（emit 同步抛错） */
+    /* __TAURI_INTERNALS__ missing (emit throws synchronously) */
   }
 }
 
-/** 就地生效（持久化 + 响应式更新），不带副作用——跨窗口跟随的接收端用它，
- *  避免事件回环（本窗口 setLocale 广播 → 对面收到只 apply 不再广播） */
+/** Apply in place (persist + reactive update), no side effects — used by
+ *  the receiving end of cross-window following to avoid event loops (this
+ *  window's setLocale broadcasts → the other side only applies, never
+ *  re-broadcasts) */
 function applyLocale(next: Locale): void {
   locale.value = next
   try {
     localStorage.setItem(STORAGE_KEY, next)
   } catch {
-    /* 存储不可用 */
+    /* Storage unavailable */
   }
 }
 
-/** 切换语言：本地持久化 + 同步 Rust（托盘菜单文案）+ 广播所有窗口；
- *  非 Tauri 环境静默失败 */
+/** Switch the language: persist locally + sync to Rust (tray menu copy) +
+ *  broadcast to all windows; fails silently outside Tauri */
 export function setLocale(next: Locale): void {
   applyLocale(next)
   syncLocaleToRust(next)
   broadcastLocale(next)
 }
 
-/** 应用启动时的语言对账 + 跨窗口跟随订阅。权威源是 Rust 侧持久化的
- *  locale 文件（菜单栏/托盘同一来源）：启动读回对齐，localStorage 只是
- *  首绘缓存、分叉时以后端为准并回写——此前是前端反向推给 Rust，两个
- *  权威各说各话，界面与菜单语言会永久分叉（2026-10-11 实录）。
- *  非 Tauri 环境维持 localStorage 值 */
+/** Locale reconciliation at app startup + cross-window follow subscription.
+ *  The authoritative source is the Rust-side persisted locale file (the same
+ *  source as the menu bar/tray): startup reads it back and aligns, while
+ *  localStorage is just a first-paint cache — on divergence the backend wins
+ *  and is written back. If the two authorities diverge, the UI and menu
+ *  languages split permanently. Outside Tauri, keeps the localStorage
+ *  value */
 export async function initI18n(): Promise<void> {
   try {
     const saved = await invoke<string>("get_locale")
@@ -1360,9 +1375,10 @@ export async function initI18n(): Promise<void> {
       applyLocale(saved)
     }
   } catch {
-    /* __TAURI_INTERNALS__ 缺失（单测/浏览器直开）或命令失败：维持现值 */
+    /* __TAURI_INTERNALS__ missing (unit tests / direct browser open) or command failure: keep the current value */
   }
-  // 跨窗口语言跟随（设置窗口切语言 → 主窗口即时生效，反向亦然）
+  // Cross-window language following (switching language in the settings
+  // window → main window applies instantly, and vice versa)
   try {
     void listen<Locale>("locale-changed", (e) => {
       if ((e.payload === "zh" || e.payload === "en") && e.payload !== locale.value) {
@@ -1370,6 +1386,6 @@ export async function initI18n(): Promise<void> {
       }
     }).catch(() => {})
   } catch {
-    /* __TAURI_INTERNALS__ 缺失（单测/浏览器直开） */
+    /* __TAURI_INTERNALS__ missing (unit tests / direct browser open) */
   }
 }

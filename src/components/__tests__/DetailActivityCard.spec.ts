@@ -17,7 +17,7 @@ beforeEach(() => {
   locale.value = "zh"
 })
 
-describe("DetailActivityCard（动态卡）", () => {
+describe("DetailActivityCard (activity card)", () => {
   const now = Date.now()
   const events = [
     ev(now - 60_000, "gui", "start", "npm run dev · pid 1"),
@@ -25,7 +25,7 @@ describe("DetailActivityCard（动态卡）", () => {
     ev(now - 3 * 86_400_000, "system", "adopt", "pgid 8796"),
   ]
 
-  it("新→旧排序，日期分组（今天 / 具体日期），时间 HH:mm", () => {
+  it("sorted new → old, grouped by date (today / concrete date), times as HH:mm", () => {
     const w = mount(DetailActivityCard, { props: { events } })
     const text = w.text()
     expect(text.indexOf("启动")).toBeLessThan(text.indexOf("崩溃"))
@@ -34,16 +34,16 @@ describe("DetailActivityCard（动态卡）", () => {
     expect(text).toContain("pgid 8796")
   })
 
-  it("Agent 通道徽章（mcp/api）与 GUI/System 区分（蓝底类 vs 中性类）", () => {
+  it("Agent channel badges (mcp/api) distinguished from GUI/System (blue class vs neutral class)", () => {
     const w = mount(DetailActivityCard, { props: { events } })
     const html = w.html()
-    expect(html).toContain("bg-accent-wash") // agent 通道
-    expect(html).toContain("bg-fill-hover") // 中性来源
+    expect(html).toContain("bg-accent-wash") // agent channel
+    expect(html).toContain("bg-fill-hover") // neutral source
   })
 
-  it("时间一律 24 小时制：en 语言的 12 小时制 PM 后缀会溢出 38px 时间列（2026-10-12 回归钉）", () => {
+  it("times are always 24-hour: en's 12-hour PM suffix would overflow the 38px time column (regression pin)", () => {
     locale.value = "en"
-    // 15:30 任选：12 小时制会渲染成 "3:30 PM"
+    // 15:30 chosen arbitrarily: 12-hour would render "3:30 PM"
     const afternoon = new Date()
     afternoon.setHours(15, 30, 0, 0)
     const w = mount(DetailActivityCard, {
@@ -55,7 +55,7 @@ describe("DetailActivityCard（动态卡）", () => {
     expect(text).not.toContain("AM")
   })
 
-  it("默认收起 8 条，尾部「显示更早的 N 条」展开全量", async () => {
+  it('collapsed to 8 by default; the trailing "show N earlier" expands everything', async () => {
     const many = Array.from({ length: 12 }, (_, i) => ev(now - i * 60_000, "gui", "restart"))
     const w = mount(DetailActivityCard, { props: { events: many } })
     expect(w.text()).toContain("显示更早的 4 条")
@@ -65,7 +65,7 @@ describe("DetailActivityCard（动态卡）", () => {
     expect(w.text()).not.toContain("显示更早的")
   })
 
-  it("空事件 = 诚实空态（暂无动态）", () => {
+  it("empty events = honest empty state (no activity yet)", () => {
     const w = mount(DetailActivityCard, { props: { events: [] } })
     expect(w.text()).toContain("暂无动态")
   })

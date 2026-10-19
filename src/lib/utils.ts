@@ -1,14 +1,15 @@
 import { type ClassValue, clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
 
-/** 合并 Tailwind class（shadcn-vue 约定的 cn 工具） */
+/** Merge Tailwind classes (the cn utility conventional in shadcn-vue) */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
 /**
- * 从访问入口 URL 解析端口；无 url、非法 url 返回 null。
- * Phase 1.1 先解析手动填写的 url，Phase 3 自动识别上线后数据源无缝替换。
+ * Parse the port from an access-entry URL; null for a missing or invalid
+ * url. Starts with manually entered urls; when auto-detection ships, the
+ * data source swaps in seamlessly.
  */
 export function portOfUrl(url?: string): string | null {
   if (!url) return null
@@ -23,7 +24,7 @@ export function portOfUrl(url?: string): string | null {
   }
 }
 
-/** 运行时长格式化：2h 15m 32s / 5m 04s / 42s */
+/** Uptime formatting: 2h 15m 32s / 5m 04s / 42s */
 export function formatUptime(fromMs: number, nowMs: number): string {
   const total = Math.max(0, Math.floor((nowMs - fromMs) / 1000))
   const h = Math.floor(total / 3600)
@@ -35,7 +36,7 @@ export function formatUptime(fromMs: number, nowMs: number): string {
   return `${s}s`
 }
 
-/** 本地时间格式化：YYYY-MM-DD HH:mm:ss */
+/** Local time formatting: YYYY-MM-DD HH:mm:ss */
 export function formatDateTime(tsMs: number): string {
   const d = new Date(tsMs)
   const pad = (n: number) => String(n).padStart(2, "0")
@@ -43,17 +44,20 @@ export function formatDateTime(tsMs: number): string {
 }
 
 /**
- * 主目录折叠：/Users/<name> → ~（本应用仅 macOS）。
- * 展示层统一用 ~ 缩写（截屏/分享不暴露用户名）；悬停 title 与复制
- * 仍走绝对路径——给 Agent / 同事的交接需要精确值
+ * Home-directory folding: /Users/<name> → ~ (this app is macOS-only).
+ * The display layer uniformly uses the ~ abbreviation (screenshots/sharing
+ * don't leak the username); hover titles and copies still use the absolute
+ * path — handoffs to agents/colleagues need the exact value
  */
 export function tildePath(p: string): string {
   return p.replace(/^\/Users\/[^/]+/, "~")
 }
 
 /**
- * 列表行短路径：主目录折叠为 ~ ；超长时从头丢段、
- * 保尾段（末段目录名最有辨识度），前缀 …。超出预算的单段交给 CSS 截断兜底。
+ * Short path for list rows: home directory folded to ~; when overlong, drop
+ * segments from the front and keep the tail (the last directory name is the
+ * most identifiable), prefixed with …. A single segment over budget is left
+ * to CSS truncation as the fallback.
  */
 export function shortPath(p: string, max = 46): string {
   const tilde = tildePath(p)

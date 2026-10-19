@@ -1,19 +1,28 @@
-//! 注册表适配器：CLI 最新版本查询（网络只在这一层）。
+//! Registry adapters: CLI latest-version queries (networking lives only
+//! in this layer).
 //!
-//! 架构位置：server 拉回最新版后经 `Engine::set_cli_latest` 写回引擎——
-//! 引擎被"告知"结果而从不自己发请求（状态权威源唯一，网络能力在边缘）。
-//! 适配器同一治理模式：新源 = 新文件 + [`Registry::fetch_latest`] 分派一支，
-//! 调度不动。base URL 可注入——测试指向本地桩，企业镜像环境可用环境变量
-//! 覆盖（`NOTERM_NPM_REGISTRY` 等）。
+//! Architectural position: the server fetches the latest version and
+//! writes it back via `Engine::set_cli_latest` — the engine is "told" the
+//! result and never makes requests itself (single state authority,
+//! networking at the edge). Adapters follow one governance pattern: a new
+//! source = a new file + one dispatch arm in [`Registry::fetch_latest`],
+//! with scheduling untouched. Base URLs are injectable — tests point at
+//! local stubs, and enterprise mirror environments can override via env
+//! vars (`NOTERM_NPM_REGISTRY` etc.).
 //!
-//! **结果只含确定性答案**（见 [`FetchOutcome`]）：查到 / 确认不存在（404）
-//! 才进结果映射；网络失败/应答不可解析的键**缺席**——调用方据此保留引擎里
-//! 的旧 latest 与旧 checked_at，失败工具自然获得下次重查。一次 Wi-Fi 抖动
-//! 不把已知的最新版抹成"未检查"。
+//! **Results contain deterministic answers only** (see
+//! [`FetchOutcome`]): found / confirmed absent (404) enter the result
+//! map; keys with network failures / unparseable responses are
+//! **absent** — the caller keeps the engine's old latest and old
+//! checked_at accordingly, and failed tools naturally get the next
+//! recheck. One Wi-Fi hiccup must not erase a known latest into
+//! "unchecked".
 //!
-//! 分派键是**版本来源**（`VersionSource`）而不是安装来源（2026-09 定案
-//! "安装来源与版本来源解耦"）：npm/pnpm/bun/npx 四种装法共用 npm registry；
-//! curl 直装的工具配上仓库地址走 githost；brew/cargo 各归各家 API。
+//! The dispatch key is the **version source** (`VersionSource`), not the
+//! install source ("install source decoupled from version source"):
+//! npm/pnpm/bun/npx installs all share the npm registry; curl-installed
+//! tools with a repo address go through githost; brew/cargo each use
+//! their own API.
 
 mod brew;
 mod cratesio;
@@ -24,36 +33,47 @@ use std::collections::HashMap;
 
 use noterm_engine::VersionSource;
 
-/// 单个请求超时：注册表偶发慢不能拖垮整批检查
+/// Per-request timeout: an occasionally slow registry must not sink the
+/// whole batch
 const REQUEST_TIMEOUT_SECS: u64 = 5;
-/// 单源内并发上限：对公共注册表礼貌，也避免长尾
+/// Concurrency cap within a single source: polite to public registries
+/// and keeps tails short
 const CONCURRENCY: usize = 4;
-/// 单个 HTTP 响应体上限（2 MB）：注册表应答都是小 JSON；异常超大的 body
-/// （路由错配/恶意服务）最多耗这么多内存，超出按本次失败处理
+/// Per-HTTP-response body cap (2 MB): registry responses are small JSON;
+/// an abnormally huge body (route mismatch / malicious service) can cost
+/// at most this much memory — anything larger counts as a failure this
+/// round
 pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// 版本历史条数上限：时间线区块 8 条封顶（v6 .tl 形态），适配器在此截断——
-/// 减少回填与落盘体积
+/// Version history entry cap: the timeline block tops out at 8 entries
+/// (the v6 .tl shape); adapters truncate here to cut backfill and
+/// on-disk size
 pub(crate) const HISTORY_CAP: usize = 8;
 
-/// 单包注册表元数据：版本 + additive 的简介/License + 版本历史（npm/
-/// crates.io 适配器一并解析；查不到的字段为 None——latest/description/
-/// license 由引擎侧按各自语义落值，history 与 latest 同批覆盖）。
-/// （GitHub Releases 逐版摘要曾随 P2 加在此，2026-10-13 裁定移除——查新
-/// 主路径让位 npm registry 后，摘要是对 GitHub 限流敏感的唯一高频调用，
-/// 收益配不上限流与 DNS 污染的双重受害面。）
+/// Per-package registry metadata: version, additive description/license
+/// and version history (parsed together by the npm/crates.io adapters;
+/// fields not found are None — latest/description/license are settled by
+/// the engine per their own semantics, and history overwrites in the same
+/// batch as latest). (Per-release GitHub Releases summaries once lived
+/// here and were removed: with the npm registry as the main
+/// check-for-updates path, summaries were the only high-frequency call
+/// still sensitive to GitHub rate limits, and the payoff did not justify
+/// the combined rate-limit and DNS-pollution exposure.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageMeta {
     pub version: String,
     pub description: Option<String>,
     pub license: Option<String>,
-    /// 逐版发布历史（(版本, ISO 时间) → 时间倒序前 HISTORY_CAP 条）。
-    /// brew 与 git 源没有逐版发布时间，恒 None——不拿安装时间冒充发布时间
+    /// Per-release history ((version, ISO time) → newest-first, the first
+    /// HISTORY_CAP entries). brew and git sources have no per-release
+    /// timestamps and are always None — install times never stand in for
+    /// release times
     pub history: Option<Vec<noterm_engine::VersionPoint>>,
 }
 
 impl PackageMeta {
-    /// 只有版本的元数据（githost 等无简介/License/历史通道的源）
+    /// Metadata with version only (for sources like githost that have no
+    /// description/license/history channel)
     pub fn version_only(version: String) -> Self {
         Self {
             version,
@@ -64,9 +84,11 @@ impl PackageMeta {
     }
 }
 
-/// (版本, ISO 时间) 对 → 时间倒序、版本去重、截前 HISTORY_CAP 条的发布
-/// 历史。同源时间字符串格式统一（npm `…Z` 毫秒形 / crates.io `…Z` 微秒形），
-/// 字典序即时间序；空输入返回空向量
+/// (version, ISO time) pairs → release history sorted newest-first,
+/// deduped by version, truncated to the first HISTORY_CAP entries. Time
+/// strings share one format per source (npm `…Z` with milliseconds /
+/// crates.io `…Z` with microseconds), so lexicographic order is time
+/// order; empty input yields an empty vec
 pub(crate) fn recent_history(pairs: Vec<(String, String)>) -> Vec<noterm_engine::VersionPoint> {
     let mut pairs = pairs;
     pairs.sort_by(|a, b| b.1.cmp(&a.1));
@@ -78,28 +100,36 @@ pub(crate) fn recent_history(pairs: Vec<(String, String)>) -> Vec<noterm_engine:
         .collect()
 }
 
-/// 单项查询结果三分：`Some(Some(meta))` = 查到；`Some(None)` = 确认不存在
-/// （404 等注册表的明确否定）；`None` = 本次失败（断网/超时/限流/应答不可
-/// 解析）——真相未知，调用方必须保留旧值并允许下次重查。
+/// Three-state result of a single query: `Some(Some(meta))` = found;
+/// `Some(None)` = confirmed absent (an explicit registry negative like
+/// 404); `None` = failed this round (offline/timeout/rate-limited/
+/// unparseable response) — the truth is unknown, so the caller must keep
+/// the old value and allow the next recheck.
 pub(crate) type FetchOutcome = Option<Option<PackageMeta>>;
 
-/// HTTP client 构造：builder 失败（如系统代理环境解析异常）回落默认 client，
-/// 绝不 panic——构造点在 GUI 启动与异步命令路径上，panic 会带走整个壳。
-/// 直连形态（初始化与测试桩钉死用）；带代理的构造走 [`build_http_with`]
+/// HTTP client construction: a builder failure (e.g. an unparseable
+/// system proxy env) falls back to the default client — never panics:
+/// the construction sites sit on GUI startup and async command paths,
+/// where a panic would take down the whole shell. Direct-connection form
+/// (used for initialization and the pinned test stub); proxy-aware
+/// construction goes through [`build_http_with`]
 fn build_http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(concat!("noterm/", env!("CARGO_PKG_VERSION")))
-        // 真·直连：reqwest 不加显式代理时会自动回落进程环境的
-        // http_proxy 系——开发机从带代理变量的终端跑测试时，钉死的
-        // 直连桩会被环境代理劫走（发往 127.0.0.1 桩的请求改道代理）
+        // Truly direct: without an explicit proxy, reqwest falls back to
+        // the process's http_proxy* environment — running tests from a
+        // terminal with proxy vars set would let the environment proxy
+        // hijack the pinned direct-connection stub (requests to the
+        // 127.0.0.1 stub rerouted through the proxy)
         .no_proxy()
         .build()
         .unwrap_or_default()
 }
 
-/// 带生效代理的构造（0.9.2）：版本检测请求与终端同通道。no_proxy 例外表
-/// 由引擎侧恒补 localhost 三件套——本地桩与回环不受代理影响
+/// Proxy-aware construction: version-check requests share the terminal's
+/// channel. The engine side always adds the localhost trio to the
+/// no_proxy exception list — local stubs and loopback stay proxy-free
 fn build_http_with(resolved: &noterm_engine::proxy::ResolvedProxy) -> reqwest::Client {
     let builder = noterm_engine::proxy::apply_to_builder(
         reqwest::Client::builder().timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)),
@@ -109,18 +139,23 @@ fn build_http_with(resolved: &noterm_engine::proxy::ResolvedProxy) -> reqwest::C
     builder.build().unwrap_or_default()
 }
 
-/// 有界读取的失败两分（[`read_body_capped`]）：**超限**（body 本身应答正常，
-/// 只是超过 [`MAX_BODY_BYTES`]——调用方明确知道"包太大"，可换轻量端点重试，
-/// 见 npm 适配器的 `/latest` 回退）与**网络失败**（发送/流读出错——真相未知，
-/// 缺席保旧）。默认处置不变：两种失败对 [`FetchOutcome`] 都是缺席
+/// Two-way failure split of the capped read ([`read_body_capped`]):
+/// **TooLarge** (the body itself is a normal response that merely exceeds
+/// [`MAX_BODY_BYTES`] — the caller knows "the payload is too big" and can
+/// retry a lighter endpoint, see the npm adapter's `/latest` fallback)
+/// vs. **Network** (send/stream read error — truth unknown, absent keeps
+/// the old value). Default handling unchanged: both failures are absent
+/// for [`FetchOutcome`]
 pub(crate) enum ReadBodyError {
     TooLarge,
     Network,
 }
 
-/// 有界读取响应体，替代 `resp.json()` 的无界读入：Content-Length 已知超限
-/// 直接放弃（TooLarge）；流式累计中途超限同样放弃（TooLarge）；网络/流读
-/// 出错归 Network。是否利用 TooLarge 信号换轻量端点是调用方的决策。
+/// Read a response body with a cap, replacing `resp.json()`'s unbounded
+/// read: a known-over-limit Content-Length aborts immediately (TooLarge);
+/// exceeding the cap mid-stream aborts too (TooLarge); network/stream
+/// read errors map to Network. Whether to use the TooLarge signal to
+/// switch to a lighter endpoint is the caller's decision.
 pub(crate) async fn read_body_capped(
     mut resp: reqwest::Response,
 ) -> Result<Vec<u8>, ReadBodyError> {
@@ -141,11 +176,14 @@ pub(crate) async fn read_body_capped(
 }
 
 pub struct Registry {
-    /// 代理感知的 HTTP 客户端缓存（0.9.2）：签名 = 当前生效代理的
-    /// [`noterm_engine::proxy::ResolvedProxy::signature`]，签名变了就地重建
-    /// ——设置 → 网络改代理热生效，不必重启或换 Registry。测试构造
-    /// （[`Registry::with_bases`]）以 [`PINNED`] 签名钉死直连客户端：本地
-    /// 桩绝不能被机器上的代理环境劫走
+    /// Proxy-aware HTTP client cache: the key is the currently effective
+    /// proxy's
+    /// [`noterm_engine::proxy::ResolvedProxy::signature`]; a changed
+    /// signature rebuilds in place — changing the proxy in Settings →
+    /// Network takes effect hot, with no restart or new Registry. The
+    /// test constructor ([`Registry::with_bases`]) pins the direct client
+    /// under the [`PINNED`] signature: local stubs must never be hijacked
+    /// by the machine's proxy environment
     http_cache: std::sync::Mutex<(String, reqwest::Client)>,
     npm_base: String,
     crates_base: String,
@@ -155,8 +193,10 @@ pub struct Registry {
     github_token: Option<String>,
 }
 
-/// 测试构造的钉死签名前缀：真签名以来源枚举 Debug（`ShellEnv` 等）开头，
-/// 撞不上这个前缀 → with_bases 的客户端永不因环境变化重建
+/// Pinned signature prefix for test construction: real signatures start
+/// with the source enum's Debug (`ShellEnv` etc.), which can never collide
+/// with this prefix → the with_bases client is never rebuilt on
+/// environment changes
 const PINNED: &str = "\u{0}pinned";
 
 impl Default for Registry {
@@ -166,7 +206,8 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// 生产构造：官方源 + 可选环境变量覆盖（企业镜像场景）
+    /// Production construction: official sources + optional env var
+    /// overrides (enterprise mirror scenarios)
     pub fn from_env() -> Self {
         let env_or =
             |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_string());
@@ -181,7 +222,8 @@ impl Registry {
         }
     }
 
-    /// 测试构造：base 指向本地桩（cask base 默认跟 brew base 同源）
+    /// Test construction: bases point at local stubs (the cask base
+    /// defaults to the brew base's origin)
     pub fn with_bases(
         npm_base: impl Into<String>,
         crates_base: impl Into<String>,
@@ -199,11 +241,14 @@ impl Registry {
         }
     }
 
-    /// 当前该用的 HTTP 客户端：按生效代理签名缓存，签名变化（设置改了
-    /// 代理/环境代理翻转）就地重建。reqwest::Client 内部是 Arc，clone 廉价
+    /// The HTTP client to use right now: cached by the effective proxy
+    /// signature; a changed signature (proxy edited in settings /
+    /// environment proxy flipped) rebuilds in place. reqwest::Client is
+    /// Arc-backed, so cloning is cheap
     pub(crate) async fn http(&self) -> reqwest::Client {
-        // 测试桩（PINNED）在解析前短路：不碰全局代理状态、不起真 shell——
-        // 钉死直连正是本地桩要的客户端
+        // The test stub (PINNED) short-circuits before resolution: no
+        // global proxy state touched, no real shell spawned — the pinned
+        // direct client is exactly what local stubs want
         {
             let guard = self.http_cache.lock().unwrap_or_else(|e| e.into_inner());
             if guard.0 == PINNED {
@@ -221,25 +266,31 @@ impl Registry {
         client
     }
 
-    /// 测试构造的链式补充：GitHub API base 也指向本地桩（默认真连
-    /// api.github.com；GitRepo 版本来源的桩测试需要盖掉它）
+    /// Chainable test-constructor extension: point the GitHub API base at
+    /// a local stub too (the default is the real api.github.com; stub
+    /// tests for the GitRepo version source need it overridden)
     pub fn with_github_api(mut self, api: impl Into<String>) -> Self {
         self.github_api = api.into();
         self
     }
 
-    /// 按版本来源查一批目标（包名或仓库身份）的最新版与元数据。返回
-    /// `ident → 元数据` 的映射**只含确定性答案**：`Some(meta)` = 查到；
-    /// `None` = 确认不存在（404 等明确否定）。**查询失败的键不在映射里**——
-    /// 调用方据此保留旧 latest 与旧 checked_at，失败工具不受 TTL 阻塞、
-    /// 下次检查自然重查。GitRepo 组的 ident 恒为单个仓库，确定性答案映射
-    /// 给组内全部键（整组失败 = 全部缺席）。
+    /// Query the latest version and metadata for a batch of targets
+    /// (package names or repo identities) by version source. The returned
+    /// `ident → metadata` map holds **deterministic answers only**:
+    /// `Some(meta)` = found; `None` = confirmed absent (an explicit
+    /// negative like 404). **Keys whose query failed are not in the
+    /// map** — the caller keeps their old latest and old checked_at, so
+    /// failed tools are not blocked by TTL and the next check retries
+    /// them naturally. A GitRepo group's ident is always a single repo;
+    /// the deterministic answer maps to every key in the group
+    /// (whole-group failure = all absent).
     pub async fn fetch_latest(
         &self,
         target: &VersionSource,
         idents: &[String],
     ) -> HashMap<String, Option<PackageMeta>> {
-        // 每批解析一次当前代理（签名缓存内部消化，shell dump 走 TTL）
+        // Resolve the current proxy once per batch (the signature cache
+        // absorbs it; shell dumps go through TTL)
         let http = self.http().await;
         match target {
             VersionSource::NpmRegistry => npm::fetch(&http, &self.npm_base, idents).await,
@@ -258,7 +309,9 @@ impl Registry {
                 )
                 .await
                 {
-                    // 确定性答案才广播给组内全部键；整组失败 = 全部缺席（保留旧值待重查）
+                    // Only a deterministic answer is broadcast to every
+                    // key in the group; whole-group failure = all absent
+                    // (old values kept for a recheck)
                     Some(value) => idents
                         .iter()
                         .map(|i| (i.clone(), Some(PackageMeta::version_only(value.clone()))))
@@ -270,8 +323,10 @@ impl Registry {
     }
 }
 
-/// 有界并发执行一批异步请求（每源共用）。单项产出 [`FetchOutcome`]：
-/// 确定性答案才进结果映射，失败项缺席——既不拖垮整批，也不抹掉旧值。
+/// Run a batch of async requests with bounded concurrency (shared per
+/// source). Each item yields a [`FetchOutcome`]: only deterministic
+/// answers enter the result map, failures are absent — the batch is never
+/// sunk and old values are never erased.
 pub(crate) async fn bounded_fetch<F, Fut>(
     packages: &[String],
     make: F,
@@ -287,17 +342,20 @@ where
         let fut = make(pkg.clone());
         set.spawn(async move { (owned, fut.await) });
         while set.len() >= CONCURRENCY {
-            // Some(value) 同时接住两种确定性答案：查到（value=Some）与确认
-            // 不存在（value=None，404）；外层 None = 本次失败 → 缺席（保留
-            // 旧值待重查），不进映射
+            // Some(value) catches both deterministic answers: found
+            // (value=Some) and confirmed absent (value=None, 404); the
+            // outer None = failed this round → absent (old value kept for
+            // a recheck), not in the map
             if let Some(Ok((pkg, Some(value)))) = set.join_next().await {
                 out.insert(pkg, value);
             }
         }
     }
-    // 收尾必须先接住全部 join 结果再按模式过滤——直接 `while let Some(Ok(
-    // (pkg, Some(v))))` 会在撞到第一个失败项时终止循环，其后完成的成功项
-    // 全部丢失（结果随任务完成顺序漂移，实测踩过）
+    // The drain phase must accept every join result before
+    // pattern-filtering — a direct `while let Some(Ok((pkg, Some(v))))`
+    // would stop the loop at the first failure and lose every success
+    // completing after it (results drift with task completion order; hit
+    // in practice)
     while let Some(joined) = set.join_next().await {
         if let Ok((pkg, Some(value))) = joined {
             out.insert(pkg, value);
@@ -310,8 +368,10 @@ where
 mod tests {
     use super::*;
 
-    /// bounded_fetch 三态单测：Some(Some) 查到 / Some(None) 确认不存在（404，
-    /// 必须以 None 值进映射） / None 失败（缺席）——上层据此保旧值
+    /// Three-state unit test for bounded_fetch: Some(Some) found /
+    /// Some(None) confirmed absent (404, must enter the map as a None
+    /// value) / None failed (absent) — the layer above keeps old values
+    /// accordingly
     #[tokio::test]
     async fn bounded_fetch_three_state() {
         let pkgs: Vec<String> = ["hit", "gone", "fail"].map(str::to_string).to_vec();
@@ -328,11 +388,19 @@ mod tests {
             }
         })
         .await;
-        let hit = out.get("hit").cloned().flatten().expect("查到的必须在场");
+        let hit = out
+            .get("hit")
+            .cloned()
+            .flatten()
+            .expect("found entries must be present");
         assert_eq!(hit.version, "1.0.0");
         assert_eq!(hit.description.as_deref(), Some("demo"));
         assert_eq!(hit.license.as_deref(), Some("MIT"));
-        assert_eq!(out.get("gone"), Some(&None), "确认不存在必须以 None 值在场");
-        assert_eq!(out.get("fail"), None, "失败必须缺席");
+        assert_eq!(
+            out.get("gone"),
+            Some(&None),
+            "confirmed-absent must be present as a None value"
+        );
+        assert_eq!(out.get("fail"), None, "failed entries must be absent");
     }
 }

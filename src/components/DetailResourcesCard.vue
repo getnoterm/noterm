@@ -5,10 +5,12 @@ import { t } from "@/lib/i18n"
 import type { LiveDetail, ServiceSnapshot } from "@/lib/types"
 
 /**
- * 详情右栏「资源」卡（detail-optimization 原型）：CPU / 内存大数字 + 60 秒
- * 面积折线 + 内存按进程占比横条 + 进程树折叠。图表用 accent 色阶——
- * 绿/红/琥珀只留给状态语义（v5 铁律在此的延伸）。数据由 ServiceDetail
- * 单点轮询注入；未运行时整卡降透明（诚实：没有活进程可测）。
+ * "Resources" card in the detail right rail: big CPU / memory numbers + 60s
+ * area sparklines + a per-process memory bar + a collapsible process tree.
+ * Charts use the accent palette — green/red/amber are reserved for status
+ * semantics (the design iron rule extended here). Data is injected by
+ * ServiceDetail's single-point poll; when not running the whole card dims
+ * (honest: no live process to measure).
  */
 
 const props = defineProps<{ snapshot: ServiceSnapshot; live: LiveDetail | null }>()
@@ -30,8 +32,9 @@ function formatMem(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`
 }
 
-/** 60s 折线通用形状（viewBox 150×44）：x 均布、y 按窗口内相对高度
- *  （0 面积比绝对标度诚实——闲置就是贴底线） */
+/** Shared 60s sparkline shape (viewBox 150×44): x evenly spaced, y by the
+ *  relative height within the window (a zero area is more honest than an
+ *  absolute scale — idle just hugs the baseline) */
 function sparkline(values: number[]): { line: string; area: string; ys: number[] } | null {
   if (values.length < 2) return null
   const max = Math.max(...values, 1e-9)
@@ -43,7 +46,7 @@ function sparkline(values: number[]): { line: string; area: string; ys: number[]
 
 const memChart = computed(() => sparkline(samples.value.slice(-20).map((x) => x.mem_bytes)))
 
-/** CPU 折线 + 峰值点坐标（峰值圆点是突发负载的定位标记，原型同款） */
+/** CPU sparkline + peak-point coordinates (the peak dot marks burst load) */
 const cpuChart = computed(() => {
   const win = samples.value.slice(-20)
   const shape = sparkline(win.map((x) => x.cpu_percent + 0.05))
@@ -60,7 +63,7 @@ const cpuChart = computed(() => {
   }
 })
 
-/** 内存按进程：按占用降序取前 5，accent 色阶逐档变淡 */
+/** Memory by process: top 5 by usage descending, accent shades fading step by step */
 const memByProc = computed(() => {
   const rows = [...(props.live?.processes ?? [])]
     .sort((a, b) => b.mem_bytes - a.mem_bytes)
@@ -89,8 +92,9 @@ const procRows = computed(() => props.live?.processes ?? [])
       {{ t("detail.resources") }}
       <InfoTip :text="t('detail.resourcesTip')" />
     </h3>
-    <!-- 指标行（原型结构）：标签在上、大值在下，图占行右——CPU 与 Memory 同构；
-         首行无 hairline（原型 .ch+.row 规则：卡头下不压分隔线） -->
+    <!-- Metric row: label on top, big value below, chart at the row's right —
+         CPU and Memory are isomorphic; the first row has no hairline (the
+         .ch+.row rule: no separator pressed under the card header) -->
     <div class="flex items-center justify-between gap-3 py-2.5">
       <div class="flex flex-col">
         <span class="text-[12px] text-ink-secondary">{{ t("detail.cpu") }}</span>
@@ -104,7 +108,7 @@ const procRows = computed(() => props.live?.processes ?? [])
           </span>
         </span>
       </div>
-      <!-- CPU 60s 折线 + 峰值点（accent 单色：图表不用状态色） -->
+      <!-- CPU 60s sparkline + peak point (single accent color: charts don't use status colors) -->
       <svg
         v-if="cpuChart"
         viewBox="0 0 150 44"

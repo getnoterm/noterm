@@ -1,40 +1,63 @@
-//! CLI 清单扫描：PATH 发现、来源归因、版本补齐、安装时间与取证证据接线。
-//!（最近使用时间已移除——Spotlight 探测在多数机器拿不到数据，不足以支撑展示）
+//! CLI manifest scanning: PATH discovery, source attribution, version
+//! enrichment, install times, and forensic-evidence wiring.
+//! (Last-used times were removed — Spotlight probing yields no data on
+//! most machines, insufficient to justify display.)
 //!
-//! 清单的价值在「用户主动装了什么」，不是机器上全部可执行文件的倒出——
-//! 降噪三层（2026-09-21 用户反馈"几百个包换谁谁懵逼"后确立）：
-//! 1. 系统目录（/usr/bin、/bin 等）与运行时/SDK 目录（SDKMAN、rustup、
-//!    pyenv、mise/volta 垫片、flutter、Android SDK…）不扫——后者是语言运行时
-//!    的组成部分，一个 SDK 目录就带几百个二进制；
-//! 2. Homebrew 只收 `installed_on_request` 的公式（读 INSTALL_RECEIPT.json，
-//!    零子进程）——被依赖带进来的公式不进清单，brew 依赖树是噪音大头；
-//! 3. npm/cargo/pnpm/bun 的全局 bin 与运行时自带二进制同目录或相邻：
-//!    npm 只收全局清单命中的 bin（node/npm/corepack 及其借名 shim 滤掉），
-//!    cargo 只收 `cargo install --list` 命中的（rustup shim 滤掉），
-//!    pnpm/bun 按软链目标归因（`.pnpm` 虚拟存储 / `install/global` 目录）。
+//! The manifest's value is "what the user deliberately installed", not a
+//! dump of every executable on the machine — three noise-reduction
+//! layers (established after user feedback that "hundreds of packages
+//! would baffle anyone"):
+//! 1. System directories (/usr/bin, /bin etc.) and runtime/SDK
+//!    directories (SDKMAN, rustup, pyenv, mise/volta shims, flutter,
+//!    Android SDK…) are not scanned — the latter are parts of language
+//!    runtimes, and a single SDK directory carries hundreds of
+//!    binaries;
+//! 2. Homebrew admits only formulas with `installed_on_request` (reads
+//!    INSTALL_RECEIPT.json, zero subprocesses) — formulas pulled in as
+//!    dependencies don't enter the manifest; the brew dependency tree
+//!    is the biggest noise source;
+//! 3. npm/cargo/pnpm/bun global bins share directories (or neighbors)
+//!    with runtime-bundled binaries: npm admits only bins hit by the
+//!    global manifest (node/npm/corepack and their name-borrowing shims
+//!    filtered out), cargo only those hit by `cargo install --list`
+//!    (rustup shims filtered out), pnpm/bun by symlink-target
+//!    attribution (`.pnpm` virtual store / `install/global` directory).
 //!
-//! 来源归因的证据强度（2026-09 定案"安装来源与版本来源解耦"后补全）：
-//! 软链目标 > 包管理器清单 > 目录前缀。`~/.local/bin`、`/usr/local/bin` 这类
-//! 公共下水道一律先看软链（pipx venv / pnpm store / bun global），看不出的
-//! 才落 Standalone——目录前缀是最弱证据，不再当定论。
+//! Evidence strength for source attribution (completed after the
+//! "install source decoupled from version source" decision): symlink
+//! target > package-manager manifest > directory prefix. Public
+//! catch-alls like `~/.local/bin` and `/usr/local/bin` always look at
+//! the symlink first (pipx venv / pnpm store / bun global); only what
+//! that can't identify falls to Standalone — directory prefixes are the
+//! weakest evidence and no longer settle anything.
 //!
-//! PATH 之外还有一路：npx 缓存（`~/.npm/_npx`）——服务经 `npx pkg` 拉起时
-//! 版本事实在缓存 package.json 里（npx 裸调用会一直用缓存不跟进新版，
-//! npm/cli#700），作为 npm 系第四类证据源独立收集；与 npm 全局清单同包时
-//! 只留真全局一条（见 npx_cache_tools 的去重说明）。
+//! Beyond PATH there is one more lane: the npx cache (`~/.npm/_npx`) —
+//! when a service is launched via `npx pkg`, the version facts live in
+//! the cache's package.json (a bare npx call keeps using the cache
+//! without following new versions, npm/cli#700), collected as the npm
+//! family's fourth evidence source; when a package exists both in the
+//! npm global manifest and the npx cache, only the true-global entry
+//! stays (see the dedup notes in npx_cache_tools).
 //!
-//! 版本两层获取：
-//! 1. **包管理器元数据优先**（brew 链接 / npm 清单 / cargo list / pnpm 软链 /
-//!    pipx metadata / go buildinfo，零或一次子进程）；
-//! 2. 元数据缺位的工具（独立安装、brew 本体等）**用 `--version`/`-V` 探测**。
-//!    探测曾在 2026-09-22 被整体禁用（jconsole 事故：GUI 启动器被拉起 +
-//!    超时留孤儿），2026-09-23 owner 裁决恢复——"版本未知"让常用工具失去
-//!    升级判断，后果比受控探测的风险大。事故的三个成因逐一加固为防护：
-//!    GUI 误启动 → 探测子进程注入 headless（Java 系启动器直接抛异常不弹窗）；
-//!    孤儿进程 → 2s 超时 + 进程组击杀（见 run_child：kill_on_drop 只够到
-//!    直接子进程，包装脚本的孙进程靠 killpg 兜底）；危险面 → 只探无元数据条目
-//!    （SDKMAN 等运行时目录本就整目录排除）。残余风险（对用户自放二进制
-//!    执行 `--version`）经 owner 接受。
+//! Versions are obtained in two layers:
+//! 1. **Package-manager metadata first** (brew linkage / npm manifest /
+//!    cargo list / pnpm symlink / pipx metadata / go buildinfo, zero or
+//!    one subprocess);
+//! 2. Tools without metadata (standalone installs, brew's own binaries,
+//!    etc.) **are probed with `--version`/`-V`**. Probing was once
+//!    disabled wholesale after the jconsole incident (a GUI launcher
+//!    got spawned + the timeout left orphans), then reinstated —
+//!    "version unknown" robs everyday tools of upgrade judgment, a
+//!    worse outcome than the risk of controlled probing. The incident's
+//!    three causes each gained a hardening guard: accidental GUI launch
+//!    → probe subprocesses get headless injected (Java-family launchers
+//!    throw instead of opening windows); orphan processes → 2s timeout +
+//!    process-group kill (see run_child: kill_on_drop only reaches the
+//!    direct child; grandchildren of wrapper scripts rely on killpg);
+//!    attack surface → only entries without metadata are probed
+//!    (SDKMAN and other runtime directories are excluded wholesale
+//!    anyway). The residual risk (executing `--version` on user-placed
+//!    binaries) was consciously accepted.
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
@@ -44,36 +67,43 @@ use super::agent;
 use super::attribution::{self, Evidence, HistoryHit, NpmLogHit};
 use super::{AgentConfidence, Attribution, CliSource, CliTool};
 
-/// 发现结果（事实，未做归因合并）
+/// Discovery result (facts, before attribution merging)
 #[derive(Debug, Clone)]
 pub struct RawTool {
     pub name: String,
     pub path: String,
     pub source: CliSource,
     pub package: Option<String>,
-    /// 同包其余命令名（聚合时填充；主命令是 name，不在此列）
+    /// Other command names of the same package (filled during
+    /// aggregation; the primary command is name, not listed here)
     pub bins: Option<Vec<String>>,
     pub version: Option<String>,
-    /// birthtime（epoch ms）
+    /// birthtime (epoch ms)
     pub installed_at_ms: Option<u64>,
-    /// 取证归因（None = 无证据）
+    /// Forensic attribution (None = no evidence)
     pub attribution: Option<Attribution>,
-    /// curl|sh 归因推断的来源仓库（版本追踪通道；见 attribution.rs）
+    /// Source repository inferred from curl|sh attribution (the version
+    /// tracking channel; see attribution.rs)
     pub repository: Option<String>,
-    /// 归因捕获的安装命令原文（复制式升级建议用）
+    /// Raw install command captured by attribution (for the copy-style
+    /// upgrade suggestion)
     pub install_cmd: Option<String>,
-    /// Homebrew cask（Caskroom 软链认定；见 CliTool::cask）
+    /// Homebrew cask (identified via Caskroom symlinks; see
+    /// CliTool::cask)
     pub cask: bool,
-    /// Agent 识别结论（detect 阶段填充：只认内置名录 Known；依赖嗅探已按
-    /// 2026-09-29 裁定删除）
+    /// Agent identification verdict (filled at the detect stage: only
+    /// the built-in list Known; dependency sniffing has been deleted)
     pub agent_confidence: Option<AgentConfidence>,
-    /// 独立安装工具的文件大小（字节；discover 的 fs metadata 顺手取）
+    /// File size of standalone-installed tools (bytes; picked up by
+    /// discover's fs metadata in passing)
     pub file_size: Option<u64>,
-    /// 独立安装工具的代码签名（codesign 探测阶段填充；None = 不可判定/未探）
+    /// Code signature of standalone-installed tools (filled at the
+    /// codesign probe stage; None = undeterminable/unprobed)
     pub code_signed: Option<bool>,
 }
 
-/// 系统目录前缀：这些目录里的二进制是操作系统的一部分，不属于"用户装的 CLI"
+/// System directory prefixes: binaries in these directories are part of
+/// the OS, not "CLIs the user installed"
 const SYSTEM_DIR_PREFIXES: &[&str] = &[
     "/usr/bin",
     "/bin",
@@ -83,12 +113,15 @@ const SYSTEM_DIR_PREFIXES: &[&str] = &[
     "/Library/Apple",
 ];
 
-/// 运行时/SDK 目录特征：这些目录里的二进制是语言运行时、版本管理器或
-/// 开发 SDK 的组成部分（SDKMAN 的 java 工具族、rustup 工具链、flutter
-/// 自带工具……一个目录就是上百个），不是用户主动安装的独立工具，整目录
-/// 不收。npm 全局 bin 与 cargo bin 豁免——它们与运行时自带二进制同目录，
-/// 由 discover 按包管理器元数据逐文件过滤。`.nvm` 也不在此列：nvm 的
-/// node bin 目录就是 npm 全局 bin，走同样的元数据过滤。
+/// Runtime/SDK directory signatures: binaries in these directories are
+/// parts of language runtimes, version managers, or development SDKs
+/// (SDKMAN's java tool family, rustup toolchains, flutter's bundled
+/// tools… a single directory is hundreds) — not standalone tools the
+/// user installed; the whole directory is skipped. npm global bin and
+/// cargo bin are exempt — they share directories with runtime-bundled
+/// binaries, filtered per file by discover against package-manager
+/// metadata. `.nvm` isn't listed either: nvm's node bin directory is the
+/// npm global bin, going through the same metadata filtering.
 const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/.sdkman/",
     "/.rustup/",
@@ -103,9 +136,10 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/.local/share/mise/",
     "/.ghcup/",
     "/.opam/",
-    // 整个 ~/.cache（XDG_CACHE_HOME 语义）：缓存里不会有用户装的 CLI——
-    // corepack 的 node-gyp-bin、各家包管理器的内部缓存都住这里，还会与
-    // 真实来源（npx 缓存等）产生重复条目（2026-09-23 owner 裁定整目录排除）
+    // The whole ~/.cache (XDG_CACHE_HOME semantics): no user-installed
+    // CLIs live in caches — corepack's node-gyp-bin and every package
+    // manager's internal caches live here, and they'd duplicate real
+    // sources (the npx cache etc.), so the whole directory is excluded
     "/.cache/",
     "/flutter/bin",
     "/platform-tools",
@@ -114,25 +148,30 @@ const RUNTIME_DIR_PATTERNS: &[&str] = &[
     "/Library/Developer/",
     "/Library/Java/",
     "/Applications/",
-    // Laravel Herd 托管的 PHP 工具链（~/Library/Application Support/Herd/bin）：
-    // app 自管的运行时组成部分（2026-09-23 owner 裁定整目录排除）
+    // Laravel Herd's managed PHP toolchain (~/Library/Application
+    // Support/Herd/bin): part of the app's self-managed runtime, the
+    // whole directory excluded
     "/Application Support/Herd/",
 ];
 
-/// 项目本地依赖目录特征：`npm install`/虚拟环境落在**具体项目里**的 bin
-/// （node_modules/.bin 的 playwright、.venv/bin 的工具……），不是用户装的
-/// 全局 CLI——归属项目域（待规划），全局清单不收
+/// Project-local dependency directory signatures: bins that `npm
+/// install`/virtualenvs land **inside a concrete project**
+/// (node_modules/.bin's playwright, tools in .venv/bin…) — not global
+/// CLIs the user installed; they belong to the project domain (planned
+/// separately) and never enter the global manifest
 const PROJECT_DEP_DIR_PATTERNS: &[&str] = &["/node_modules/", "/.venv/", "/venv/"];
 
 fn is_project_dep_dir(dir: &str) -> bool {
     PROJECT_DEP_DIR_PATTERNS.iter().any(|p| dir.contains(p))
 }
 
-/// 其它 App 的数据区目录：`$HOME/Library/Application Support/`、
-/// `$HOME/Library/Containers/`、`$HOME/Library/Group Containers/` 之下
-/// 即命中（纯词法前缀判断，无 fs 访问；Path::starts_with 按组件比较，
-/// `/Users/x` 骗不过 `/Users/x-y` 的前缀）。注意**不能一刀切整个
-/// `~/Library`**——pnpm 默认 PNPM_HOME 是 `~/Library/pnpm`，正常 CLI 目录。
+/// Other apps' data-area directories: anything under
+/// `$HOME/Library/Application Support/`, `$HOME/Library/Containers/`,
+/// `$HOME/Library/Group Containers/` matches (pure lexical prefix
+/// check, no fs access; Path::starts_with compares by component, so
+/// `/Users/x` can't fake out a `/Users/x-y` prefix). Note the whole
+/// `~/Library` must **not** be blanket-excluded — pnpm's default
+/// PNPM_HOME is `~/Library/pnpm`, a perfectly normal CLI directory.
 fn is_other_app_data_dir(dir: &Path, home: &Path) -> bool {
     [
         "Library/Application Support",
@@ -143,7 +182,8 @@ fn is_other_app_data_dir(dir: &Path, home: &Path) -> bool {
     .any(|rel| dir.starts_with(home.join(rel)))
 }
 
-/// 目录是否落在运行时/SDK 特征里（目录级豁免 npm/cargo 全局 bin）
+/// Whether the directory matches a runtime/SDK signature (with the
+/// directory-level exemption for npm/cargo global bins)
 fn is_runtime_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path) -> bool {
     if npm_bin_dir.is_some_and(|p| p == Path::new(dir)) || Path::new(dir) == cargo_bin {
         return false;
@@ -151,9 +191,11 @@ fn is_runtime_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path) -> bo
     RUNTIME_DIR_PATTERNS.iter().any(|p| dir.contains(p))
 }
 
-/// 身份键：`{来源}:{包名或规范名}:{bin 名}`。独立二进制无包名时用所在目录
-/// 防同名撞车。不用绝对路径——nvm 切 Node 大版本后 bin 路径整体迁移，
-/// 路径键会让人工标注全部失联（真机实测确认）。
+/// Identity key: `{source}:{package or canonical name}:{bin name}`.
+/// Standalone binaries without a package name use their directory to
+/// avoid same-name collisions. Not an absolute path — switching Node
+/// major versions under nvm migrates the whole bin path, and a path key
+/// would orphan every manual annotation (confirmed on a real machine).
 pub fn identity_key(source: CliSource, package: Option<&str>, name: &str, path: &str) -> String {
     match package {
         Some(p) => format!("{}:{}:{}", source.tag(), p, name),
@@ -168,16 +210,22 @@ pub fn identity_key(source: CliSource, package: Option<&str>, name: &str, path: 
     }
 }
 
-/// Agent 上报的待认领存根键（扫描找到真身时按 name+package 收编）
+/// Key of an Agent-reported pending-claim stub (adopted by name+package
+/// once the scan finds the real body)
 pub fn stub_key(name: &str, package: Option<&str>) -> String {
     format!("pending:{}:{}", name, package.unwrap_or(""))
 }
 
-/// 一次完整扫描：发现 → 元数据补齐 → 时间戳 → 取证归因 → Agent 识别 →
-/// 独立工具取证（签名）。全程只读文件系统与本机子进程，无网络。
-/// `signed_known`：已有签名结论且**文件大小未变**的身份键 → 字节大小
-/// （引擎侧传入，跳过重探——codesign 是子进程不值得每轮全量重跑；独立
-/// 工具自升级换二进制后大小变化即失效重探，旧结论对不上新二进制）。
+/// One full scan: discovery → metadata enrichment → timestamps →
+/// forensic attribution → Agent identification → standalone-tool
+/// forensics (signatures). Read-only over the filesystem and local
+/// subprocesses throughout; no network.
+/// `signed_known`: identity keys that already have a signature verdict
+/// and an **unchanged file size** → byte size (passed in by the engine;
+/// skips re-probing — codesign is a subprocess not worth rerunning in
+/// full every round; once a standalone tool self-upgrades and swaps the
+/// binary, the size changes, invalidating the skip and forcing a
+/// re-probe — the old verdict no longer matches the new binary).
 pub async fn full_scan(
     shell_path: &str,
     signed_known: &std::collections::HashMap<String, u64>,
@@ -187,19 +235,24 @@ pub async fn full_scan(
         .map(|h| PathBuf::from(h).join("bin"))
         .unwrap_or_else(|_| PathBuf::from(&home).join(".cargo/bin"));
 
-    // 元数据清单的子进程阶段（包管理器 CLI；失败降级为 None/空表）
+    // Subprocess stage for the metadata manifests (package-manager CLIs;
+    // failures degrade to None/empty maps)
     let npm_root = npm_global_root(shell_path).await;
     let npm_bin_dir = npm_root.as_deref().and_then(npm_bin_dir_of);
     let cargo_map = cargo_installed_map(shell_path).await;
 
-    // PATH 遍历 + npm 全局清单 + npx 缓存：同步 fs 大读（PATH 目录逐条
-    // metadata/read_link、npm 全局根逐包读 package.json、_npx 逐 hash 读
-    // 清单），与下方 buildinfo/取证同纪律——打包进一个 spawn_blocking，
-    // 别占共享 runtime 线程；panic 时 fallback 无损
+    // PATH walk + npm global manifest + npx cache: a synchronous fs big
+    // read (per-entry metadata/read_link on PATH directories,
+    // per-package package.json under the npm global root, per-hash
+    // manifests under _npx), same discipline as the buildinfo/forensics
+    // below — packed into one spawn_blocking so we don't hog shared
+    // runtime threads; a panic falls back losslessly
     let shell = shell_path.to_string();
     let home_scan = home.clone();
     let (raw, npx_extra, npm_map, cargo_map) = tokio::task::spawn_blocking(move || {
-        // npm 全局清单先收集：npx 缓存收集要拿它对"真全局已认领的包名"去重
+        // Collect the npm global manifest first: npx cache collection
+        // needs it to dedup against "package names already claimed by
+        // the true global"
         let npm_map = read_npm_global_map(npm_root.as_deref().unwrap_or(Path::new("")));
         let raw = discover(
             &shell,
@@ -218,10 +271,12 @@ pub async fn full_scan(
     })
     .await
     .unwrap_or_else(|_| (Vec::new(), Vec::new(), HashMap::new(), HashMap::new()));
-    // PATH 之外的第四路：npx 缓存（服务经 npx 拉起的版本事实源）
+    // The fourth lane beyond PATH: the npx cache (the version-fact
+    // source for services launched via npx)
     let mut raw = raw;
     raw.extend(npx_extra);
-    // 元数据补齐：npm/cargo 的包名与版本对到 bin 上
+    // Metadata enrichment: npm/cargo package names and versions matched
+    // onto bins
     for t in &mut raw {
         match t.source {
             CliSource::Npm => {
@@ -244,12 +299,15 @@ pub async fn full_scan(
         }
     }
 
-    // Go 工具：`go version -m` 读内嵌 module/版本（比 --version 探测准，
-    // 且 module path 直接接上 GitHost 版本追踪）
+    // Go tools: `go version -m` reads the embedded module/version (more
+    // accurate than --version probing, and the module path plugs
+    // straight into GitHost version tracking)
     enrich_go_tools(&mut raw, shell_path).await;
 
-    // buildinfo 仓库补齐（同步大读 60MB 级二进制，放 spawn_blocking；
-    // 只送路径进出——清单本体不进闭包，panic 时 fallback 无损）
+    // buildinfo repository enrichment (a synchronous big read over
+    // 60MB-class binaries, put in spawn_blocking; only paths cross the
+    // boundary — the manifest itself never enters the closure, so a
+    // panic falls back losslessly)
     {
         let targets: Vec<usize> = raw
             .iter()
@@ -278,8 +336,9 @@ pub async fn full_scan(
         }
     }
 
-    // 取证归因（同步 fs 大读——history 可达数十 MB、npm 日志至多 200 份，
-    // 放 spawn_blocking 别占共享 runtime 线程）
+    // Forensic attribution (a synchronous fs big read — history can be
+    // tens of MB, npm logs up to 200 files — in spawn_blocking so we
+    // don't hog shared runtime threads)
     let (history, npm_logs) = tokio::task::spawn_blocking(move || {
         let history = history_hits(&home);
         let logs = npm_log_hits(&home);
@@ -290,8 +349,11 @@ pub async fn full_scan(
     for t in &mut raw {
         t.attribution = forensics(t, &history, &npm_logs);
     }
-    // curl|sh 脚本安装的仓库归因：命令不点名目标 bin，靠"仓库尾段含 bin 名 +
-    // birthtime 时间窗"配对（保守：只给还没有任何归因的独立/未知工具补）
+    // Repository attribution for curl|sh script installs: the command
+    // names no target bin, so pairing relies on "repository tail
+    // containing the bin name + birthtime time window" (conservative:
+    // only fills standalone/unknown tools that have no attribution at
+    // all yet)
     for t in &mut raw {
         if t.attribution.is_none()
             && matches!(t.source, CliSource::Standalone | CliSource::Unknown)
@@ -309,21 +371,29 @@ pub async fn full_scan(
         }
     }
 
-    // 按包聚合：多 bin 的 formula/包（ffmpeg → ffmpeg/ffprobe/…）合并为一条，
-    // 其余命令名挂 bins——逐 bin 枚举会把清单撑爆（真机 136 条的根因之一）
+    // Aggregate per package: multi-bin formulas/packages (ffmpeg →
+    // ffmpeg/ffprobe/…) merge into one entry with the other command
+    // names in bins — per-bin enumeration would flood the manifest (one
+    // root cause of 136 entries on a real machine)
     let mut raw = aggregate_packages(raw);
 
-    // 版本探测：元数据缺位的工具（独立安装、brew 本体等）跑 `--version`/`-V`
-    //（三重防护见 probe_version）；有元数据的（brew/npm/cargo）不探测。
-    // 每轮扫描都重探——这类工具的版本只能来自探测，重扫即保鲜
+    // Version probing: tools without metadata (standalone installs,
+    // brew's own binaries etc.) run `--version`/`-V` (triple protection
+    // per probe_version); those with metadata (brew/npm/cargo) aren't
+    // probed. Re-probed every scan round — these tools' versions can
+    // only come from probing, so a rescan is the refresh
     probe_missing_versions(&mut raw, shell_path).await;
 
-    // Agent 识别（纯函数，见 agent.rs）：只认内置名录（Known）；人工层
-    // kind 在快照合并时终局覆盖，不经过这里（依赖嗅探已按 2026-09-29
-    // 裁定删除）。名录同时携带经核实的官方仓库（known_repo，2026-10-05）：
-    // standalone 安装的 Agent 借此自动获得版本检查来源（写自动层
-    // repository，人工层 repo_url 终局覆盖）——不覆盖安装脚本取证来的
-    // 仓库（机器证据比产品名录更贴近这台机器的事实）
+    // Agent identification (pure functions, see agent.rs): the built-in
+    // list only (Known); the manual layer's kind overrides finally at
+    // snapshot merge, never passing through here (dependency sniffing
+    // has been deleted). The list also carries verified official
+    // repositories (known_repo): standalone-installed Agents thereby
+    // gain a version-check source automatically (written to the
+    // automatic-layer repository; the manual layer's repo_url overrides
+    // finally) — it doesn't overwrite repositories obtained from
+    // install-script forensics (machine evidence is closer to this
+    // machine's facts than the product's list)
     for t in &mut raw {
         t.agent_confidence = agent::detect(&t.name, t.package.as_deref());
         if t.repository.is_none() {
@@ -331,8 +401,9 @@ pub async fn full_scan(
         }
     }
 
-    // 独立安装工具的代码签名（仅无包管理器元数据者；已有结论的身份键
-    // 不重探——signed_known 由引擎侧传入）
+    // Code signatures of standalone-installed tools (only those without
+    // package-manager metadata; identity keys with existing verdicts
+    // aren't re-probed — signed_known is passed in by the engine)
     probe_standalone_signatures(&mut raw, signed_known).await;
 
     raw.into_iter()
@@ -358,19 +429,23 @@ pub async fn full_scan(
                     agent_confidence: t.agent_confidence,
                     file_size: t.file_size,
                     code_signed: t.code_signed,
-                    // Agent 元数据（login_state/mcp_servers）不在这里产出：
-                    // 管线尾部由 agent_meta::enrich 回填（run_cli_scan 调用）
+                    // Agent metadata (login_state/mcp_servers) isn't
+                    // produced here: the pipeline tail backfills it via
+                    // agent_meta::enrich (called by run_cli_scan)
                     login_state: None,
                     mcp_servers: None,
                     description: None,
                     license: None,
-                    // 版本历史（server 查询产物）与 used_by（dep_index 挂载）
-                    // 同样不在扫描产出：前者保旧、后者由 run_cli_scan 的
-                    // dep_index 接线挂到 fresh 上
+                    // Version history (a server query product) and
+                    // used_by (dep_index mounting) are likewise not scan
+                    // products: the former is kept old, the latter is
+                    // mounted onto fresh by run_cli_scan's dep_index
+                    // wiring
                     version_history: None,
                     used_by: None,
-                    // 缺失标记只在 apply_scan 的缺失支路写入（0.9.1 ④）：
-                    // 管线产物是"盘上事实"，恒为常态
+                    // The missing flag is written only in apply_scan's
+                    // missing branch: pipeline products are
+                    // "on-disk facts" and are always the normal state
                     cli_missing: false,
                     attribution,
                 },
@@ -379,9 +454,11 @@ pub async fn full_scan(
         .collect()
 }
 
-/// 脚本安装命中与工具的配对：仓库尾段包含 bin 名（tapd-cli ← tapd），
-/// 且安装时间窗吻合（history_matches_birthtime 的同一容差）。名字过短的
-/// （<2 字符）匹配太松，拒绝——宁可少归因不误归因。
+/// Pairing of a script-install hit with a tool: the repository tail
+/// contains the bin name (tapd-cli ← tapd), and the install time window
+/// matches (the same tolerance as history_matches_birthtime). Names too
+/// short (<2 chars) match too loosely and are rejected — better fewer
+/// attributions than wrong ones.
 fn script_matches_tool(hit: &HistoryHit, tool: &RawTool) -> bool {
     let Some(repo) = &hit.script_repo else {
         return false;
@@ -395,9 +472,12 @@ fn script_matches_tool(hit: &HistoryHit, tool: &RawTool) -> bool {
         && attribution::history_matches_birthtime(hit.at_ms, tool.installed_at_ms)
 }
 
-/// PATH 目录扫描（同步、纯 fs）。同一名字多处出现时 PATH 顺序靠前者胜出。
-/// npm_map/cargo_map 用于同目录的运行时自带二进制过滤（见模块头注释）；
-/// map 拿不到（对应工具链不在/失败）时不按目录过滤，退回全收。
+/// PATH directory scan (synchronous, pure fs). With the same name
+/// appearing in several places, the earlier PATH order wins.
+/// npm_map/cargo_map filter runtime-bundled binaries sharing the
+/// directory (see the module header); when a map is unavailable (the
+/// toolchain is missing/failed), no per-directory filtering happens and
+/// everything is admitted as a fallback.
 fn discover(
     path_env: &str,
     npm_bin_dir: Option<&Path>,
@@ -414,22 +494,27 @@ fn discover(
         if SYSTEM_DIR_PREFIXES.iter().any(|p| dir_str.starts_with(p)) {
             continue;
         }
-        // TCC「App 数据」门控（macOS 15+，26 上更激进）：宿主 App 把自家 bin
-        // 塞进 ~/Library/{Application Support,Containers,Group Containers}/
-        //（如 Laravel Herd 的 ~/Library/Application Support/Herd/bin 进了用户
-        // PATH），逐目录 read_dir 枚举会在这些目录上触发「"NoTerm"想访问其他
-        // App 的数据」系统弹窗——每次启动一遍（2026-10-09 dogfood 实录），隐私
-        // 面也说不过去。命中即整目录跳过（read_dir 之前，无任何 fs 访问）：
-        // 宿主 App 集成的 CLI 不进清单——它们是宿主的运行时组成部分，与
-        // RUNTIME_DIR_PATTERNS 的 Herd 条目同理，这里把同类宿主一网打尽
+        // TCC "app data" gating (macOS 15+, stricter on 26): host apps
+        // stuff their own bins into ~/Library/{Application Support,
+        // Containers, Group Containers}/ (e.g. Laravel Herd's
+        // ~/Library/Application Support/Herd/bin on the user's PATH);
+        // enumerating these directories with read_dir triggers the
+        // ""NoTerm" wants to access data from other apps" system dialog
+        // — once per launch — and the privacy story is unacceptable.
+        // A hit skips the whole directory (before read_dir, zero fs
+        // access): host-app-integrated CLIs don't enter the manifest —
+        // they're part of the host's runtime, same rationale as
+        // RUNTIME_DIR_PATTERNS' Herd entry; this catches every host of
+        // the same kind
         if is_other_app_data_dir(&dir_path, Path::new(home)) {
             continue;
         }
         if is_runtime_dir(dir_str, npm_bin_dir, cargo_bin) || is_project_dep_dir(dir_str) {
             continue;
         }
-        // npm 全局 bin：与 node 自带二进制（node/npm/npx）同目录，
-        // 按全局清单过滤——清单命中的才是 `npm i -g` 装的
+        // npm global bin: shares the directory with node's bundled
+        // binaries (node/npm/npx), filtered by the global manifest —
+        // only manifest hits were installed via `npm i -g`
         let is_npm_bin = npm_bin_dir.is_some_and(|p| p == Path::new(dir_str))
             || dir_str.contains("/.nvm/versions/node/");
         let is_cargo_bin = Path::new(dir_str) == cargo_bin;
@@ -455,8 +540,10 @@ fn discover(
                 .map(|d| d.as_millis() as u64);
             let path_str = full.to_string_lossy().to_string();
 
-            // 软链目标解析一次，三处消费：brew Cellar、pnpm/bun 虚拟存储、pipx venv
-            //（链接目标自带包名与版本线索，比目录前缀强一个量级）
+            // The symlink target is resolved once and consumed in three
+            // places: brew Cellar, pnpm/bun virtual stores, pipx venv
+            // (link targets carry package-name and version clues, an
+            // order of magnitude stronger than directory prefixes)
             let link_target = std::fs::read_link(&full).ok().map(|link| {
                 let resolved = if link.is_absolute() {
                     link
@@ -466,8 +553,10 @@ fn discover(
                 resolved.to_string_lossy().to_string()
             });
 
-            // brew：符号链接指向 Cellar，链接目标自带 formula 与版本；
-            // 依赖带进来的公式（installed_on_request=false）不进清单
+            // brew: the symlink points into Cellar, and the link target
+            // carries the formula and version; formulas pulled in as
+            // dependencies (installed_on_request=false) don't enter the
+            // manifest
             if let Some(resolved) = &link_target
                 && let Some((formula, version)) = parse_cellar_path(resolved)
             {
@@ -492,9 +581,12 @@ fn discover(
                 continue;
             }
 
-            // brew cask：符号链接指向 Caskroom（`brew install --cask`）。
-            // cask 不参与 formula 依赖树（恒为用户显式动作），全收、无需回执；
-            // 版本查询走 cask API、升级命令带 --cask（cask 标记驱动）
+            // brew cask: the symlink points into Caskroom (`brew install
+            // --cask`). Casks don't participate in the formula
+            // dependency tree (always explicit user actions) — all
+            // admitted, no receipt needed; version queries go to the
+            // cask API, upgrade commands carry --cask (driven by the
+            // cask flag)
             if let Some(resolved) = &link_target
                 && let Some((token, version)) = parse_caskroom_path(resolved)
             {
@@ -517,8 +609,10 @@ fn discover(
                 continue;
             }
 
-            // pnpm 全局 bin：软链指向 global/.pnpm/<pkg>@<ver>/…（垫片可落在
-            // PNPM_HOME 之外的 PATH 目录，按目标归因而非目录猜）
+            // pnpm global bin: the symlink points into
+            // global/.pnpm/<pkg>@<ver>/… (shims can land in PATH
+            // directories outside PNPM_HOME, so attribution goes by
+            // target, not by directory guessing)
             if let Some(resolved) = &link_target
                 && let Some((pkg, ver)) = parse_pnpm_link(resolved)
             {
@@ -541,11 +635,13 @@ fn discover(
                 continue;
             }
 
-            // bun 全局 bin：软链指向 install/global/node_modules/<pkg>/…
+            // bun global bin: the symlink points into
+            // install/global/node_modules/<pkg>/…
             if let Some(resolved) = &link_target
                 && let Some(pkg) = parse_bun_link(resolved)
             {
-                // 包目录里的 package.json：读版本（依赖嗅探已删除）
+                // The package directory's package.json: read the version
+                // (dependency sniffing has been deleted)
                 let version = bun_package_meta(resolved);
                 out.push(RawTool {
                     name: name.clone(),
@@ -566,8 +662,9 @@ fn discover(
                 continue;
             }
 
-            // pipx：软链指向 pipx venv（默认 ~/.local/bin，但 PIPX_BIN_DIR 可
-            // 配到别处）；版本读 venv 里的 pipx_metadata.json
+            // pipx: the symlink points into a pipx venv (default
+            // ~/.local/bin, but PIPX_BIN_DIR can move it); the version
+            // is read from the venv's pipx_metadata.json
             if let Some(resolved) = &link_target
                 && let Some(venv_dir) = pipx_venv_dir(resolved)
             {
@@ -591,8 +688,9 @@ fn discover(
                 continue;
             }
 
-            // cargo bin 里的 rustup shim（rustc/rustup/cargo 等工具链本体）
-            // 不是用户 `cargo install` 装的：只收 install 清单命中的
+            // rustup shims in cargo bin (the toolchain proper:
+            // rustc/rustup/cargo etc.) aren't user `cargo install`
+            // products: only install-manifest hits are admitted
             if is_cargo_bin && !cargo_map.is_empty() {
                 if let Some((pkg, ver)) = cargo_map.get(&name) {
                     out.push(RawTool {
@@ -615,7 +713,8 @@ fn discover(
                 continue;
             }
 
-            // npm 全局 bin：清单命中才收（node/npm/npx/corepack 不在清单里）
+            // npm global bin: admitted only on manifest hit (node/npm/
+            // npx/corepack aren't in the manifest)
             if is_npm_bin && !npm_map.is_empty() {
                 if let Some(entry) = npm_map.get(&name) {
                     out.push(RawTool {
@@ -639,8 +738,10 @@ fn discover(
             }
 
             let source = classify_dir(dir_str, npm_bin_dir, cargo_bin, home);
-            // 独立安装（无包管理器元数据）顺手取文件大小——fs metadata 已在
-            // 手上；代码签名是子进程，探测阶段统一跑
+            // Standalone installs (no package-manager metadata) pick up
+            // the file size in passing — the fs metadata is already at
+            // hand; code signatures are subprocesses, run in the probe
+            // stage
             let file_size = match source {
                 CliSource::Standalone | CliSource::Unknown => Some(meta.len()),
                 _ => None,
@@ -666,9 +767,12 @@ fn discover(
     out
 }
 
-/// Homebrew 安装回执判定：`installed_on_request=false` 是被其它公式依赖
-/// 带进来的（brew 依赖树常上百个公式），不是用户敲 install 装的。
-/// 回执缺失/字段缺失时保守收录——宁可多显不误删用户工具。
+/// Homebrew install-receipt verdict: `installed_on_request=false`
+/// means the formula was pulled in as a dependency of others (brew
+/// dependency trees routinely span hundreds of formulas), not installed
+/// by a user-typed install. Missing receipt/field admits
+/// conservatively — better one extra entry than wrongly hiding a user
+/// tool.
 fn brew_explicitly_installed(resolved: &str) -> bool {
     let parts: Vec<&str> = resolved.split('/').collect();
     let Some(i) = parts.iter().position(|p| *p == "Cellar") else {
@@ -699,9 +803,11 @@ fn parse_cellar_path(resolved: &str) -> Option<(String, String)> {
     Some((formula.to_string(), version.to_string()))
 }
 
-/// `/opt/homebrew/Caskroom/flutter/3.47.2/flutter/bin/flutter` → ("flutter", "3.47.2")。
-/// cask 版本段可含逗号重打包序号（musescore 真例 `4.7.2.260525085,4.7.2`），
-/// 取逗号前主段——与 cask API 的 version 字段同口径归一，比较才有意义。
+/// `/opt/homebrew/Caskroom/flutter/3.47.2/flutter/bin/flutter` →
+/// ("flutter", "3.47.2"). The cask version segment may contain a
+/// comma-repack suffix (real musescore case `4.7.2.260525085,4.7.2`);
+/// the main segment before the comma is taken — normalized the same way
+/// as the cask API's version field, so comparisons mean something.
 fn parse_caskroom_path(resolved: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = resolved.split('/').collect();
     let i = parts.iter().position(|p| *p == "Caskroom")?;
@@ -714,14 +820,17 @@ fn parse_caskroom_path(resolved: &str) -> Option<(String, String)> {
     Some((token.to_string(), version.to_string()))
 }
 
-/// pnpm 全局 bin 软链目标：
-/// `~/Library/pnpm/global/5/.pnpm/<name>@<ver>/node_modules/<pkg>/…` → (包名, 版本)。
-/// scoped 包在 .pnpm 目录名里编码为 `_@scope+pkg@ver`（v11 换全局目录位置也不
-/// 影响——按 `.pnpm/<seg>@<ver>` 特征匹配，与具体层级无关）。
+/// pnpm global bin symlink target:
+/// `~/Library/pnpm/global/5/.pnpm/<name>@<ver>/node_modules/<pkg>/…` →
+/// (package name, version). Scoped packages are encoded in the .pnpm
+/// directory name as `_@scope+pkg@ver` (v11's relocation of the global
+/// directory doesn't matter — matching goes by the `.pnpm/<seg>@<ver>`
+/// signature, independent of the concrete nesting level).
 fn parse_pnpm_link(resolved: &str) -> Option<(String, String)> {
     let idx = resolved.find("/.pnpm/")? + "/.pnpm/".len();
     let seg = resolved[idx..].split('/').next()?;
-    // 版本取最后一个 '@' 之后（包名可含 @，scoped 编码名也含 @）
+    // The version is what follows the last '@' (package names may
+    // contain @, and so do scoped encoded names)
     let at = seg.rfind('@')?;
     let (raw_name, ver) = seg.split_at(at);
     let ver = &ver[1..];
@@ -736,8 +845,10 @@ fn parse_pnpm_link(resolved: &str) -> Option<(String, String)> {
     Some((name, ver.to_string()))
 }
 
-/// bun 全局 bin 软链目标：`~/.bun/install/global/node_modules/<pkg>/…` → 包名。
-/// scoped 包按 node_modules 惯例两段（@scope/pkg）。
+/// bun global bin symlink target:
+/// `~/.bun/install/global/node_modules/<pkg>/…` → package name. Scoped
+/// packages follow the node_modules two-segment convention
+/// (@scope/pkg).
 fn parse_bun_link(resolved: &str) -> Option<String> {
     let marker = "/install/global/node_modules/";
     let idx = resolved.find(marker)? + marker.len();
@@ -753,7 +864,8 @@ fn parse_bun_link(resolved: &str) -> Option<String> {
     }
 }
 
-/// bun 包目录（软链目标剥到包名层）里的 package.json：读本地版本
+/// The package.json in the bun package directory (the symlink target
+/// stripped down to the package level): reads the local version
 fn bun_package_meta(resolved: &str) -> Option<String> {
     let pkg = parse_bun_link(resolved)?;
     let marker = "/install/global/node_modules/";
@@ -762,16 +874,19 @@ fn bun_package_meta(resolved: &str) -> Option<String> {
     read_package_json_meta(&dir)
 }
 
-/// `<dir>/package.json` 的版本字段。读失败/解析失败 = None；读到清单后
-/// version 字段缺失同样只是版本未知（P2-7 的解耦语义保留：字段缺失与
-/// 读失败是两回事，调用方按 None 保旧）
+/// The version field of `<dir>/package.json`. Read/parse failure =
+/// None; a manifest read where the version field is missing is likewise
+/// just "version unknown" (the decoupling semantics are preserved: a
+/// missing field and a failed read are different things; the caller
+/// keeps the old value on None)
 fn read_package_json_meta(dir: &Path) -> Option<String> {
     let json = std::fs::read_to_string(dir.join("package.json")).ok()?;
     let v = serde_json::from_str::<serde_json::Value>(&json).ok()?;
     v["version"].as_str().map(str::to_string)
 }
 
-/// pipx venv 软链目标 → venv 目录（`…/pipx/venvs/<name>` 整段）
+/// pipx venv symlink target → the venv directory (the whole
+/// `…/pipx/venvs/<name>` segment)
 fn pipx_venv_dir(resolved: &str) -> Option<String> {
     let marker = "/pipx/venvs/";
     let idx = resolved.find(marker)? + marker.len();
@@ -782,9 +897,10 @@ fn pipx_venv_dir(resolved: &str) -> Option<String> {
     Some(format!("{}/{}", &resolved[..idx - 1], venv))
 }
 
-/// venv 的 pipx_metadata.json：(main_package 名, 版本)。
-/// 旧版 pipx 无此文件时返回 (None, None)——来源身份仍然成立（软链指向 venv），
-/// 只是包名/版本缺位。
+/// The venv's pipx_metadata.json: (main_package name, version). Older
+/// pipx without this file yields (None, None) — the source identity
+/// still holds (the symlink points into the venv); only the package
+/// name/version are missing.
 fn pipx_venv_meta(venv_dir: &str) -> (Option<String>, Option<String>) {
     let Ok(json) = std::fs::read_to_string(format!("{venv_dir}/pipx_metadata.json")) else {
         return (None, None);
@@ -799,10 +915,12 @@ fn pipx_venv_meta(venv_dir: &str) -> (Option<String>, Option<String>) {
     )
 }
 
-/// `go version -m <bin>` 输出的主模块行：
-/// `mod\tgithub.com/o/r\tv1.2.3\th1:…`（字段 tab 分隔，首列是键）→ (module, 版本)。
-/// Go 1.13+ 的二进制都内嵌 buildinfo——`go install` 装的工具版本与仓库
-/// 一次子进程全拿到（含 module path → GitHost 版本追踪）。
+/// The main-module line of `go version -m <bin>` output:
+/// `mod\tgithub.com/o/r\tv1.2.3\th1:…` (tab-separated fields, the
+/// first column is the key) → (module, version). Go 1.13+ binaries all
+/// embed buildinfo — one subprocess yields both the version and the
+/// repository of a `go install` tool (including the module path →
+/// GitHost version tracking).
 fn parse_go_version_m(text: &str) -> Option<(String, String)> {
     for line in text.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
@@ -816,12 +934,16 @@ fn parse_go_version_m(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// go module path → 仓库 URL（剥 `/vN` 主版本后缀）。只认 git 托管域名：
-/// `golang.org/x/…` 这类 vanity 路径不是 git 服务器，ls-remote 查不到，
-/// 回推出去只会制造永远"未检查"的假希望——不硬猜。内网 GitLab
-/// （`gitlab.` 前缀任意 host，如 gitlab.alibaba-inc.com）是真 git 服务，
-/// 但仓库根段数不定（嵌套 group）——按最常见形态截前两段（group/project），
-/// 截错只是 ls-remote 落空（None），无副作用。
+/// go module path → repository URL (stripping the `/vN` major-version
+/// suffix). Only git-hosting domains are accepted: vanity paths like
+/// `golang.org/x/…` aren't git servers, ls-remote finds nothing, and
+/// recovering a URL would only manufacture false hope stuck at "not
+/// checked" forever — no hard guessing. Intranet GitLabs (any host with
+/// a `gitlab.` prefix, e.g. gitlab.alibaba-inc.com) are real git
+/// services, but the repository root's segment count varies (nested
+/// groups) — truncating to the first two segments (group/project), the
+/// most common shape; a wrong truncation only makes ls-remote miss
+/// (None), no side effects.
 fn go_module_repo(module: &str) -> Option<String> {
     let mut m = module;
     if let Some((head, tail)) = m.rsplit_once('/')
@@ -841,9 +963,11 @@ fn go_module_repo(module: &str) -> Option<String> {
     if !known && !internal_gitlab {
         return None;
     }
-    // 内网 GitLab 嵌套 group 常见，module path 常带仓库内子目录
-    //（gitlab.alibaba-inc.com/group/repo/server/cmd/pas 真例）——
-    // 截到 host + 两段（group/project 是 GitLab 最常见仓库形态）
+    // Nested groups are common on intranet GitLabs, and module paths
+    // often carry in-repo subdirectories (real case:
+    // gitlab.alibaba-inc.com/group/repo/server/cmd/pas) — truncate to
+    // host + two segments (group/project is GitLab's most common
+    // repository shape)
     if internal_gitlab {
         segs.truncate(3);
     }
@@ -851,13 +975,17 @@ fn go_module_repo(module: &str) -> Option<String> {
     super::parse_repo_url(&url).map(|_| url)
 }
 
-/// 纯 fs 读 Go 二进制内嵌的 buildinfo 主模块路径（不依赖 `go` 命令——
-/// 用户机器常没装 go，Agent 装的 Go 工具又不在 ~/go/bin，`go version -m`
-/// 通道两头都够不着；buildinfo 是链接器写进 rodata 的纯文本，直接找
-/// magic 解析即可，零子进程）。
-/// 流式分块扫描：magic 命中即停（通常在前几个块），全文件也不驻留内存
-///（大 Go 工具可数十 MB，整读只为找一个 14 字节标记太奢侈）；块尾保留
-/// 一个 magic 长度的重叠，跨块边界的命中不漏。
+/// Pure-fs read of a Go binary's embedded buildinfo main-module path
+/// (no dependency on the `go` command — user machines often lack go,
+/// Agent-installed Go tools aren't in ~/go/bin either, so the
+/// `go version -m` channel is out of reach at both ends; buildinfo is
+/// plain text the linker writes into rodata — find the magic and parse,
+/// zero subprocesses).
+/// Streaming chunked scan: stop at the first magic hit (usually within
+/// the first few chunks), and the whole file never resides in memory
+/// (large Go tools run to tens of MB; reading it all just to find a
+/// 14-byte marker is wasteful); one magic-length overlap is kept at the
+/// chunk tail so hits spanning chunk boundaries aren't missed.
 fn read_go_buildinfo_module(path: &str) -> Option<String> {
     use std::io::Read as _;
     const MAGIC: &[u8] = b"\xff Go buildinf:";
@@ -867,12 +995,14 @@ fn read_go_buildinfo_module(path: &str) -> Option<String> {
     loop {
         let n = f.read(&mut chunk).ok()?;
         if n == 0 {
-            return None; // EOF 未命中
+            return None; // EOF without a hit
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(hit) = buf.windows(MAGIC.len()).position(|w| w == MAGIC) {
-            // 命中后再补读至多 1KB（模块路径可能跨块尾；magic 后是二进制头
-            // ——指针/flags 含 NUL，随后 `path\n<module>\nmod…`）
+            // After the hit, read at most 1KB more (the module path may
+            // cross the chunk tail; after the magic comes a binary
+            // header — pointers/flags containing NUL, then
+            // `path\n<module>\nmod…`)
             let after = hit + MAGIC.len();
             while buf.len() < after + 1024 {
                 let n = f.read(&mut chunk).ok()?;
@@ -882,7 +1012,8 @@ fn read_go_buildinfo_module(path: &str) -> Option<String> {
                 buf.extend_from_slice(&chunk[..n]);
             }
             let window = &buf[after..(after + 1024).min(buf.len())];
-            // 逐 token 找 "path"，其后第一个非空 token 即主模块路径
+            // Scan tokens for "path"; the first non-empty token after
+            // it is the main-module path
             let mut tokens = window
                 .split(|&b| b == 0 || b == b'\n')
                 .filter(|t| !t.is_empty());
@@ -896,14 +1027,16 @@ fn read_go_buildinfo_module(path: &str) -> Option<String> {
             }
             return None;
         }
-        // 未命中：只留块尾重叠（magic 跨块时下一轮仍能对上），其余丢弃
+        // No hit: keep only the chunk-tail overlap (a magic spanning
+        // chunks still matches next round), discard the rest
         let keep = MAGIC.len() - 1;
         let split_at = buf.len().saturating_sub(keep);
         buf.drain(..split_at);
     }
 }
 
-/// Go 工具补齐：`go version -m` 读内嵌 module 与版本（有则免 `--version` 探测）
+/// Go tool enrichment: `go version -m` reads the embedded module and
+/// version (when present, no `--version` probing needed)
 async fn enrich_go_tools(raw: &mut [RawTool], shell_path: &str) {
     let targets: Vec<usize> = raw
         .iter()
@@ -917,7 +1050,8 @@ async fn enrich_go_tools(raw: &mut [RawTool], shell_path: &str) {
             continue;
         };
         if let Some((module, version)) = parse_go_version_m(&out) {
-            // go install 的"包名"就是 module path（pkg.go.dev 的索引键）
+            // A `go install` "package name" is the module path (the
+            // pkg.go.dev index key)
             raw[i].package = Some(module.clone());
             if raw[i].version.is_none() {
                 raw[i].version = Some(version);
@@ -929,13 +1063,20 @@ async fn enrich_go_tools(raw: &mut [RawTool], shell_path: &str) {
     }
 }
 
-/// npx 缓存清单：`~/.npm/_npx/<hash>/package.json` 的 dependencies 声明该次
-/// 调用的目标包，实际版本在 node_modules 里。同包多个 hash 目录（历史多次
-/// npx 拉过不同版本）取最新目录。这些不在 PATH 上——npx 裸调用永远用缓存
-/// 那份（npm/cli#700），所以"当前版本"的事实就在缓存 package.json 里。
-/// `npm_map`（npm 全局清单，本轮先于 npx 收集）用于去重：包名已被 npm 全局
-/// 认领的缓存条目不收（真全局与 npx 缓存同包并存时只留真全局一条——
-/// 2026-09-28 真机：mysql-mcp-server 双身份重复；scoped 名精确全等才算同包）。
+/// npx cache manifest: the dependencies of `~/.npm/_npx/<hash>/
+/// package.json` declare that invocation's target packages; the actual
+/// versions live in node_modules. Multiple hash directories of the same
+/// package (npx pulled different versions over time) resolve to the
+/// newest directory. These aren't on PATH — a bare npx call forever
+/// uses the cached copy (npm/cli#700), so the "current version" facts
+/// live in the cache's package.json.
+/// `npm_map` (the npm global manifest, collected before npx this
+/// round) is used for dedup: cache entries whose package name is
+/// already claimed by the npm global aren't collected (when the true
+/// global and the npx cache both hold a package, only the true-global
+/// entry stays — real-machine case: mysql-mcp-server with a dual
+/// identity; scoped names must match by exact equality to count as the
+/// same package).
 fn npx_cache_tools(home: &str, npm_map: &HashMap<String, NpmGlobalEntry>) -> Vec<RawTool> {
     let global_packages: std::collections::HashSet<&str> =
         npm_map.values().map(|e| e.package.as_str()).collect();
@@ -943,7 +1084,8 @@ fn npx_cache_tools(home: &str, npm_map: &HashMap<String, NpmGlobalEntry>) -> Vec
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
     };
-    // hash 目录按修改时间倒序：同包取最新缓存
+    // hash directories in reverse mtime order: same package takes the
+    // newest cache
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
@@ -975,15 +1117,18 @@ fn npx_cache_tools(home: &str, npm_map: &HashMap<String, NpmGlobalEntry>) -> Vec
             .map(|d| d.as_millis() as u64);
         let node_modules = dir.join("node_modules");
         for pkg in deps.keys() {
-            // npm 全局已认领同包：缓存条目是同一份安装的另一重身份，不收
-            //（包名精确全等，scoped 名整体比对；npx 独有包不受影响）
+            // Same package already claimed by the npm global: the cache
+            // entry is another identity of the same install, not
+            // collected (exact package-name equality, scoped names
+            // compared whole; npx-only packages unaffected)
             if global_packages.contains(pkg.as_str()) {
                 continue;
             }
             if !seen_pkg.insert(pkg.clone()) {
                 continue;
             }
-            // scoped 包两段目录：node_modules/@scope/pkg
+            // Scoped packages span two directories:
+            // node_modules/@scope/pkg
             let pkg_dir = if let Some(rest) = pkg.strip_prefix('@') {
                 rest.split_once('/').map_or_else(
                     || node_modules.join(pkg),
@@ -1004,7 +1149,8 @@ fn npx_cache_tools(home: &str, npm_map: &HashMap<String, NpmGlobalEntry>) -> Vec
     out
 }
 
-/// npx 缓存里的单个包 → RawTool（主命令选与包名同名的 bin，其余挂 bins）
+/// A single package in the npx cache → RawTool (the primary command is
+/// the bin named like the package; the rest go to bins)
 fn npx_collect_package(
     pkg: &str,
     pkg_dir: &Path,
@@ -1083,12 +1229,16 @@ fn classify_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path, home: &
     if dir == format!("{home}/go/bin") {
         return CliSource::Go;
     }
-    // 注意：`~/.local/bin` 刻意**不**映射 Pipx——它是公共下水道（Go 装的、
-    // 手动下载的、pipx 装的都在里面），pipx 身份由软链目标判定
-    //（discover 里的 pipx_venv_dir 分支），看不出的落 Standalone。
-    // `/usr/local/bin` 同理不映射 Homebrew——真 brew 条目是 Cellar 软链
-    //（已被更前面的链接解析捕获），剩下的恰恰是 curl 直装的独立工具
-    // npm 全局 bin 的路径特征（npm root -g 失败时的兜底）
+    // Note: `~/.local/bin` deliberately does **not** map to Pipx — it's
+    // a public catch-all (Go installs, manual downloads, and pipx
+    // installs all land there); pipx identity comes from the symlink
+    // target (the pipx_venv_dir branch in discover), and what that
+    // can't identify falls to Standalone. `/usr/local/bin` likewise
+    // doesn't map to Homebrew — true brew entries are Cellar symlinks
+    // (already captured by the earlier link resolution), and what
+    // remains is precisely curl-installed standalone tools.
+    // npm global bin path signatures (the fallback when `npm root -g`
+    // fails)
     if dir.contains("/.nvm/versions/node/") || dir.contains("/lib/node_modules/.bin/") {
         return CliSource::Npm;
     }
@@ -1101,28 +1251,33 @@ fn classify_dir(dir: &str, npm_bin_dir: Option<&Path>, cargo_bin: &Path, home: &
     CliSource::Standalone
 }
 
-/// npm 全局根：`npm root -g`（唯一子进程）。失败 → None（npm bin 目录的
-/// 清单过滤退回全收兜底）。
+/// npm global root: `npm root -g` (the one subprocess). Failure → None
+/// (the npm bin directory's manifest filtering falls back to admitting
+/// everything).
 async fn npm_global_root(shell_path: &str) -> Option<PathBuf> {
     run_capture("npm", &["root", "-g"], shell_path, 8)
         .await
         .map(|root| PathBuf::from(root.trim()))
 }
 
-/// npm 全局 bin 目录（root 剥两层：`<prefix>/lib/node_modules` → `<prefix>/bin`）
+/// npm global bin directory (root stripped two levels:
+/// `<prefix>/lib/node_modules` → `<prefix>/bin`)
 fn npm_bin_dir_of(root: &Path) -> Option<PathBuf> {
     root.ancestors().nth(2).map(|prefix| prefix.join("bin"))
 }
 
-/// npm 全局清单条目（`read_npm_global_map` 的值；bin 名 → 包身份）
+/// npm global manifest entry (the value of `read_npm_global_map`;
+/// bin name → package identity)
 #[derive(Debug, Clone)]
 pub(crate) struct NpmGlobalEntry {
     pub package: String,
     pub version: String,
 }
 
-/// npm 全局清单（纯 fs 读 `<npm root -g>` 下的 package.json，比解析
-/// `npm ls` 输出稳，且拿到 bin 名 ↔ 包名映射）。返回 bin 名 → 包条目。
+/// npm global manifest (pure fs reads of package.json under
+/// `npm root -g`, steadier than parsing `npm ls` output, and it yields
+/// the bin name ↔ package name mapping). Returns bin name → package
+/// entry.
 fn read_npm_global_map(root: &Path) -> HashMap<String, NpmGlobalEntry> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -1138,7 +1293,7 @@ fn read_npm_global_map(root: &Path) -> HashMap<String, NpmGlobalEntry> {
             continue;
         }
         if file_name.starts_with('@') {
-            // scoped 包：@scope/pkg 两层目录
+            // scoped packages: @scope/pkg spans two directory levels
             if let Ok(scoped) = std::fs::read_dir(&dir) {
                 for sub in scoped.flatten() {
                     collect_npm_package(&sub.path(), &mut map);
@@ -1163,9 +1318,10 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
     let (Some(name), Some(version)) = (name, version) else {
         return;
     };
-    // Node 发行版自带 npm/corepack（corepack 还借名提供 yarn/pnpm shim）：
-    // 环境组成部分不是用户装的，不进清单。用户 `npm i -g yarn` 装的
-    // name 是 "yarn"，不受影响。
+    // Node distributions bundle npm/corepack (corepack even provides
+    // yarn/pnpm shims under borrowed names): environment components,
+    // not user installs, kept out of the manifest. A user's `npm i -g
+    // yarn` has name "yarn" and is unaffected.
     if name == "npm" || name == "corepack" {
         return;
     }
@@ -1183,7 +1339,8 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
     };
     match &pkg["bin"] {
         serde_json::Value::String(_bin) => {
-            // bin 为路径字符串时，bin 名是包名去 scope
+            // When bin is a path string, the bin name is the package
+            // name without its scope
             let plain = name.rsplit('/').next().unwrap_or(&name).to_string();
             push_bin(&plain);
         }
@@ -1196,8 +1353,8 @@ fn collect_npm_package(dir: &Path, map: &mut HashMap<String, NpmGlobalEntry>) {
     }
 }
 
-/// `cargo install --list`：`tauri-cli v2.11.0:` + 缩进行是 bin 名。
-/// 返回 bin 名 → (crate 名, 版本)。
+/// `cargo install --list`: `tauri-cli v2.11.0:` plus indented lines
+/// are bin names. Returns bin name → (crate name, version).
 async fn cargo_installed_map(shell_path: &str) -> HashMap<String, (String, String)> {
     let Some(output) = run_capture("cargo", &["install", "--list"], shell_path, 10).await else {
         return HashMap::new();
@@ -1230,9 +1387,11 @@ fn parse_cargo_install(text: &str) -> HashMap<String, (String, String)> {
     map
 }
 
-/// 交互历史里的安装命令（zsh 优先，bash 兜底；纯本地解析）。
-/// 大历史（可达数十 MB）直接把 lossy Cow 借给解析器，不再 to_string
-/// 复制一份——解析只产安装命中，原始文本不驻留。
+/// Install commands from interactive history (zsh first, bash
+/// fallback; purely local parsing). Large histories (tens of MB) lend
+/// the lossy Cow straight to the parser without a to_string copy —
+/// parsing yields only install hits, the raw text never stays
+/// resident.
 fn history_hits(home: &str) -> Vec<HistoryHit> {
     for candidate in [".zsh_history", ".bash_history"] {
         let path = format!("{home}/{candidate}");
@@ -1243,7 +1402,8 @@ fn history_hits(home: &str) -> Vec<HistoryHit> {
     Vec::new()
 }
 
-/// npm 调试日志取证：`~/.npm/_logs/` 近 90 天的日志里找全局安装 argv
+/// npm debug-log forensics: find global-install argv in the last 90
+/// days of `~/.npm/_logs/`
 fn npm_log_hits(home: &str) -> Vec<NpmLogHit> {
     let dir = format!("{home}/.npm/_logs");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1283,7 +1443,8 @@ fn npm_log_hits(home: &str) -> Vec<NpmLogHit> {
     hits
 }
 
-/// 单工具取证：历史命中优先；npm 日志仅在历史缺席时作证
+/// Per-tool forensics: history hits first; npm logs testify only when
+/// history is absent
 fn forensics(
     tool: &RawTool,
     history: &[HistoryHit],
@@ -1321,12 +1482,17 @@ fn forensics(
     None
 }
 
-/// 按包聚合：同 (source, package) 的多 bin 合并为一条（ffmpeg/ffprobe/… → 一张卡）。
-/// 主命令选取：与包名同名者优先（ffmpeg 包 → ffmpeg），否则 PATH 顺序首个
-/// （ripgrep 包 → rg）；身份键基于主命令，与聚合前该 bin 自己的键一致，
-/// 已有人工标注不失联。事实合并：安装时间取最早（首次落盘）、最近使用取
-/// 最新（包的任何命令被用都算在用）、归因取首个有证据者。单 bin 与无包名
-/// （独立二进制）原样通过。
+/// Aggregate per package: multiple bins of the same (source, package)
+/// merge into one entry (ffmpeg/ffprobe/… → one card). Primary-command
+/// choice: the bin named like the package wins (ffmpeg package →
+/// ffmpeg), otherwise the first in PATH order (ripgrep package → rg);
+/// the identity key is based on the primary command, identical to that
+/// bin's own key before aggregation, so existing manual annotations
+/// stay attached. Fact merging: install time takes the earliest (first
+/// written to disk), last-used the latest (any command of the package
+/// being used counts as in use), attribution the first with evidence.
+/// Single bins and package-less entries (standalone binaries) pass
+/// through unchanged.
 fn aggregate_packages(raw: Vec<RawTool>) -> Vec<RawTool> {
     use std::collections::{HashMap, HashSet};
 
@@ -1399,7 +1565,8 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
-/// 版本探测：--version 输出解析（点分数字优先，无点不硬猜）
+/// Version probing: --version output parsing (dotted numbers first; a
+/// dotless token is never guessed at)
 #[test]
 fn parse_version_line_prefers_dotted_token() {
     assert_eq!(
@@ -1418,64 +1585,71 @@ fn parse_version_line_prefers_dotted_token() {
     assert_eq!(parse_version_line(""), None);
 }
 
-/// 自检命令输出的最新版提取：tapd-cli 多行真例（首行是 Current）必须取
-/// Latest 行，而不是把当前版本当最新版（真机踩过）
+/// Latest-version extraction from self-check command output: the
+/// multi-line tapd-cli real shape (first line is Current) must take the
+/// Latest line, not treat the current version as the latest (hit on a
+/// real machine)
 #[test]
 fn parse_latest_version_prefers_keyword_then_max() {
     let tapd =
         "Current: 1.9.6\nLatest : 1.14.0\n\n⚠️  有新版本可用，运行 `tapd-cli self update` 升级\n";
     assert_eq!(parse_latest_version(tapd).as_deref(), Some("1.14.0"));
-    // 关键词行（英文大小写不敏感）
+    // Keyword lines (English, case-insensitive)
     assert_eq!(
         parse_latest_version("tool 1.0.0\nLATEST: 3.2.1\n").as_deref(),
         Some("3.2.1")
     );
-    // 无关键词：全输出最大者即最新版
+    // No keyword: the maximum over the whole output is the latest
     assert_eq!(
         parse_latest_version("Current: 1.9.6\nNew: 1.14.0\n").as_deref(),
         Some("1.14.0")
     );
-    // 箭头升级行（dws upgrade --check 真例缩样）：箭头后的版本号即答案，
-    // 即便发布说明正文提到更高的 beta 号（箭头信号优先于取最大值）
+    // Arrow upgrade line (a distilled real dws upgrade --check shape):
+    // the version after the arrow is the answer, even if the release
+    // notes mention a higher beta number (the arrow signal outranks
+    // taking the max)
     let dws = "  检查更新...\n\n  新版本可用:  v1.0.60 → v1.0.62\n  发布日期:    2026-09-16\n  更新内容:\n    • This stable release promotes the sealed v1.0.62-beta.8 baseline.\n\n  运行 dws upgrade 进行升级\n";
     assert_eq!(parse_latest_version(dws).as_deref(), Some("1.0.62"));
-    // 已是最新时的输出：关键词行给出 latest==current（状态判"已是最新"）
+    // Output when already up to date: the keyword line gives
+    // latest==current (status judged "up to date")
     assert_eq!(
         parse_latest_version("已是最新版本 v1.0.62\n").as_deref(),
         Some("1.0.62")
     );
-    // 单行输出照常
+    // Single-line output works as usual
     assert_eq!(parse_latest_version("2.5.0\n").as_deref(), Some("2.5.0"));
-    // 解析不出 → None
+    // Unparseable → None
     assert_eq!(parse_latest_version("all good\n"), None);
 }
 
-/// codesign 输出解析（fixtures 真实形态）
+/// codesign output parsing (real shapes from fixtures)
 #[test]
 fn parse_codesign_output_matrix() {
-    // 系统签名（证书链）：Authority= 行存在 → true
+    // System signature (certificate chain): Authority= lines present →
+    // true
     let signed = "Executable=/bin/ls\nIdentifier=com.apple.ls\nFormat=Mach-O thin (arm64)\n\
                   CodeDirectory v=20400 size=582 flags=0x0(none)\n\
                   Authority=Software Signing\n\
                   Authority=Apple Code Signing Certification Authority\n\
                   Authority=Apple Root CA\n";
     assert_eq!(parse_codesign_output(signed), Some(true));
-    // Developer ID 签名（第三方工具的常态）
+    // Developer ID signature (the norm for third-party tools)
     let dev_id = "Executable=/usr/local/bin/tool\nIdentifier=dev.tool\n\
                   Authority=Developer ID Application: Acme Inc. (ABCD1234)\n\
                   Authority=Developer ID Certification Authority\n";
     assert_eq!(parse_codesign_output(dev_id), Some(true));
-    // 未签名（Mach-O）：确定性否定 → false
+    // Unsigned (Mach-O): a definitive negative → false
     assert_eq!(
         parse_codesign_output("tool: code object is not signed at all\n"),
         Some(false)
     );
-    // ad-hoc 签名（curl|sh 装的工具常见）：无可验证身份 → false
+    // ad-hoc signature (common for curl|sh-installed tools): no
+    // verifiable identity → false
     assert_eq!(
         parse_codesign_output("Executable=/x/dws\nIdentifier=dws\nSignature=adhoc\n"),
         Some(false)
     );
-    // 其余异常形态 → None（不可判定，不渲染）
+    // Other abnormal shapes → None (undeterminable, unrendered)
     assert_eq!(
         parse_codesign_output("codesign: some unexpected error\n"),
         None
@@ -1483,15 +1657,16 @@ fn parse_codesign_output_matrix() {
     assert_eq!(parse_codesign_output(""), None);
 }
 
-/// 签名探测的真机行为（macOS 上 /bin/ls 恒为系统签名；脚本不是 Mach-O）
+/// Real-machine behavior of signature probing (on macOS /bin/ls is
+/// always system-signed; scripts aren't Mach-O)
 #[tokio::test]
 async fn probe_code_signature_on_real_files() {
-    // 系统二进制：带证书链 → Some(true)
+    // System binary: carries a certificate chain → Some(true)
     assert_eq!(
         probe_code_signature("/bin/ls", PROBE_TIMEOUT).await,
         Some(true)
     );
-    // 非 Mach-O（脚本）→ None（不可判定）
+    // Non-Mach-O (script) → None (undeterminable)
     let dir = std::env::temp_dir().join(format!("nt-cli-sign-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("tool.sh");
@@ -1499,12 +1674,13 @@ async fn probe_code_signature_on_real_files() {
     assert_eq!(
         probe_code_signature(script.to_string_lossy().as_ref(), PROBE_TIMEOUT).await,
         None,
-        "脚本不是 Mach-O，签名不可判定"
+        "a script is not Mach-O; the signature is undeterminable"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Mach-O 魔数判定：64 位/32 位/fat、大小端两种序都认；非二进制不认
+/// Mach-O magic detection: 64-bit/32-bit/fat, both endiannesses;
+/// non-binaries rejected
 #[test]
 fn macho_magic_detection() {
     let dir = std::env::temp_dir().join(format!("nt-cli-macho-{}", std::process::id()));
@@ -1514,7 +1690,8 @@ fn macho_magic_detection() {
         std::fs::write(&p, bytes).unwrap();
         p.to_string_lossy().to_string()
     };
-    // 0xFEEDFACF / 0xFEEDFACE（be）、0xCFFAEDFE（le 的 64 位）、fat（CAFE BABE）
+    // 0xFEEDFACF / 0xFEEDFACE (be), 0xCFFAEDFE (le 64-bit), fat (CAFE
+    // BABE)
     assert!(is_macho_file(&mk(
         "m64",
         &[0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 1]
@@ -1549,7 +1726,7 @@ async fn probe_version_falls_back_times_out_and_guards_headless() {
         std::fs::set_permissions(&p, perms).unwrap();
         p.to_string_lossy().to_string()
     };
-    // --version 正常路径
+    // The normal --version path
     let ok = mk(
         "ok-tool",
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"dsh version 1.2.3\"; exit 0; fi\nexit 1\n",
@@ -1560,7 +1737,7 @@ async fn probe_version_falls_back_times_out_and_guards_headless() {
             .as_deref(),
         Some("1.2.3")
     );
-    // --version 失败回退 -V
+    // --version fails, falls back to -V
     let dash_v = mk(
         "v-tool",
         "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo \"tool v2.0.1\"; exit 0; fi\nexit 1\n",
@@ -1571,16 +1748,17 @@ async fn probe_version_falls_back_times_out_and_guards_headless() {
             .as_deref(),
         Some("2.0.1")
     );
-    // 两个 flag 都失败 → None（不硬猜）
+    // Both flags fail → None (no guessing)
     let silent = mk("silent-tool", "#!/bin/sh\nexit 0\n");
     assert_eq!(
         probe_version(&silent, "/usr/bin:/bin", PROBE_TIMEOUT).await,
         None
     );
-    // 挂起脚本 → 短超时杀掉返回 None
+    // A hanging script → killed by the short timeout, returns None
     let hangs = mk("hang-tool", "#!/bin/sh\nsleep 30\n");
     assert_eq!(probe_version(&hangs, "/usr/bin:/bin", 1).await, None);
-    // headless 防护注入（Java 系 GUI 启动器的对症保险）：旁路文件取证
+    // headless-guard injection (the targeted insurance against
+    // Java-family GUI launchers), verified via the side-effect file
     let envlog = dir.join("envlog.txt");
     let envp = mk(
         "env-tool",
@@ -1598,12 +1776,13 @@ async fn probe_version_falls_back_times_out_and_guards_headless() {
     let injected = std::fs::read_to_string(&envlog).unwrap_or_default();
     assert!(
         injected.contains("headless"),
-        "JAVA_TOOL_OPTIONS 未注入：{injected:?}"
+        "JAVA_TOOL_OPTIONS not injected: {injected:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 按包聚合：多 bin 合并为一条、主命令选包名同名者、事实按最早/最新合并
+/// Aggregate per package: multi-bin merges into one entry, the primary
+/// command is the package-named one, facts merge by earliest/latest
 #[test]
 fn aggregate_packages_merges_multibin() {
     let bin = |name: &str, installed: Option<u64>| RawTool {
@@ -1622,22 +1801,30 @@ fn aggregate_packages_merges_multibin() {
         file_size: None,
         code_signed: None,
     };
-    // PATH 顺序：ffprobe 先出现，但主命令应是同名包名的 ffmpeg
+    // PATH order: ffprobe appears first, but the primary command should
+    // be ffmpeg, named like the package
     let raw = vec![
         bin("ffprobe", Some(5_000)),
         bin("ffmpeg", Some(9_000)),
         bin("ffplay", Some(5_000)),
     ];
     let mut out = aggregate_packages(raw);
-    assert_eq!(out.len(), 1, "三条 bin 聚合为一条");
+    assert_eq!(out.len(), 1, "three bins aggregate into one entry");
     let t = out.first_mut().unwrap();
-    assert_eq!(t.name, "ffmpeg", "与包名同名的 bin 当主命令");
+    assert_eq!(
+        t.name, "ffmpeg",
+        "the bin named like the package becomes the primary"
+    );
     assert_eq!(
         t.bins.as_deref(),
         Some(&["ffplay".to_string(), "ffprobe".to_string()][..]),
-        "其余命令入 bins（字母序），不含主命令"
+        "the other commands go to bins (alphabetical), excluding the primary"
     );
-    assert_eq!(t.installed_at_ms, Some(5_000), "安装时间取最早");
+    assert_eq!(
+        t.installed_at_ms,
+        Some(5_000),
+        "install time takes the earliest"
+    );
 }
 
 #[test]
@@ -1658,7 +1845,8 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         file_size: None,
         code_signed: None,
     };
-    // 包名与 bin 名不同（ripgrep→rg）：无同名 bin，PATH 首个当主命令
+    // Package name differs from the bin name (ripgrep→rg): no
+    // same-named bin, the first in PATH order becomes the primary
     let rg = mk("rg", Some("ripgrep"));
     let raw = vec![rg, mk("ripgrep-all", Some("ripgrep")), mk("dws", None)];
     let out = aggregate_packages(raw);
@@ -1667,14 +1855,18 @@ fn aggregate_packages_keeps_single_and_unpackaged() {
         .iter()
         .find(|t| t.package.as_deref() == Some("ripgrep"))
         .unwrap();
-    assert_eq!(pkg.name, "rg", "无同名 bin 时 PATH 首个当主命令");
+    assert_eq!(
+        pkg.name, "rg",
+        "without a same-named bin, the PATH-first entry becomes the primary"
+    );
     assert_eq!(pkg.bins.as_deref(), Some(&["ripgrep-all".to_string()][..]));
     let dws = out.iter().find(|t| t.package.is_none()).unwrap();
     assert_eq!(dws.name, "dws");
-    assert_eq!(dws.bins, None, "独立二进制不聚合");
+    assert_eq!(dws.bins, None, "standalone binaries don't aggregate");
 }
 
-/// 对无版本元数据的工具批量探测 `--version`（有界并发；单条 2s 超时）
+/// Batch-probe `--version` for tools without version metadata (bounded
+/// concurrency; 2s timeout each)
 async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
     let targets: Vec<(usize, String)> = raw
         .iter()
@@ -1689,7 +1881,8 @@ async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
     for (i, path) in targets {
         let sp = shell_path.to_string();
         set.spawn(async move { (i, probe_version(&path, &sp, PROBE_TIMEOUT).await) });
-        // 有界并发：探测的是任意二进制，不能无上限同时起
+        // Bounded concurrency: arbitrary binaries are being probed;
+        // they can't all start at once
         while set.len() >= PROBE_CONCURRENCY {
             if let Some(Ok((i, v))) = set.join_next().await
                 && let Some(v) = v
@@ -1705,17 +1898,23 @@ async fn probe_missing_versions(raw: &mut [RawTool], shell_path: &str) {
     }
 }
 
-/// 单条超时；测试用更短值。引擎侧升级后即时回填也复用
+/// Per-probe timeout; tests use a shorter value. Also reused by the
+/// engine's immediate backfill after upgrades
 pub(crate) const PROBE_TIMEOUT: u64 = 2;
 const PROBE_CONCURRENCY: usize = 8;
 
-/// 独立安装工具（无包管理器元数据）的代码签名补齐：只探 Standalone/Unknown
-/// 且无包名的条目；`signed_known`（身份键 → 字节大小）里**大小一致**的跳过
-/// 重探——codesign 是子进程不值得每轮全量重跑；但独立工具自升级换二进制后
-/// 大小变了，旧签名结论对不上新二进制，必须重探（大小在同轮 discover 的
-/// fs metadata 里天然可得，零额外开销）。旧条目无大小（升级前的缓存）时
-/// 无法证不变，重探一次后快照里就有大小了，后续轮次恢复快路径。
-/// 有界并发同 [`probe_missing_versions`]。
+/// Code-signature enrichment for standalone-installed tools (no
+/// package-manager metadata): only Standalone/Unknown entries without a
+/// package name are probed; entries whose size **matches** in
+/// `signed_known` (identity key → byte size) skip re-probing — codesign
+/// is a subprocess not worth rerunning in full every round; but once a
+/// standalone tool self-upgrades and swaps the binary, the size changes
+/// and the old signature verdict no longer matches the new binary, so
+/// it must be re-probed (the size comes free from the same round's
+/// discover fs metadata, zero extra cost). Old entries without a size
+/// (pre-upgrade cache) can't prove immutability; one re-probe puts the
+/// size into the snapshot, and later rounds restore the fast path.
+/// Bounded concurrency as in [`probe_missing_versions`].
 async fn probe_standalone_signatures(
     raw: &mut [RawTool],
     signed_known: &std::collections::HashMap<String, u64>,
@@ -1755,12 +1954,16 @@ async fn probe_standalone_signatures(
     }
 }
 
-/// 查询可执行文件的代码签名：`codesign -dv --verbose=2`（只读查询，与
-/// `--version` 探测不同类、无 GUI 副作用；防护模式照套——run_child 的
-/// 2s 超时 + kill_on_drop + 进程组击杀 + stdin null）。
-/// 非 Mach-O（脚本等）/命令缺席/超时 → None（不可判定，UI 不渲染）；
-/// 输出含 `Authority=` → Some(true)（带证书链的签名）；未签名/ad-hoc →
-/// Some(false)——ad-hoc 没有可验证身份，按未签名呈现。
+/// Query an executable's code signature: `codesign -dv --verbose=2`
+/// (a read-only query — a different class from `--version` probing,
+/// with no GUI side effects; the guard pattern still applies —
+/// run_child's 2s timeout + kill_on_drop + process-group kill + null
+/// stdin).
+/// Non-Mach-O (scripts etc.)/command absent/timeout → None
+/// (undeterminable, not rendered by the UI); output containing
+/// `Authority=` → Some(true) (signed with a certificate chain);
+/// unsigned/ad-hoc → Some(false) — ad-hoc has no verifiable identity
+/// and is presented as unsigned.
 pub(crate) async fn probe_code_signature(path: &str, timeout_secs: u64) -> Option<bool> {
     if !is_macho_file(path) {
         return None;
@@ -1769,20 +1972,24 @@ pub(crate) async fn probe_code_signature(path: &str, timeout_secs: u64) -> Optio
     cmd.args(["-dv", "--verbose=2", path]);
     match run_child(cmd, timeout_secs).await {
         ChildRun::Done(out) => {
-            // codesign 的 -dv 信息走 stderr；合并两路一起解析
+            // codesign's -dv info goes to stderr; both streams are
+            // merged for parsing
             let mut text = String::from_utf8_lossy(&out.stdout).to_string();
             text.push_str(&String::from_utf8_lossy(&out.stderr));
             parse_codesign_output(&text)
         }
-        // 超时/起不来（codesign 缺席的系统）：不可判定
+        // Timeout/spawn failure (systems without codesign):
+        // undeterminable
         ChildRun::Timeout | ChildRun::SpawnFailed(_) => None,
     }
 }
 
-/// `codesign -dv --verbose=2` 输出解析（fixtures 单测见下）：
-/// - 含 `Authority=` → Some(true)；
-/// - "code object is not signed at all" / `Signature=adhoc` → Some(false)；
-/// - 其余异常形态 → None（不可判定）。
+/// Parsing `codesign -dv --verbose=2` output (fixture unit tests
+/// below):
+/// - contains `Authority=` → Some(true);
+/// - "code object is not signed at all" / `Signature=adhoc` →
+///   Some(false);
+/// - other abnormal shapes → None (undeterminable).
 pub(crate) fn parse_codesign_output(text: &str) -> Option<bool> {
     if text.contains("Authority=") {
         return Some(true);
@@ -1793,8 +2000,9 @@ pub(crate) fn parse_codesign_output(text: &str) -> Option<bool> {
     None
 }
 
-/// Mach-O 魔数判定（含 fat/通用二进制；大小端两种字节序都收）。
-/// 签名查询只对真实 Mach-O 有意义，脚本/数据文件直接判不可判定。
+/// Mach-O magic detection (including fat/universal binaries; both
+/// endiannesses). Signature queries only make sense for real Mach-O
+/// files; scripts/data files are directly undeterminable.
 fn is_macho_file(path: &str) -> bool {
     use std::io::Read as _;
     let Ok(mut f) = std::fs::File::open(path) else {
@@ -1810,7 +2018,8 @@ fn is_macho_file(path: &str) -> bool {
     )
 }
 
-/// 子进程跑完后的输出（stdout/stderr 原始字节 + 退出状态）
+/// A finished subprocess's output (raw stdout/stderr bytes + exit
+/// status)
 pub(crate) struct ChildOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -1818,26 +2027,32 @@ pub(crate) struct ChildOutput {
     pub code: Option<i32>,
 }
 
-/// [`run_child`] 的三种结局：正常结束 / 超时（已整组击杀）/ 起不来
+/// The three outcomes of [`run_child`]: finished normally / timed out
+/// (whole group already killed) / failed to start
 pub(crate) enum ChildRun {
     Done(ChildOutput),
     Timeout,
-    /// 启动或回收失败，携带人话原因
+    /// Spawn or reap failure, carrying a human-readable reason
     SpawnFailed(String),
 }
 
-/// 跑一个子进程到结束并抓输出（CLI 域子进程的统一收口）。jconsole 事故
-/// 的完整教训：`kill_on_drop` 只对**直接子进程**发 SIGKILL，包装脚本
-/// （`#!/bin/sh` 垫片）与包管理器拉起的孙进程要靠进程组击杀兜底——
-/// 这里统一 `process_group(0)` 独立成组（与服务域 launch 同构），超时时
-/// `killpg(SIGKILL)` 清整组，不留孤儿。
+/// Run one subprocess to completion and capture its output (the unified
+/// choke point for CLI-domain subprocesses). The full lesson of the
+/// jconsole incident: `kill_on_drop` sends SIGKILL only to the
+/// **direct child**; wrapper scripts (`#!/bin/sh` shims) and
+/// grandchildren spawned by package managers need the process-group
+/// kill as backup — everything here gets `process_group(0)` into its
+/// own group (same construction as the service domain's launch), and
+/// on timeout `killpg(SIGKILL)` clears the whole group, leaving no
+/// orphans.
 pub(crate) async fn run_child(mut cmd: tokio::process::Command, timeout_secs: u64) -> ChildRun {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        // 独立进程组（pgid == 子进程 pid）：超时才能一发 killpg 清整组，
-        // 不会误伤引擎自己所在的组
+        // Own process group (pgid == child pid): only then can one
+        // killpg clear the whole group on timeout, without hitting the
+        // engine's own group by mistake
         .process_group(0);
     let child = match cmd.spawn() {
         Ok(c) => c,
@@ -1858,26 +2073,35 @@ pub(crate) async fn run_child(mut cmd: tokio::process::Command, timeout_secs: u6
         }),
         Ok(Err(e)) => ChildRun::SpawnFailed(format!("{e}")),
         Err(_) => {
-            // 超时：wait_with_output 的 future 已被 drop（kill_on_drop 只能
-            // 杀到直接子进程），孙进程必须 killpg 兜底清场
-            // SAFETY: 仅调用 libc 的 killpg，参数为 spawn 返回的合法 pid
+            // Timeout: the wait_with_output future has been dropped
+            // (kill_on_drop only reaches the direct child);
+            // grandchildren need killpg to clear the field
+            // SAFETY: only calls libc killpg with a valid pid from spawn
             let _ = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
             ChildRun::Timeout
         }
     }
 }
 
-/// 与 [`run_child`] 同一套进程组纪律，但 stdout/stderr 逐块转发给 `on_chunk`
-///（动作输出的实时尾巴；两路合并，块间顺序不保证与终端逐字节一致——尾巴
-/// 视图够用），最终仍返回完整分路输出（错误尾行/版本解析用精确文本）。
-/// 仅供动作路径（更新/卸载/自定义命令）；探测等高频路径继续用 [`run_child`]，
-/// 不付读管线的复杂度。
-/// 与 [`run_child`] 同一套进程组纪律，但 stdout/stderr 逐块转发给 `on_chunk`
-///（动作输出的实时尾巴；两路合并投喂，块间顺序不保证与终端逐字节一致——
-/// 尾巴视图够用），最终仍返回**分路**完整输出（错误尾行/版本解析用精确文本，
-/// stderr 不能并进 stdout——spawn_cli_action 的错误路径读的就是 stderr）。
-/// 仅供动作路径（更新/卸载/自定义命令）；探测等高频路径继续用 [`run_child`]，
-/// 不付读管线的复杂度。
+/// Same process-group discipline as [`run_child`], but stdout/stderr
+/// are forwarded chunk by chunk to `on_chunk` (the live tail of action
+/// output; both streams merged, inter-chunk order not guaranteed to
+/// match the terminal byte for byte — good enough for a tail view),
+/// while the full split outputs are still returned at the end (error
+/// tail lines/version parsing want exact text).
+/// Action paths only (update/uninstall/custom commands); probe and
+/// other high-frequency paths keep using [`run_child`] and don't pay
+/// for the read pipeline's complexity.
+/// Same process-group discipline as [`run_child`], but stdout/stderr
+/// are forwarded chunk by chunk to `on_chunk` (the live tail of action
+/// output; both streams fed merged, inter-chunk order not guaranteed to
+/// match the terminal byte for byte — good enough for a tail view),
+/// while the full **split** outputs are still returned at the end
+/// (error tail lines/version parsing want exact text — stderr must not
+/// be folded into stdout: spawn_cli_action's error path reads stderr).
+/// Action paths only (update/uninstall/custom commands); probe and
+/// other high-frequency paths keep using [`run_child`] and don't pay
+/// for the read pipeline's complexity.
 pub(crate) async fn run_child_streaming(
     mut cmd: tokio::process::Command,
     timeout_secs: u64,
@@ -1894,10 +2118,13 @@ pub(crate) async fn run_child_streaming(
         Err(e) => return ChildRun::SpawnFailed(format!("{e}")),
     };
     let pgid = child.id().unwrap_or_default();
-    // 两路读端各自转发进 channel；(is_stderr, bytes) 保留分路，投喂合并视图。
-    // 两任务退出（管道 EOF）后 channel 关闭，rx 感知收尽
+    // Each read end forwards into the channel; (is_stderr, bytes)
+    // preserves the split, the feed is the merged view. Once both
+    // reader tasks exit (pipe EOF) the channel closes and rx knows it's
+    // drained
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Vec<u8>)>();
-    // stdout/stderr 类型不同（ChildStdout/ChildStderr），分别起读端任务
+    // stdout/stderr have different types (ChildStdout/ChildStderr); one
+    // reader task each
     let readers = [
         child.stdout.take().map(|mut pipe| {
             let tx = tx.clone();
@@ -1935,7 +2162,7 @@ pub(crate) async fn run_child_streaming(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    drop(tx); // 本地发送端退役，rx 才能在两读端结束后感知关闭
+    drop(tx); // the local sender retires so rx can sense closure once both readers end
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -1947,8 +2174,9 @@ pub(crate) async fn run_child_streaming(
         }
     }
     let run = async {
-        // loop-break-value 直接产出退出态：两条出路（管道读尽→等退出 /
-        // 子进程先退）都必赋值一次，没有中间 Option 的死赋值
+        // The loop-break value directly yields the exit state: both
+        // exits (pipes drained → await exit / child exits first) assign
+        // exactly once, no dead intermediate Option
         let mut wait = std::pin::pin!(child.wait());
         let status = loop {
             tokio::select! {
@@ -1962,12 +2190,17 @@ pub(crate) async fn run_child_streaming(
                 st = &mut wait => break st,
             }
         };
-        // 子进程先退时管道里可能还有未收块——收到 channel 关闭为止
-        // （两读端 EOF 退出 + tx 已 drop → recv 返回 None，天然收尽，无
-        // try_recv 扫空漏块的时机竞态）。on_chunk 照常投喂：run future
-        // 未完成，调用方仍在 await，不存在"已开始收尾"——留档与返回值
-        // 共享同一份完整性（CI 翻车实录：小输出快退出的命令整块进 drain，
-        // try_recv 版既不投喂留档也可能漏收返回值，2026-09-29 main CI）
+        // When the child exits first, the pipes may still hold
+        // uncollected chunks — drain until the channel closes (both
+        // readers exit on EOF + tx dropped → recv returns None,
+        // naturally drained, no try_recv scan-empty race that could
+        // drop chunks). on_chunk keeps feeding as usual: the run future
+        // hasn't completed and the caller is still awaiting — there is
+        // no "already wrapping up"; the archive and the return value
+        // share the same completeness (CI failure on record: a
+        // fast-exiting command with small output had whole chunks go to
+        // the drain; the try_recv version neither fed the archive nor
+        // reliably filled the return value)
         while let Some((tag, bytes)) = rx.recv().await {
             on_chunk(bytes.clone());
             absorb(tag, &bytes, &mut stdout, &mut stderr);
@@ -1992,8 +2225,9 @@ pub(crate) async fn run_child_streaming(
         }
         Ok(None) => ChildRun::SpawnFailed("等待子进程退出失败".into()),
         Err(_) => {
-            // 超时：killpg 清整组，读端任务随管道 EOF 收尾（再补一刀 abort 兜底）
-            // SAFETY: 仅调用 libc 的 killpg，参数为 spawn 返回的合法 pid
+            // Timeout: killpg clears the whole group; the reader tasks
+            // wrap up on pipe EOF (an extra abort as backup)
+            // SAFETY: only calls libc killpg with a valid pid from spawn
             let _ = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
             for r in readers {
                 r.abort();
@@ -2003,9 +2237,11 @@ pub(crate) async fn run_child_streaming(
     }
 }
 
-/// 探测单个二进制的版本：`--version` 失败再试 `-V`（clap 惯例）。
-/// 三重防护：headless 注入（GUI 启动器直接异常而非弹窗）、超时 + 进程组
-/// 击杀（[`run_child`]，不留孤儿）、stdin 关闭。
+/// Probe a single binary's version: `--version` first, then `-V` on
+/// failure (the clap convention). Triple protection: headless
+/// injection (GUI launchers throw instead of opening a window),
+/// timeout + process-group kill ([`run_child`], no orphans), closed
+/// stdin.
 pub(crate) async fn probe_version(
     path: &str,
     shell_path: &str,
@@ -2015,8 +2251,8 @@ pub(crate) async fn probe_version(
         let mut cmd = tokio::process::Command::new(path);
         cmd.arg(flag)
             .env("PATH", shell_path)
-            // jconsole 防护：Java 系 GUI 启动器在 headless 下抛异常退出，
-            // 而不是拉起窗口
+            // jconsole guard: Java-family GUI launchers throw and exit
+            // under headless instead of opening a window
             .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true");
         match run_child(cmd, timeout_secs).await {
             ChildRun::Done(out) if out.success => {
@@ -2025,7 +2261,9 @@ pub(crate) async fn probe_version(
                     return Some(v);
                 }
             }
-            // 超时/起不来：直接放弃（超时的进程已整组击杀，换 flag 重试无意义）
+            // Timeout/spawn failure: give up immediately (the timed-out
+            // process group is already killed; retrying with the other
+            // flag is pointless)
             ChildRun::Timeout | ChildRun::SpawnFailed(_) => return None,
             ChildRun::Done(_) => {}
         }
@@ -2033,25 +2271,30 @@ pub(crate) async fn probe_version(
     None
 }
 
-/// 抓单个二进制的帮助全文（手册面板直供原文，不解析不缓存）：`--help` →
-/// `-h` → `help` 三通道，stdout+stderr 合并
-///（GNU 系常把 help 打到 stderr），退出码不设门槛（git 风格 -h 退 129
-/// 但输出有效）。防护同 probe_version（[`run_child`]：进程组击杀防孤儿）；
-/// 超时放宽到 3s（help 生成偶发慢于版本打印）。给详情页"子命令"卡按需
-/// 调用，不进扫描。
+/// Capture a single binary's full help text (verbatim for the manual
+/// panel, not parsed, not cached): the three channels `--help` → `-h`
+/// → `help`, stdout+stderr merged (GNU tools often print help to
+/// stderr), no exit-code gate (git-style -h exits 129 yet the output
+/// is valid). Guards as in probe_version ([`run_child`]:
+/// process-group kill against orphans); the timeout is relaxed to 3s
+/// (help generation is occasionally slower than version printing).
+/// Called on demand by the detail page's "subcommands" card, never in
+/// the scan.
 pub(crate) async fn capture_help(
     path: &str,
     shell_path: &str,
     timeout_secs: u64,
 ) -> Option<String> {
-    // 第三通道 `help` 子命令：不少工具只认它（老式/自研 CLI 不解析 flag）
+    // The third channel, the `help` subcommand: quite a few tools only
+    // recognize it (old-style/homegrown CLIs don't parse flags)
     for flag in ["--help", "-h", "help"] {
         let mut cmd = tokio::process::Command::new(path);
         cmd.arg(flag)
             .env("PATH", shell_path)
             .env("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true");
         let ChildRun::Done(out) = run_child(cmd, timeout_secs).await else {
-            // 超时/起不来换下一个 flag（原语义；超时进程已整组击杀）
+            // Timeout/spawn failure moves to the next flag (original
+            // semantics; the timed-out process group is already killed)
             continue;
         };
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -2064,7 +2307,8 @@ pub(crate) async fn capture_help(
     None
 }
 
-/// 行内的全部点分版本 token（`v1.0.60 → v1.0.62` → ["1.0.60", "1.0.62"]）
+/// All dotted version tokens in a line (`v1.0.60 → v1.0.62` →
+/// ["1.0.60", "1.0.62"])
 fn version_tokens(line: &str) -> Vec<String> {
     line.split_whitespace()
         .filter_map(|tok| {
@@ -2077,15 +2321,20 @@ fn version_tokens(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// 从**自检命令**输出取最新版本号。这类输出常是多行且第一行是当前版本
-/// （tapd-cli：`Current: 1.9.6` / `Latest : 1.14.0`）——只看首行会把当前
-/// 版本当成最新版（真机踩过）。三层策略：
-/// 1. 含 latest/最新 关键词的行优先（该行的点分版本号即答案）；
-/// 2. **箭头升级行**（`新版本可用: v1.0.60 → v1.0.62`，dws 真例）——箭头后
-///    的版本号就是答案（取全行最后一个版本 token，关键词策略盖不过它时
-///    它优先于取最大值：发布说明正文可能提到更高的 beta 号）；
-/// 3. 无以上信号 → 取全输出所有点分版本号的**最大值**。解析不出 → None
-///    （不硬猜）。
+/// Take the latest version number from **self-check command** output.
+/// Such output is often multi-line with the current version first
+/// (tapd-cli: `Current: 1.9.6` / `Latest : 1.14.0`) — looking only at
+/// the first line mistakes the current version for the latest (hit on
+/// a real machine). Three-layer strategy:
+/// 1. Lines containing the latest/最新 keyword win (that line's dotted
+///    version is the answer);
+/// 2. **Arrow upgrade lines** (`新版本可用: v1.0.60 → v1.0.62`, real dws
+///    shape) — the version after the arrow is the answer (take the
+///    line's last version token; when the keyword strategy can't
+///    override it, it outranks taking the max: release-note bodies may
+///    mention higher beta numbers);
+/// 3. None of the above → take the **maximum** of all dotted version
+///    numbers in the output. Unparseable → None (no guessing).
 pub(crate) fn parse_latest_version(text: &str) -> Option<String> {
     let mut all: Vec<String> = Vec::new();
     let mut arrow: Option<String> = None;
@@ -2114,10 +2363,11 @@ pub(crate) fn parse_latest_version(text: &str) -> Option<String> {
     })
 }
 
-/// 从 `--version` 输出取版本 token：优先含点分数字的段
-/// （"dsh version 1.2.3" → "1.2.3"；"tapd-cli v2.0.1" → "2.0.1"），
-/// 找不到视为非版本输出（不硬猜）。server 的 githost 适配也用它从 git tag
-/// 里提版本（"tapd-cli-v1.4.0" → "1.4.0"）。
+/// Take a version token from `--version` output: prefer the segment
+/// with dotted numbers ("dsh version 1.2.3" → "1.2.3"; "tapd-cli
+/// v2.0.1" → "2.0.1"); nothing found means non-version output (no
+/// guessing). The server's githost adapter also uses it to extract
+/// versions from git tags ("tapd-cli-v1.4.0" → "1.4.0").
 pub fn parse_version_line(text: &str) -> Option<String> {
     let first = text.lines().next()?.trim();
     if first.is_empty() {
@@ -2134,8 +2384,9 @@ pub fn parse_version_line(text: &str) -> Option<String> {
     None
 }
 
-/// 跑一个子进程抓 stdout（注入用户真实 PATH；失败/超时返回 None，绝不
-/// 报错打断扫描）。进程组击杀与超时收口见 [`run_child`]。
+/// Run a subprocess capturing stdout (the user's real PATH injected;
+/// failure/timeout returns None — never aborts the scan with an error).
+/// Process-group kill and timeout handling per [`run_child`].
 async fn run_capture(
     program: &str,
     args: &[&str],
@@ -2173,7 +2424,7 @@ mod tests {
     fn discover_classifies_and_skips_system_dirs() {
         let dir = std::env::temp_dir().join(format!("nt-cli-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let brew = dir.join("brew"); // 伪 brew 前缀（路径含 Cellar 靠符号链接）
+        let brew = dir.join("brew"); // fake brew prefix (path hits Cellar via symlinks)
         let cellar = brew.join("Cellar/gh/2.97.0/bin");
         let bin = brew.join("bin");
         let cargo = dir.join("cargo-bin");
@@ -2181,7 +2432,8 @@ mod tests {
         for d in [&cellar, &bin, &cargo, &custom] {
             std::fs::create_dir_all(d).unwrap();
         }
-        // 显式安装回执：discover 只认 installed_on_request=true（或缺失）
+        // Explicit install receipt: discover admits only
+        // installed_on_request=true (or missing)
         std::fs::write(
             brew.join("Cellar/gh/2.97.0/INSTALL_RECEIPT.json"),
             r#"{"installed_on_request":true,"installed_as_dependency":false}"#,
@@ -2209,26 +2461,28 @@ mod tests {
             &empty,
             "/nonexistent-home",
         );
-        // /usr/bin 被排除（系统目录）；其余三个都在
+        // /usr/bin excluded (system directory); the other three are
+        // present
         assert_eq!(raw.len(), 3);
         let gh = raw.iter().find(|t| t.name == "gh").unwrap();
         assert_eq!(gh.source, CliSource::Homebrew);
         assert_eq!(gh.package.as_deref(), Some("gh"));
         assert_eq!(gh.version.as_deref(), Some("2.97.0"));
-        assert!(gh.installed_at_ms.is_some(), "birthtime 可得");
+        assert!(gh.installed_at_ms.is_some(), "birthtime obtainable");
         let ct = raw.iter().find(|t| t.name == "cargo-tauri").unwrap();
         assert_eq!(ct.source, CliSource::Cargo);
         let mt = raw.iter().find(|t| t.name == "mytool").unwrap();
         assert_eq!(mt.source, CliSource::Standalone);
         assert_eq!(
             mt.version, None,
-            "独立二进制无元数据 → 版本未知（不做子进程探测）"
+            "standalone binaries have no metadata → version unknown (no subprocess probing)"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// brew 依赖树是清单噪音大头：依赖公式（installed_on_request=false）
-    /// 必须滤掉；回执缺失时保守收录
+    /// The brew dependency tree is the manifest's biggest noise source:
+    /// dependency formulas (installed_on_request=false) must be
+    /// filtered out; missing receipts admit conservatively
     #[test]
     fn brew_dependency_formulae_filtered() {
         let dir = std::env::temp_dir().join(format!("nt-cli-brewdep-{}", std::process::id()));
@@ -2253,7 +2507,8 @@ mod tests {
             )
             .unwrap();
         }
-        // 无回执的公式（异常形状）→ 保守收录
+        // A formula without a receipt (abnormal shape) → admitted
+        // conservatively
         let legacy = cellar.join("old-tool/0.9.0/bin");
         std::fs::create_dir_all(&legacy).unwrap();
         write_exec(&legacy, "old-tool");
@@ -2279,13 +2534,14 @@ mod tests {
         assert_eq!(
             names,
             vec!["gh", "old-tool"],
-            "依赖公式被滤，显式/无回执的保留"
+            "dependency formulas filtered, explicit/no-receipt ones kept"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// brew cask：Caskroom 软链全收（无依赖树）、带 cask 标记、
-    /// 逗号重打包序号归一（musescore 真例形态）
+    /// brew cask: Caskroom symlinks admitted wholesale (no dependency
+    /// tree), carrying the cask flag, comma-repack suffixes normalized
+    /// (real musescore shape)
     #[test]
     fn caskroom_links_attributed_with_cask_flag() {
         let dir = std::env::temp_dir().join(format!("nt-cli-cask-{}", std::process::id()));
@@ -2322,7 +2578,7 @@ mod tests {
             &empty,
             "/h",
         );
-        assert_eq!(raw.len(), 2, "cask 无依赖树，全收");
+        assert_eq!(raw.len(), 2, "casks have no dependency tree, all admitted");
         let fl = raw.iter().find(|t| t.name == "flutter").unwrap();
         assert_eq!(fl.source, CliSource::Homebrew);
         assert!(fl.cask);
@@ -2333,13 +2589,15 @@ mod tests {
         assert_eq!(
             ms.version.as_deref(),
             Some("4.7.2.260525085"),
-            "逗号重打包序号取主段"
+            "the comma repack suffix takes the main segment"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SDK/运行时目录整目录不收（SDKMAN 一个 java 目录就是上百个二进制）；
-    /// ~/.cache 整目录与 app 托管工具链（Herd）同理（真机噪音反馈裁定）
+    /// SDK/runtime directories are skipped wholesale (one SDKMAN java
+    /// directory is hundreds of binaries); the whole ~/.cache and
+    /// app-managed toolchains (Herd) likewise (per real-machine noise
+    /// feedback)
     #[test]
     fn runtime_dirs_skipped() {
         let dir = std::env::temp_dir().join(format!("nt-cli-runtime-{}", std::process::id()));
@@ -2380,14 +2638,20 @@ mod tests {
             &empty,
             "/h",
         );
-        assert_eq!(raw.len(), 1, "只有用户自建目录的工具被收录");
+        assert_eq!(
+            raw.len(),
+            1,
+            "only tools in user-created directories are collected"
+        );
         assert_eq!(raw[0].name, "mytool");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 其它 App 数据区前缀判定（纯词法）：Application Support / Containers /
-    /// Group Containers 命中；~/Library/pnpm（PNPM_HOME）与 ~/.local/bin 必须
-    /// 保留；home 前缀按组件比较，`/Users/x-y` 冒充不了 `/Users/x`
+    /// Other-app data-area prefix detection (purely lexical):
+    /// Application Support / Containers / Group Containers hit;
+    /// ~/Library/pnpm (PNPM_HOME) and ~/.local/bin must be preserved;
+    /// home prefixes compare by component, `/Users/x-y` can't
+    /// impersonate `/Users/x`
     #[test]
     fn is_other_app_data_dir_prefixes() {
         let home = Path::new("/Users/demo");
@@ -2407,7 +2671,8 @@ mod tests {
             Path::new("/Users/demo/Library/Group Containers/group.com.example/bin"),
             home
         ));
-        // 必须保留的正常 CLI 目录：pnpm 全局 bin 就住在 ~/Library/pnpm
+        // Normal CLI directories that must be preserved: pnpm's global
+        // bin lives in ~/Library/pnpm
         assert!(!is_other_app_data_dir(
             Path::new("/Users/demo/Library/pnpm"),
             home
@@ -2417,7 +2682,7 @@ mod tests {
             home
         ));
         assert!(!is_other_app_data_dir(Path::new("/usr/bin"), home));
-        // 前缀冒充与别人家目录：不命中
+        // Prefix impersonation and someone else's home: no hit
         assert!(!is_other_app_data_dir(
             Path::new("/Users/demo-evil/Library/Application Support/x"),
             home
@@ -2428,10 +2693,13 @@ mod tests {
         ));
     }
 
-    /// 其它 App 数据区目录整目录跳过（read_dir 之前）：宿主 App 集成的 CLI
-    /// 不进清单——macOS 15+/26 的 TCC「App 数据」门控下枚举这些目录会触发
-    /// 「"NoTerm"想访问其他App的数据」弹窗（Herd 案例，2026-10-09 dogfood）。
-    /// ~/Library/pnpm 与 ~/.local/bin 是正常 CLI 目录，必须照常收录
+    /// Other-app data-area directories are skipped wholesale (before
+    /// read_dir): host-app-integrated CLIs don't enter the manifest —
+    /// under macOS 15+/26 TCC "app data" gating, enumerating these
+    /// directories triggers the ""NoTerm" wants to access data from
+    /// other apps" dialog (the Herd case). ~/Library/pnpm and
+    /// ~/.local/bin are normal CLI directories and must be collected
+    /// as usual
     #[test]
     fn other_app_data_dirs_skipped() {
         let home = std::env::temp_dir().join(format!("nt-cli-appdata-{}", std::process::id()));
@@ -2473,13 +2741,14 @@ mod tests {
         assert_eq!(
             names,
             ["mytool", "pnpm-cli"],
-            "App 数据区整目录跳过，正常 CLI 目录保留"
+            "app data areas skipped wholesale, normal CLI directories kept"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 项目本地依赖目录（node_modules/.venv/venv）整目录不收——
-    /// 它们是具体项目的依赖，不是用户装的全局工具
+    /// Project-local dependency directories (node_modules/.venv/venv)
+    /// are skipped wholesale — they're dependencies of concrete
+    /// projects, not global tools the user installed
     #[test]
     fn project_dep_dirs_skipped() {
         let dir = std::env::temp_dir().join(format!("nt-cli-projdep-{}", std::process::id()));
@@ -2505,13 +2774,18 @@ mod tests {
             &empty,
             "/h",
         );
-        assert_eq!(raw.len(), 1, "只有用户自建目录的工具被收录");
+        assert_eq!(
+            raw.len(),
+            1,
+            "only tools in user-created directories are collected"
+        );
         assert_eq!(raw[0].name, "mytool");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// cargo bin 只收 `cargo install --list` 命中（rustup shim 滤掉）；
-    /// npm 全局 bin 只收清单命中（node 自带滤掉）
+    /// cargo bin admits only `cargo install --list` hits (rustup shims
+    /// filtered); npm global bin admits only manifest hits (node
+    /// built-ins filtered)
     #[test]
     fn cargo_and_npm_bins_filtered_by_manifest() {
         let dir = std::env::temp_dir().join(format!("nt-cli-filter-{}", std::process::id()));
@@ -2521,10 +2795,12 @@ mod tests {
         for d in [&cargo, &npm] {
             std::fs::create_dir_all(d).unwrap();
         }
-        // rustup shim（不在 install 清单）与用户 cargo install 的工具同目录
+        // rustup shims (not in the install list) share the directory
+        // with user cargo-install tools
         write_exec(&cargo, "rustc");
         write_exec(&cargo, "cargo-tauri");
-        // node 自带（不在 npm 清单）与用户 npm -g 装的同目录
+        // node built-ins (not in the npm manifest) share the directory
+        // with user npm -g installs
         write_exec(&npm, "node");
         write_exec(&npm, "claude");
 
@@ -2541,7 +2817,11 @@ mod tests {
         )]);
         let path_env = format!("{}:{}", cargo.display(), npm.display());
         let raw = discover(&path_env, Some(&npm), &npm_map, &cargo, &cargo_map, "/h");
-        assert_eq!(raw.len(), 2, "shim 与 node 自带被滤，清单命中的保留");
+        assert_eq!(
+            raw.len(),
+            2,
+            "shims and node built-ins filtered, manifest hits kept"
+        );
         let ct = raw.iter().find(|t| t.name == "cargo-tauri").unwrap();
         assert_eq!(ct.source, CliSource::Cargo);
         assert_eq!(ct.package.as_deref(), Some("tauri-cli"));
@@ -2566,29 +2846,33 @@ mod tests {
             "claude",
             "/nvm/v26/bin/claude",
         );
-        assert_eq!(k1, k2, "nvm 换版本不失联");
+        assert_eq!(k1, k2, "an nvm version switch doesn't orphan the entry");
         let k3 = identity_key(CliSource::Standalone, None, "dws", "/x/.local/bin/dws");
         let k4 = identity_key(CliSource::Standalone, None, "dws", "/y/bin/dws");
-        assert_ne!(k3, k4, "同名独立二进制按目录区分");
+        assert_ne!(
+            k3, k4,
+            "same-named standalone binaries distinguished by directory"
+        );
     }
 
     #[test]
     fn pnpm_link_parses_plain_and_scoped() {
-        // 常规包：.pnpm/<name>@<ver>
+        // Regular package: .pnpm/<name>@<ver>
         assert_eq!(
             parse_pnpm_link(
                 "/Users/u/Library/pnpm/global/5/.pnpm/prettier@3.6.2/node_modules/prettier/bin/prettier.cjs"
             ),
             Some(("prettier".into(), "3.6.2".into()))
         );
-        // scoped 包编码：_@scope+pkg@ver
+        // Scoped package encoding: _@scope+pkg@ver
         assert_eq!(
             parse_pnpm_link(
                 "/Users/u/Library/pnpm/global/5/.pnpm/_@scope+claude-code@2.1.0/node_modules/@scope/claude-code/cli.js"
             ),
             Some(("@scope/claude-code".into(), "2.1.0".into()))
         );
-        // 非 .pnpm 目标（比如指向别处的软链）不认
+        // Non-.pnpm targets (e.g. a symlink pointing elsewhere) not
+        // recognized
         assert_eq!(parse_pnpm_link("/usr/local/bin/foo"), None);
     }
 
@@ -2605,13 +2889,16 @@ mod tests {
         .unwrap();
         let target = pkg.join("bin/prettier.cjs").to_string_lossy().to_string();
         assert_eq!(parse_bun_link(&target), Some("prettier".into()));
-        // 版本读包目录 package.json（依赖嗅探已删除，这里只保版本语义）
+        // The version is read from the package directory's
+        // package.json (dependency sniffing deleted; only the version
+        // semantics remain here)
         assert_eq!(
             bun_package_meta(&target),
             Some("3.6.2".into()),
-            "bun 包目录的 package.json 版本"
+            "the bun package directory's package.json version"
         );
-        // version 字段缺失只是版本未知，不 panic 不硬猜
+        // A missing version field is just "version unknown" — no
+        // panic, no guessing
         let nover = dir.join("install/global/node_modules/nover");
         std::fs::create_dir_all(&nover).unwrap();
         std::fs::write(nover.join("package.json"), r#"{"name":"nover"}"#).unwrap();
@@ -2619,9 +2906,9 @@ mod tests {
         assert_eq!(
             bun_package_meta(&nover_target),
             None,
-            "version 缺失 = 版本未知"
+            "version missing = version unknown"
         );
-        // scoped 包两段
+        // Scoped packages span two segments
         let scoped = dir
             .join("install/global/node_modules/@scope/cli/bin/x.js")
             .to_string_lossy()
@@ -2630,8 +2917,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// pipx：软链指向 venv，包名/版本读 pipx_metadata.json；
-    /// `~/.local/bin` 里非 pipx 的条目必须落 Standalone（不再一刀切 Pipx）
+    /// pipx: symlinks point into a venv, package name/version read from
+    /// pipx_metadata.json; non-pipx entries in `~/.local/bin` must fall
+    /// to Standalone (no more blanket Pipx)
     #[test]
     fn pipx_symlinks_attributed_others_standalone() {
         let dir = std::env::temp_dir().join(format!("nt-cli-pipx-{}", std::process::id()));
@@ -2648,7 +2936,8 @@ mod tests {
         write_exec(&venv, "poe");
         #[cfg(unix)]
         std::os::unix::fs::symlink("../pipx/venvs/poethepoet/bin/poe", bin.join("poe")).unwrap();
-        // 同目录里的非 pipx 二进制（手动下载的）
+        // A non-pipx binary in the same directory (manually
+        // downloaded)
         write_exec(&bin, "mytool");
 
         let path_env = format!("{}", bin.display());
@@ -2667,11 +2956,16 @@ mod tests {
         assert_eq!(poe.package.as_deref(), Some("poethepoet"));
         assert_eq!(poe.version.as_deref(), Some("0.30.0"));
         let mt = raw.iter().find(|t| t.name == "mytool").unwrap();
-        assert_eq!(mt.source, CliSource::Standalone, "非 pipx 条目不再误标");
+        assert_eq!(
+            mt.source,
+            CliSource::Standalone,
+            "non-pipx entries no longer mislabeled"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// pnpm/bun 全局 bin：软链目标归因（与所在目录解耦）
+    /// pnpm/bun global bins: attribution by symlink target (decoupled
+    /// from the containing directory)
     #[test]
     fn pnpm_and_bun_symlinks_attributed() {
         let dir = std::env::temp_dir().join(format!("nt-cli-pb-{}", std::process::id()));
@@ -2701,7 +2995,8 @@ mod tests {
             pnpm_bin.join("prettier"),
         )
         .unwrap();
-        // pnpm 本体是真二进制不是软链 → Standalone
+        // The pnpm binary itself is a real file, not a symlink →
+        // Standalone
         write_exec(&pnpm_bin, "pnpm");
         std::fs::write(
             bun_pkg.join("package.json"),
@@ -2735,7 +3030,11 @@ mod tests {
         assert_eq!(biome.source, CliSource::Bun);
         assert_eq!(biome.version.as_deref(), Some("2.2.0"));
         let pnpm_self = raw.iter().find(|t| t.name == "pnpm").unwrap();
-        assert_eq!(pnpm_self.source, CliSource::Standalone, "pnpm 本体不误标");
+        assert_eq!(
+            pnpm_self.source,
+            CliSource::Standalone,
+            "the pnpm binary itself isn't mislabeled"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2749,7 +3048,8 @@ mod tests {
             parse_go_version_m(text),
             Some(("golang.org/x/tools".into(), "0.17.0".into()))
         );
-        // module path → 仓库 URL（github 直映、golang.org 解析不出不硬猜）
+        // module path → repository URL (github maps directly;
+        // golang.org doesn't parse, no guessing)
         assert_eq!(
             go_module_repo("github.com/jqlang/jq/v2").as_deref(),
             Some("https://github.com/jqlang/jq")
@@ -2758,8 +3058,10 @@ mod tests {
         assert_eq!(parse_go_version_m("no build info"), None);
     }
 
-    /// 内网 GitLab：`gitlab.` 前缀 host 放行，嵌套路径截两段为仓库根
-    ///（pas 真例：module 带仓库内子目录 server/cmd/pas）
+    /// Intranet GitLab: hosts with a `gitlab.` prefix are admitted;
+    /// nested paths truncate to two segments as the repository root
+    /// (real pas case: the module carries the in-repo subdirectory
+    /// server/cmd/pas)
     #[test]
     fn go_module_repo_truncates_internal_gitlab_to_two_segments() {
         assert_eq!(
@@ -2767,23 +3069,25 @@ mod tests {
                 .as_deref(),
             Some("https://gitlab.alibaba-inc.com/polardb_paas/polar-agent-squad")
         );
-        // 公网 gitlab.com 走两段天然仓库形态，不受截断影响
+        // Public gitlab.com naturally uses the two-segment repository
+        // shape, unaffected by the truncation
         assert_eq!(
             go_module_repo("gitlab.com/gitlab-org/gitlab-runner").as_deref(),
             Some("https://gitlab.com/gitlab-org/gitlab-runner")
         );
-        // 非托管 host 仍然拒绝
+        // Non-hosting hosts still rejected
         assert_eq!(go_module_repo("example.com/foo/bar"), None);
     }
 
-    /// 纯 fs buildinfo 解析：magic + 二进制头（含 NUL）+ path/mod 文本布局
+    /// Pure-fs buildinfo parsing: magic + binary header (with NULs) +
+    /// the path/mod text layout
     #[test]
     fn buildinfo_module_read_from_fake_binary() {
         let dir = std::env::temp_dir().join(format!("nt-cli-bi-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut buf: Vec<u8> = vec![0u8; 64];
         buf.extend_from_slice(b"\xff Go buildinf:");
-        buf.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]); // 二进制头（指针/flags）
+        buf.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]); // binary header (pointers/flags)
         buf.extend_from_slice(b"go1.26.1\npath\ngitlab.example.com/group/repo/cmd/x\nmod\tgitlab.example.com/group/repo\t(devel)\n");
         let bin = dir.join("fakego");
         std::fs::write(&bin, &buf).unwrap();
@@ -2791,7 +3095,7 @@ mod tests {
             read_go_buildinfo_module(bin.to_string_lossy().as_ref()).as_deref(),
             Some("gitlab.example.com/group/repo/cmd/x")
         );
-        // 无 magic 的普通文件 → None
+        // A plain file without the magic → None
         let plain = dir.join("plain");
         std::fs::write(&plain, b"just a script, no go here").unwrap();
         assert_eq!(
@@ -2801,14 +3105,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 流式分块扫描：magic 藏在多个 64KB 读块之后、模块文本又跨块尾——
-    /// 块尾重叠与"命中后补读"都必须接住（整读改流式的回归锁）
+    /// Streaming chunked scan: the magic hides after multiple 64KB
+    /// read chunks and the module text straddles a chunk tail — the
+    /// chunk-tail overlap and the "read more after the hit" must both
+    /// catch it (regression lock for the whole-read → streaming
+    /// rewrite)
     #[test]
     fn buildinfo_streaming_finds_magic_across_chunk_boundaries() {
         let dir = std::env::temp_dir().join(format!("nt-cli-bis-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // 200KB 前缀（跨 ≥3 个读块）+ magic + 二进制头 + 模块文本
+        // 200KB prefix (spanning ≥3 read chunks) + magic + binary
+        // header + module text
         let mut buf = vec![0u8; 200_000];
         buf.extend_from_slice(b"\xff Go buildinf:");
         buf.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]);
@@ -2820,7 +3128,9 @@ mod tests {
             Some("gitlab.example.com/group/repo")
         );
 
-        // magic 恰好骑在块尾边界（重叠窗口）：前块末 13 字节是 magic 前缀
+        // The magic sits exactly astride the chunk boundary (overlap
+        // window): the previous chunk's last 13 bytes are the magic
+        // prefix
         let mut edge = vec![0u8; 64 * 1024 - 13];
         edge.extend_from_slice(b"\xff Go buildinf:");
         edge.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0]);
@@ -2839,7 +3149,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nt-cli-npx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let npx_root = dir.join(".npm/_npx");
-        // 先建旧缓存（mtime 早），再建新缓存——目录 mtime 即排序依据
+        // Build the old cache first (earlier mtime), then the new one —
+        // directory mtime is the sort key
         let old = npx_root.join("hash-old/node_modules/pas");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(
@@ -2867,7 +3178,8 @@ mod tests {
             r#"{"name":"pas","version":"0.4.0","bin":{"pas":"bin/pas.js"}}"#,
         )
         .unwrap();
-        // 传递依赖（chalk 不在 dependencies 声明里）必须滤掉
+        // Transitive dependencies (chalk isn't declared in
+        // dependencies) must be filtered out
         std::fs::write(
             npx_root.join("hash-new/node_modules/chalk/package.json"),
             r#"{"name":"chalk","version":"5.0.0"}}"#,
@@ -2877,26 +3189,40 @@ mod tests {
         let home = dir.to_string_lossy().to_string();
         let empty_npm: HashMap<String, NpmGlobalEntry> = HashMap::new();
         let tools = npx_cache_tools(&home, &empty_npm);
-        assert_eq!(tools.len(), 1, "传递依赖与旧缓存都不收");
+        assert_eq!(
+            tools.len(),
+            1,
+            "transitive dependencies and old caches not collected"
+        );
         let t = &tools[0];
         assert_eq!(t.name, "pas");
         assert_eq!(t.source, CliSource::Npx);
         assert_eq!(t.package.as_deref(), Some("pas"));
-        assert_eq!(t.version.as_deref(), Some("0.4.0"), "同包取最新 hash 目录");
-        assert!(t.path.contains("_npx"), "路径指向缓存里的 shim");
+        assert_eq!(
+            t.version.as_deref(),
+            Some("0.4.0"),
+            "same package takes the newest hash directory"
+        );
+        assert!(
+            t.path.contains("_npx"),
+            "the path points at the shim inside the cache"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// npx 缓存与 npm 全局的同包去重（2026-09-28 真机：mysql-mcp-server 同时
-    /// 有 npm 真全局与 npx 缓存两条身份）：包名被全局清单认领的缓存条目不收
-    /// （scoped 名精确全等），npx 独有包不受影响
+    /// Same-package dedup between the npx cache and the npm global
+    /// (real-machine case: mysql-mcp-server with both a true npm-global
+    /// and an npx-cache identity): cache entries whose package name is
+    /// claimed by the global manifest aren't collected (scoped names by
+    /// exact equality); npx-only packages unaffected
     #[test]
     fn npx_cache_skips_packages_claimed_by_npm_global() {
         let dir = std::env::temp_dir().join(format!("nt-cli-npxdup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let npx_root = dir.join(".npm/_npx");
         let mk_cache = |pkg: &str, version: &str| {
-            // hash 目录名不含斜杠（真身是内容 hash；scoped 名用 + 连接即可）
+            // hash directory names contain no slashes (they're content
+            // hashes; scoped names just use + as the joiner)
             let hash = format!("hash-{}", pkg.replace('/', "+"));
             let hash_dir = npx_root.join(&hash).join("node_modules");
             let pkg_dir = if let Some(rest) = pkg.strip_prefix('@') {
@@ -2920,13 +3246,16 @@ mod tests {
             )
             .unwrap();
         };
-        // mysql-mcp-server：npm 全局真身 + npx 缓存并存（真机受害形态）
+        // mysql-mcp-server: a true npm-global entry coexisting with the
+        // npx cache (the real-machine victim shape)
         mk_cache("mysql-mcp-server", "0.2.1");
-        // scoped 同名：全局 @scope/dup 与缓存 @scope/dup（精确全等才过滤）
+        // Scoped same-name: global @scope/dup and cache @scope/dup
+        // (filtered only on exact equality)
         mk_cache("@scope/dup", "1.0.0");
-        // npx 独有：全局没有，必须照常收
+        // npx-only: absent from the global, must be collected as usual
         mk_cache("npx-only-tool", "3.1.4");
-        // scoped 名相邻不误伤：全局 @scope/dup 挡不住缓存 @scope/dup-extra
+        // Adjacent scoped names not caught in the crossfire: the
+        // global @scope/dup doesn't block the cache's @scope/dup-extra
         mk_cache("@scope/dup-extra", "0.9.0");
 
         let entry = |package: &str| NpmGlobalEntry {
@@ -2944,16 +3273,17 @@ mod tests {
         assert_eq!(
             names,
             vec!["dup-extra", "npx-only-tool"],
-            "全局认领的包（普通名 + scoped 全等）被滤，npx 独有照收"
+            "globally claimed packages (plain + scoped exact-equal) filtered, npx-only collected as usual"
         );
         assert!(
             tools.iter().all(|t| t.source == CliSource::Npx),
-            "过滤只作用于 npx 缓存条目"
+            "the filter applies only to npx cache entries"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// curl|sh 配对：仓库尾段含 bin 名 + 时间窗吻合才归因
+    /// curl|sh pairing: attribution only when the repository tail
+    /// contains the bin name and the time window matches
     #[test]
     fn script_matches_tool_by_repo_tail_and_time() {
         let mk = |name: &str, installed: Option<u64>| RawTool {
@@ -2978,7 +3308,7 @@ mod tests {
             at_ms: at,
             script_repo: Some(url.to_string()),
         };
-        // 名字匹配 + 时间吻合
+        // Name matches + time window agrees
         let birth = 1_758_000_000_000u64;
         assert!(script_matches_tool(
             &hit(
@@ -2987,7 +3317,7 @@ mod tests {
             ),
             &mk("tapd", Some(birth)),
         ));
-        // 时间不吻合（安装远晚于命令）
+        // Time window disagrees (install long after the command)
         assert!(!script_matches_tool(
             &hit(
                 "https://cnb.cool/x/tapd-cli/-/raw/main/install.sh",
@@ -2995,12 +3325,12 @@ mod tests {
             ),
             &mk("tapd", Some(birth)),
         ));
-        // 仓库尾段不含 bin 名
+        // The repository tail doesn't contain the bin name
         assert!(!script_matches_tool(
             &hit("https://github.com/o/something-else", None),
             &mk("tapd", Some(birth)),
         ));
-        // 名字过短（<2）拒绝
+        // Names too short (<2) rejected
         assert!(!script_matches_tool(
             &hit("https://github.com/o/ax", None),
             &mk("a", Some(birth)),
@@ -3023,7 +3353,8 @@ mod tests {
         assert_eq!(entry.package, "@scope/claude-code");
         assert_eq!(entry.version, "2.1.263");
         assert!(map.contains_key("claude-alt"));
-        // Node 发行版自带（npm/corepack 及其借名 bin）不进清单
+        // Node distribution built-ins (npm/corepack and their
+        // name-borrowing bins) don't enter the manifest
         for builtin in ["npm", "corepack"] {
             let d = dir.join(builtin);
             std::fs::create_dir_all(&d).unwrap();
@@ -3083,7 +3414,7 @@ mod tests {
         assert_eq!(a.kind, crate::cli::AttributionKind::Inferred);
         assert!(a.evidence.as_deref().unwrap().contains("npm install"));
 
-        // 历史缺席 → npm 日志作证
+        // History absent → npm logs testify
         let logs = vec![NpmLogHit {
             target: "agentsmesh".into(),
             at_ms: Some(1),

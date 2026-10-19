@@ -7,8 +7,9 @@ import { t } from "@/lib/i18n"
 import type { ServiceSnapshot, ServiceStatus } from "@/lib/types"
 import { useCliToolsStore } from "@/stores/clitools"
 
-// Tauri IPC / 事件层 mock：ServiceDetail 树内的剪贴板（日志整段复制）、
-// live_detail 轮询与 openExternal 都不触真实壳
+// Tauri IPC / event-layer mocks: nothing inside the ServiceDetail tree
+// touches the real shell — clipboard (log bundle copy), live_detail polling,
+// and openExternal
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn(async () => {}),
 }))
@@ -27,7 +28,7 @@ vi.mock("@/lib/commands", () => ({
 type ConfigFixture = Partial<ServiceSnapshot["config"]>
 type StateFixture = Partial<ServiceSnapshot["state"]>
 
-/** 构造快照：state 片段并入底版（status 必填，按用例覆写） */
+/** Build a snapshot: state fragments merge into the base (status is required, overridden per case) */
 function snapshot(config: ConfigFixture = {}, state: StateFixture = {}): ServiceSnapshot {
   return {
     config: {
@@ -55,7 +56,7 @@ function mountDetail(snap: ServiceSnapshot, tab: "info" | "logs" = "info") {
 }
 
 afterEach(() => {
-  // 组件挂载即起 3s live_detail 轮询，逐例卸载防计时器跨用例泄漏
+  // Mounting the component starts a 3s live_detail poll; unmount per case prevents timers leaking across cases
   while (mounted.length) mounted.pop()?.unmount()
 })
 
@@ -70,17 +71,17 @@ beforeEach(() => {
   })
 })
 
-/** 动作行按钮文案（页签段按钮带 role=tab，按 data-parity 容器收窄到动作行后排除） */
+/** Action-row button texts (tab segment buttons carry role=tab; narrowed to the action row via the data-parity container, then excluded) */
 function actionButtons(wrapper: ReturnType<typeof mount>) {
   return wrapper
     .find('[data-parity="detail-actions"]')
     .findAll("button")
-    .filter((b) => !b.attributes("role")) // 页签段按钮 role=tab，排除
+    .filter((b) => !b.attributes("role")) // tab segment buttons have role=tab, exclude them
     .map((b) => ({ text: b.text().trim(), disabled: (b.element as HTMLButtonElement).disabled }))
 }
 
-describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
-  it("停止态：动作行只有主按钮「启动」（Finder/页签已迁 TitleBar）；点击 emit start", async () => {
+describe("ServiceDetail header action row (primary button follows state)", () => {
+  it("stopped: the action row has only the primary Start button (Finder/tabs moved to the TitleBar); clicking emits start", async () => {
     const wrapper = mountDetail(snapshot())
     const buttons = actionButtons(wrapper)
     expect(buttons.map((b) => b.text)).toEqual([t("common.start")])
@@ -92,7 +93,7 @@ describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
     expect(wrapper.emitted("start")).toHaveLength(1)
   })
 
-  it("运行态 + 可访问：主按钮「打开」，次按钮 停止在前/重启在后；点击分别 emit stop/restart", async () => {
+  it("running + reachable: primary Open button, secondary Stop first then Restart; clicks emit stop/restart respectively", async () => {
     const wrapper = mountDetail(
       snapshot({ url: "http://127.0.0.1:8000" }, { status: "running", pid: 48213 }),
     )
@@ -110,7 +111,7 @@ describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
     expect(wrapper.emitted("restart")).toHaveLength(1)
   })
 
-  it("启动中：主按钮禁用转 spinner；「打开」禁用（未运行）", async () => {
+  it("starting: primary button disabled with a spinner; Open disabled (not running)", async () => {
     const starting = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "starting" }))
     const buttons = actionButtons(starting)
     expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("ctx.openUrl")])
@@ -119,13 +120,13 @@ describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
     expect(disabledByText[t("ctx.openUrl")]).toBe(true)
     expect(starting.find('[data-parity="detail-actions"] .animate-spin')).toBeTruthy()
 
-    // 停止态配了访问入口 → 「打开」在场但禁用（同「未运行点不开」口径）
+    // Stopped with an access URL configured → Open is present but disabled (same "not clickable while not running" policy)
     const stopped = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }))
     const open = actionButtons(stopped).find((b) => b.text === t("ctx.openUrl"))
     expect(open?.disabled).toBe(true)
   })
 
-  it("No UI（无界面服务）：无「打开」主按钮、无 URL 行；运行态次按钮 停止/重启", async () => {
+  it("No UI service: no Open primary button, no URL row; running state shows Stop/Restart secondary buttons", async () => {
     const wrapper = mountDetail(
       snapshot({ url: "http://127.0.0.1:8000", no_ui: true }, { status: "running", pid: 1 }),
     )
@@ -134,11 +135,11 @@ describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
       t("common.stop"),
       t("common.restart"),
     ])
-    // 访问体检卡显示「未配置访问」
+    // The access check card shows "not configured"
     expect(wrapper.text()).toContain(t("detail.noUi"))
   })
 
-  it("运行中最近探活失败 → 胶囊转「运行中 · 无响应」，主按钮切「重启」", async () => {
+  it("running with a failed latest probe → the pill switches to running-but-unreachable and the primary button switches to Restart", async () => {
     vi.mocked(api.liveDetail).mockResolvedValue({
       metrics: [],
       processes: [],
@@ -152,13 +153,13 @@ describe("ServiceDetail 页头动作行（主按钮随状态切换）", () => {
     expect(wrapper.text()).toContain(t("detail.pillUnreachable"))
     const buttons = actionButtons(wrapper)
     expect(buttons[0].text).toBe(t("common.restart"))
-    // 次按钮带「打开」；无响应态没有第二颗重启
+    // Secondary buttons include Open; the unreachable state has no second Restart
     expect(buttons.filter((b) => b.text === t("common.restart"))).toHaveLength(1)
   })
 })
 
-describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
-  it("Runtime 卡逐行在场；配置在独立 Configuration 卡；右栏两卡在场", async () => {
+describe("ServiceDetail two-column cards", () => {
+  it("Runtime card rows all present; config in a separate Configuration card; both right-rail cards present", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "running", pid: 48213, started_at_ms: Date.now() - 3_600_000 }),
     )
@@ -177,19 +178,19 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
-  it("错误态：Runtime 卡错误块（人话归因 + exit code），纯文本可框选（一键复制已退役）", async () => {
+  it("error state: Runtime card error block (plain-language attribution + exit code), selectable plain text (one-click copy retired)", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "error", exit_code: 1, message: "端口 9100 被占用" }),
     )
     const text = wrapper.text()
     expect(text).toContain("端口 9100 被占用")
     expect(text).toContain("exit 1")
-    // 一键复制退役（2026-10-12）：无 CopyValue/复制图标，值随信息页签根容器框选
+    // One-click copy retired: no CopyValue/copy icon; values are selectable with the info tab's root container
     expect(wrapper.findComponent({ name: "CopyValue" }).exists()).toBe(false)
     expect(wrapper.find('[data-parity="detail-scroll"]').classes()).toContain("select-text")
   })
 
-  it("环境变量收进配置卡：默认只出计数打码，点眼睛揭示明细", async () => {
+  it("env vars folded into the config card: only a masked count by default, the eye toggle reveals details", async () => {
     const wrapper = mountDetail(snapshot({ env: { API_KEY: "secret", NODE_ENV: "dev" } }))
     expect(wrapper.text()).toContain(t("detail.envCount", { n: 2 }))
     expect(wrapper.text()).not.toContain("API_KEY")
@@ -198,18 +199,18 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(wrapper.text()).toContain("secret")
   })
 
-  it("命令行不可行内编辑（与 Path 同口径：重定义字段走弹窗），保持可框选纯文本", async () => {
+  it("command line is not inline-editable (same policy as Path: redefining fields go through the dialog), stays selectable plain text", async () => {
     const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
-    // 备注是唯一的行内编辑入口：clickToEdit 提示只出现在备注行
+    // The note is the only inline-edit entry: the clickToEdit hint appears only on the note row
     const editable = wrapper.findAll(`span[title="${t("detail.clickToEdit")}"]`)
     expect(editable).toHaveLength(1)
     expect(editable[0].text()).toContain("验收用演示项目")
-    // 命令行：点击不进编辑态，无输入框出现
+    // Command line: clicking doesn't enter edit mode, no input appears
     await wrapper.find("div.select-text.font-mono").trigger("click")
     expect(wrapper.find("input").exists()).toBe(false)
   })
 
-  it("备注行内编辑：点击进编辑态，失焦保存走 updateProject（全量配置回传）", async () => {
+  it("note inline edit: click enters edit mode, blur saves via updateProject (full config sent back)", async () => {
     const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
@@ -227,18 +228,18 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
     expect(arg.id).toBe("demo-api")
   })
 
-  it("行内编辑：点击编辑框外也提交退出（WKWebView 点击非聚焦区不挪 DOM 焦点、blur 不触发的兜底）", async () => {
+  it("inline edit: clicking outside the input also commits and exits (fallback for WKWebView clicks on unfocused areas not moving DOM focus, so blur never fires)", async () => {
     const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     expect(wrapper.find("input").exists()).toBe(true)
-    // 模拟点页面其它位置：捕获段监听 document pointerdown（值未变 → 只退出不落库）
+    // Simulate clicking elsewhere on the page: capture-phase document pointerdown (value unchanged → exits without persisting)
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }))
     await flushPromises()
     expect(wrapper.find("input").exists()).toBe(false)
     expect(api.updateProject).not.toHaveBeenCalled()
   })
 
-  it("行内编辑：点输入框内部（定位光标/选字）不触发提交", async () => {
+  it("inline edit: clicking inside the input (positioning the cursor/selecting text) doesn't trigger a commit", async () => {
     const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
@@ -248,8 +249,8 @@ describe("ServiceDetail 两栏卡片（detail-optimization 改造）", () => {
   })
 })
 
-describe("本地工具（Tools×Projects 依赖索引，Activity 卡后独立区块）", () => {
-  it("有命中渲染（名 mono + 来源文字），点击 emit open-tool 携带身份键", async () => {
+describe("local tools (Tools×Projects dependency index, standalone block after the Activity card)", () => {
+  it("rendered on hits (monospace name + source text); clicking emits open-tool with the identity key", async () => {
     const clitools = useCliToolsStore()
     clitools.projectTools = [
       { project_id: "demo-api", project_name: "演示 API 服务", tools: [["brew:gh:gh", "gh"]] },
@@ -277,7 +278,7 @@ describe("本地工具（Tools×Projects 依赖索引，Activity 卡后独立区
     expect(wrapper.emitted("open-tool")?.at(-1)).toEqual(["brew:gh:gh"])
   })
 
-  it("无命中不渲染区块（空清单是没查到，不是查过没有）", async () => {
+  it("no hits means the block isn't rendered (an empty list means not looked up, not looked-up-and-none)", async () => {
     const wrapper = mountDetail(snapshot())
     expect(wrapper.text()).not.toContain(t("detail.localTools"))
   })

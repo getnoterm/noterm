@@ -6,41 +6,43 @@ import { t } from "@/lib/i18n"
 import { stackColor } from "@/lib/stacks"
 
 /**
- * 分域侧栏（2026-09-21 定案）：域切换在工具栏分段控制（TitleBar），侧栏只渲染
- * 激活域的筛选组——此前两域平铺会导致双激活态（项目域的筛选与工具域的筛选
- * 同时高亮）。筛选项激活 = accent 文字 + 弱底（v5：强调色只到文字级）。
+ * Domain-scoped sidebar: domain switching lives in the toolbar segmented
+ * control (TitleBar) and the sidebar renders only the active domain's filter
+ * groups — rendering both domains flat produces double active states (a
+ * projects filter and a tools filter highlighted at once). An active filter
+ * item = accent text + faint fill (accent stops at text level).
  */
 
 export type SidebarFilter = { group: "all" | "tag" | "stack"; value: string }
 export type SidebarDomain = "projects" | "tools"
 
 const props = defineProps<{
-  /** 激活域（域条目高亮与筛选组可见性） */
+  /** Active domain (drives entry highlighting and filter-group visibility) */
   activeDomain: SidebarDomain
-  /** 全部项目数（域条目计数） */
+  /** Total project count (entry counter) */
   totalCount: number
-  /** 标签分组（名 + 计数，App 侧聚合排序） */
+  /** Tag groups (name + count, aggregated and sorted on the App side) */
   tags: { name: string; count: number }[]
-  /** 技术栈分组（名 + 计数） */
+  /** Stack groups (name + count) */
   stacks: { name: string; count: number }[]
-  /** 项目域当前筛选 */
+  /** Current projects-domain filter */
   filter: SidebarFilter
-  /** 窗口焦点态：失焦时选中项整体降调（与卡片/列表行置灰同一语言） */
+  /** Window focus state: the selected item dims overall while unfocused (same language as card/list-row graying) */
   windowFocused?: boolean
-  /** ---- CLI 工具域 ---- */
+  /** ---- CLI tools domain ---- */
   toolsCount?: number
   toolsUpdatable?: number
-  /** 识别出的 Agent 数（身份语义：agent_confidence 有值的工具） */
+  /** Count of recognized Agents (identity semantics: tools with an agent_confidence value) */
   toolsAgentsCount?: number
-  /** 来源分组（tag 为引擎 source 值；count 聚合） */
+  /** Source groups (tag is the engine source value; count is aggregated) */
   toolsSources?: { tag: string; label: string; count: number }[]
-  /** 工具域当前筛选（all | updatable | agents | src:<tag>） */
+  /** Current tools-domain filter (all | updatable | agents | src:<tag>) */
   toolsFilter?: string
 }>()
 
 const emit = defineEmits<{
   select: [filter: SidebarFilter]
-  /** 点工具域条目：应用筛选（域内） */
+  /** Tools entry click: apply the filter (within the domain) */
   selectTools: [filter: string]
 }>()
 
@@ -48,14 +50,17 @@ function isActive(group: SidebarFilter["group"], value: string): boolean {
   return props.filter.group === group && props.filter.value === value
 }
 
-/** 工具域条目是否选中 */
+/** Whether a tools-domain entry is selected */
 function toolActive(value: string): boolean {
   return props.toolsFilter === value
 }
 
-/** 点工具域条目：落焦（WKWebView 点击不保证落焦）+ 再点取消回「全部工具」。
- *  游标随**选择结果**落位（不是落在点击的条目上）：再点取消时选择已回
- *  「全部工具」，游标若滞留旧条目会与选中项双高亮（真机截图事故，2026-09-30） */
+/** Tools entry click: focus it (WKWebView clicks don't guarantee focus) +
+ *  clicking again toggles back to "All tools". The cursor lands on the
+ *  **selection result** (not the clicked entry): on toggle-off the selection
+ *  is already back at "All tools", and a cursor lingering on the old entry
+ *  double-highlights against the selection (a real on-device screenshot
+ *  incident) */
 function pickTools(value: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
   const next = toolActive(value) ? "all" : value
@@ -63,9 +68,12 @@ function pickTools(value: string, ev?: MouseEvent) {
   cursorKey.value = `tool:${next}`
 }
 
-/** 点项目域筛选项：落焦 + 再点取消回「全部项目」；游标随选择结果落位
- *  （理由同 pickTools——WKWebView 鼠标点击按钮不保证落焦：显式聚焦点击项，
- *  否则焦点留在 body、方向键事件到不了容器 keydown——点击后游标失灵的根因） */
+/** Projects filter click: focus it + clicking again toggles back to "All
+ *  projects"; the cursor lands on the selection result (same reasoning as
+ *  pickTools — WKWebView mouse clicks on buttons don't guarantee focus:
+ *  explicitly focus the clicked item, otherwise focus stays on body and
+ *  arrow-key events never reach the container keydown — the root cause of a
+ *  dead cursor after clicking) */
 function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
   ;(ev?.currentTarget as HTMLElement | undefined)?.focus()
   const next: SidebarFilter = isActive(group, value)
@@ -75,16 +83,19 @@ function pick(group: SidebarFilter["group"], value: string, ev?: MouseEvent) {
   cursorKey.value = `${next.group}:${next.value}`
 }
 
-/** 来源身份圆点：与 CliToolsPane 来源文字同表同色（cliSources.ts 权威表；
- *  pnpm/bun 曾在此漂成 plain 灰，2026-09-27 评审修复） */
+/** Source identity dot: same table and colors as the CliToolsPane source text
+ *  (cliSources.ts is the authoritative table; pnpm/bun once drifted to plain
+ *  gray here) */
 function srcDotClass(tag: string): string {
   return cliSourceMeta(tag).dot
 }
 
 const stackDot = computed(() => (name: string) => stackColor(name))
 
-/** 键盘导航条目（键序 = DOM 序：激活域的条目；域切换已上移工具栏分段控制）。
- *  Agents 名录条目的 kind=agent 携带名字（动作语义），与筛选条目分流 */
+/** Keyboard navigation entries (key order = DOM order: the active domain's
+ *  entries; domain switching lives in the toolbar segmented control). The
+ *  Agents directory entry kind=agent carries a name (action semantics) and
+ *  diverges from filter entries */
 type NavEntry =
   | { key: string; kind: "project"; filter: SidebarFilter }
   | { key: string; kind: "tool"; filter: string }
@@ -125,21 +136,25 @@ const navKeys = computed(() => navEntries.value.map((entry) => entry.key))
 
 const navRef = ref<HTMLElement | null>(null)
 
-/** 键盘游标（区域模型）：容器持有 tabindex，条目 tabindex=-1 不可 Tab；
- *  ↑↓ 移动游标并即时应用筛选/切换域（Finder 侧栏惯例），Enter/空格同效。
- *  游标是 Vue 状态而非 DOM 焦点：WKWebView 的 :focus-visible 判定在鼠标
- *  交互后不稳，靠 DOM 焦点驱动高亮会断链。
- *  **游标与选中项同一时刻只有一条高亮**：方向键即时激活（游标走到哪选中
- *  跟到哪）、鼠标点击后游标直接落到选择结果——静止时两者必然重合，游标
- *  样式（弱底灰字）只在瞬时漫游中可见，永不与选中项竞争（2026-09-30 定案：
- *  此前的"区域聚焦升实心 accent"既超 v5 语言又与选中态双高亮，已删） */
+/** Keyboard cursor (region model): the container holds the tabindex, entries
+ *  are tabindex=-1 and unreachable via Tab; ↑↓ moves the cursor and applies
+ *  the filter/switches domain immediately (Finder sidebar convention),
+ *  Enter/Space do the same. The cursor is Vue state, not DOM focus:
+ *  WKWebView's :focus-visible judgment is unstable after mouse interaction,
+ *  and driving the highlight from DOM focus breaks the chain.
+ *  **The cursor and the selection show at most one highlight at a time**:
+ *  arrows activate immediately (the selection follows the cursor wherever it
+ *  goes), and after a mouse click the cursor lands directly on the selection
+ *  result — at rest the two necessarily coincide; the cursor style (faint
+ *  fill, gray text) is visible only during momentary roaming and never
+ *  competes with the selection */
 const cursorKey = ref<string | null>(null)
 
 function navButtons(): HTMLButtonElement[] {
   return Array.from(navRef.value?.querySelectorAll<HTMLButtonElement>(".nav-item") ?? [])
 }
 
-/** 游标兜底落点：当前激活条目（macOS 侧栏惯例——进区先亮选中项） */
+/** Cursor fallback landing: the currently active entry (macOS sidebar convention — light up the selection when entering the region) */
 function fallbackCursor(): string {
   if (props.activeDomain === "projects" && props.filter.group !== "all") {
     const key = `${props.filter.group}:${props.filter.value}`
@@ -156,8 +171,10 @@ function isCursor(key: string) {
   return cursorKey.value !== null && cursorKey.value === key
 }
 
-/** nav 键是否对应当前选中项（游标对齐的基准：DOM 焦点落点若不是选中项
- *  ——toggle-off 点击残留、窗口再激活的恢复性聚焦——游标一律回落选中项） */
+/** Whether a nav key matches the current selection (the cursor alignment
+ *  baseline: if the DOM focus landing isn't the selected entry — a leftover
+ *  toggle-off click, or the restorative focus on window re-activation — the
+ *  cursor always falls back to the selection) */
 function isActiveKey(key: string): boolean {
   if (props.activeDomain === "projects") {
     return key === `${props.filter.group}:${props.filter.value}`
@@ -170,22 +187,24 @@ function onNavFocusin() {
   if (btns.length === 0) return
   const cur = btns.indexOf(document.activeElement as HTMLButtonElement)
   if (cur >= 0) {
-    // 点击/程序聚焦落在条目上：游标跟过去——仅当落点就是选中项。恢复性
-    // 聚焦（restoreRegionFocus）会打回最后点过的条目，toggle-off 后它已不
-    // 是选中项，跟过去就是第二高亮（真机截图事故）
+    // Click/programmatic focus landing on an entry: move the cursor there —
+    // only when the landing is the selected entry. Restorative focus
+    // (restoreRegionFocus) hits the last-clicked entry, which after
+    // toggle-off is no longer the selection; following it would be a second
+    // highlight (a real on-device screenshot incident)
     const key = btns[cur].dataset.navKey ?? null
     if (key && isActiveKey(key)) {
       cursorKey.value = key
       return
     }
   }
-  // Tab 进区（容器自身）：首次落到当前激活项，之后回上次漫游位置
+  // Tab into the region (the container itself): first time lands on the active entry, afterwards returns to the last roaming position
   if (cursorKey.value === null || !navKeys.value.includes(cursorKey.value)) {
     cursorKey.value = fallbackCursor()
   }
 }
 
-/** 焦点离开侧栏：收起游标高亮（accent 字随选中项在，不随游标） */
+/** Focus leaves the sidebar: fold the cursor highlight (the accent text belongs to the selection, not the cursor) */
 function onNavFocusout(e: FocusEvent) {
   const to = e.relatedTarget
   if (to instanceof Node && !(e.currentTarget as HTMLElement).contains(to)) {
@@ -193,10 +212,13 @@ function onNavFocusout(e: FocusEvent) {
   }
 }
 
-/** 点击侧栏外任何位置：收起键盘游标。只靠 focusout 不够——点工具栏按钮
- *  等（blur 后焦点回 body，relatedTarget 为 null）不触发 focusout，用户会
- *  看到"点这边不熄、点那边熄"的随机表现。点在侧栏内：直接跑一遍聚焦恢复
- *  ——焦点已在 nav 上时再次点击不重发 focusin，视觉必须在此恢复 */
+/** Click anywhere outside the sidebar: fold the keyboard cursor. focusout
+ *  alone isn't enough — clicking toolbar buttons etc. (focus returns to body
+ *  after blur, relatedTarget is null) fires no focusout, and users would see
+ *  the random behavior "clicking here doesn't dim it, clicking there does".
+ *  Click inside the sidebar: run the focus restoration directly — when focus
+ *  is already on nav, another click refires no focusin, so the visual must be
+ *  restored here */
 function onDocPointerdown(e: PointerEvent) {
   const el = e.target as HTMLElement | null
   if (el && navRef.value?.contains(el)) {
@@ -224,11 +246,11 @@ function onNavKeydown(e: KeyboardEvent) {
     e.preventDefault()
     idx = (idx + (e.key === "ArrowDown" ? 1 : -1) + keys.length) % keys.length
     cursorKey.value = keys[idx]
-    // 即时应用：游标到哪条就切到哪条（Finder 惯例）
+    // Apply immediately: wherever the cursor goes, the filter follows (Finder convention)
     activate(navEntries.value[idx])
     navButtons()[idx]?.scrollIntoView({ block: "nearest" })
   } else if (e.key === "Enter" || e.key === " ") {
-    // 与方向键同语义：直接激活游标项（抑制原生 Space 点击 DOM 焦点按钮）
+    // Same semantics as the arrows: activate the cursor entry directly (suppresses the native Space click on the DOM-focused button)
     e.preventDefault()
     activate(navEntries.value[idx])
   }
@@ -247,7 +269,7 @@ function onNavKeydown(e: KeyboardEvent) {
     @focusout="onNavFocusout"
   >
     <div class="min-h-0 flex-1 overflow-y-auto px-2.5 pt-3 pb-3">
-      <!-- 仅显示激活域的筛选组（域切换在工具栏分段控制；单域可见=无双激活） -->
+      <!-- Show only the active domain's filter groups (domain switching lives in the toolbar segmented control; one visible domain = no double active) -->
       <template v-if="activeDomain === 'projects'">
         <div class="sidebar-label">{{ t("sidebar.projects") }}</div>
         <button
@@ -283,7 +305,7 @@ function onNavKeydown(e: KeyboardEvent) {
           <span class="nav-count">{{ tag.count }}</span>
         </button>
 
-        <!-- 技术栈（固定色圆点） -->
+        <!-- Stacks (fixed-color dots) -->
         <template v-if="stacks.length > 0">
           <div class="sidebar-divider sidebar-label">{{ t("sidebar.stacks") }}</div>
           <button
@@ -313,7 +335,7 @@ function onNavKeydown(e: KeyboardEvent) {
         </template>
       </template>
 
-      <!-- 工具域筛选组（仅激活域可见） -->
+      <!-- Tools-domain filter groups (only the active domain is visible) -->
       <template v-else-if="activeDomain === 'tools'">
         <div class="sidebar-label">{{ t("cli.sectionTools") }}</div>
         <button
@@ -424,9 +446,10 @@ function onNavKeydown(e: KeyboardEvent) {
 .nav-item:hover {
   background: var(--nt-fill-active);
 }
-/* 键盘游标高亮：弱底 + 主文字（轻量指示，不画实心 accent 底——v5 强调色
-   只到文字级；静止时游标与选中项重合，accent 字由 is-active 负责）；状态
-   驱动（见 cursorKey 注释） */
+/* Keyboard cursor highlight: faint fill + primary text (a lightweight
+   indicator, no solid accent fill — accent stops at text level; at rest the
+   cursor coincides with the selection and is-active owns the accent text);
+   state-driven (see the cursorKey comment) */
 .nav-item.is-cursor {
   background: var(--nt-selected);
   color: var(--nt-ink);
@@ -434,8 +457,10 @@ function onNavKeydown(e: KeyboardEvent) {
 .nav-item:focus {
   outline: none;
 }
-/* 激活筛选项：弱底 + accent 文字（强调色只到文字级、自动跟随系统强调色，
-   不做备忘录式色块填充——侧栏不作全窗最响元素，v5 禁强调色填充） */
+/* Active filter item: faint fill + accent text (accent stops at text level
+   and follows the system accent color automatically; no Notes-style block
+   fill — the sidebar must not be the loudest element of the window, accent
+   fills are forbidden) */
 .nav-item.is-active {
   background: var(--nt-selected);
   color: var(--nt-accent);
@@ -452,8 +477,9 @@ function onNavKeydown(e: KeyboardEvent) {
   color: var(--nt-accent);
 }
 
-/* 窗口失焦：选中项（激活/游标）整体降调——底转浅、accent 收掉；
-   状态切换瞬时落位（原生侧栏习惯，不加过渡） */
+/* Window unfocused: selected items (active/cursor) dim overall — lighter
+   fill, accent withdrawn; state changes land instantly (native sidebar
+   habit, no transitions) */
 .nav-blurred .nav-item.is-active,
 .nav-blurred .nav-item.is-cursor {
   background: var(--nt-fill);

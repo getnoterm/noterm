@@ -3,17 +3,19 @@ import { X } from "@lucide/vue"
 import { ref } from "vue"
 import { parseTags } from "@/lib/form"
 
-/** 标签输入：胶囊 chips + 尾随输入框，替代逗号分隔字符串输入。
- * 提交语义与 parseTags 一致（中英文逗号/顿号分隔、去空白去重），
- * Enter 确认、粘贴自动切分、空输入 Backspace 删末位；i18n 留在调用方 */
+/** Tag input: pill chips + trailing input box, replacing comma-separated
+ * string entry. Commit semantics match parseTags (ASCII/Chinese commas and
+ * the enumeration comma as separators, trimmed and deduped); Enter confirms,
+ * pastes split automatically, Backspace on empty input deletes the last
+ * tag; i18n stays with the caller */
 const props = defineProps<{
   modelValue: string[]
-  /** 内层 input 的 id：外层 label 的 for 指向它 */
+  /** The inner input's id: the outer label's for points at it */
   id?: string
   placeholder?: string
-  /** 移除按钮的 aria-label 模板，{tag} 替换为标签名 */
+  /** The remove button's aria-label template; {tag} is replaced with the tag name */
   removeTemplate?: string
-  /** 浅底档（弹窗输入同款 .field-input-soft 语义） */
+  /** Lighter shade (same semantics as the dialog's .field-input-soft) */
   soft?: boolean
 }>()
 
@@ -22,7 +24,7 @@ const emit = defineEmits<{ "update:modelValue": [tags: string[]] }>()
 const draft = ref("")
 const inputEl = ref<HTMLInputElement | null>(null)
 const focused = ref(false)
-/** IME 组合期（拼音候选中）：Enter/分隔符是选字动作，不是确认 */
+/** During IME composition (pinyin candidate open): Enter/separators are character-selection actions, not confirmation */
 const composing = ref(false)
 
 function addAll(candidates: string[]) {
@@ -36,7 +38,7 @@ function commit() {
   draft.value = ""
 }
 
-/** 输入落盘文本（含 IME 组合结束后的最终串）：以分隔符收尾即就地切分提交 */
+/** The committed input text (including the final string after IME composition ends): ending with a separator splits and commits in place */
 function onInput() {
   if (composing.value) return
   if (/[,，、]$/.test(draft.value)) commit()
@@ -45,7 +47,7 @@ function onInput() {
 function onKeydown(e: KeyboardEvent) {
   if (e.isComposing || composing.value) return
   if (e.key === "Enter") {
-    e.preventDefault() // 不冒泡成表单提交；回车只确认标签
+    e.preventDefault() // don't bubble into a form submit; Enter only confirms the tag
     commit()
   } else if (e.key === "Backspace" && !draft.value && props.modelValue.length) {
     emit("update:modelValue", props.modelValue.slice(0, -1))
@@ -55,7 +57,7 @@ function onKeydown(e: KeyboardEvent) {
 function onPaste(e: ClipboardEvent) {
   const text = e.clipboardData?.getData("text") ?? ""
   if (!text) return
-  // 纯单词走默认插入；带分隔符/换行的批量文本接管切分
+  // Plain words go through default insertion; batch text with separators/newlines is intercepted and split
   if (!/[,，、\n]/.test(text)) return
   e.preventDefault()
   addAll(parseTags(text))
@@ -85,9 +87,11 @@ function onBlur() {
 </script>
 
 <template>
-  <!-- 容器复刻 .field-input 的凹陷质感与聚焦浮起（灰底常驻 hairline——半透明
-       面板上纯灰底会隐形，见 style.css 2026-09-17 注）；聚焦环 2px accent 外圈
-       同款。外层 overflow 容器已为聚焦环外扩 2px（AddProjectDialog p-0.5 -m-0.5） -->
+  <!-- The container replicates .field-input's recessed feel and focus lift
+       (gray base with a persistent hairline — a plain gray base vanishes on
+       a translucent panel, see the corresponding comment in style.css); the
+       focus ring is the same 2px accent halo. The outer overflow container
+       already expanded 2px for the ring (AddProjectDialog p-0.5 -m-0.5) -->
   <div
     class="flex min-h-[30px] w-full flex-wrap items-center gap-1.5 rounded-[6px] border-[0.5px] px-2 py-1 transition-colors"
     :class="[
@@ -98,9 +102,11 @@ function onBlur() {
     ]"
     @click="inputEl?.focus()"
   >
-    <!-- chip：白底 token 浮在凹陷灰底上——bg-fill 芯片会撞上 bg-field 容器
-         融成一片灰（2026-10-10 dogfood），白底 + hairline + 主文本色让它读作
-         「放在输入框里的对象」而不是一段禁用文字 -->
+    <!-- chip: white-based tokens floating on the recessed gray base — bg-fill
+         chips collide with the bg-field container and melt into one gray
+         (found while dogfooding); white base + hairline + primary text color
+         make it read as "an object placed in the input" rather than a run of
+         disabled text -->
     <span
       v-for="tag in modelValue"
       :key="tag"

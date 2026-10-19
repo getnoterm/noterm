@@ -1,11 +1,16 @@
-//! 工具状态机：版本人话状态、版本比较与清单排序。
+//! Tool status machine: human-readable version status, version
+//! comparison, and manifest ordering.
 //!
-//! 状态判定是引擎单点（GUI/HTTP/MCP 三路消费同一结果，不出现第二份实现）。
-//! 优先级（高 → 低）：已忽略 > 有新版本 > 已是最新 > 未检查。
+//! Status determination is an engine single point (GUI/HTTP/MCP consume
+//! the same result from three directions; no second implementation).
+//! Priority (high → low): ignored > update available > up to date > not
+//! checked.
 //!
-//! 「刚装好/很少使用」两类时间态已于 2026-09-21 移除：时间态与版本态混在
-//! 一起互相干扰，且时间依据（Spotlight 最近使用）在多数机器探测不出来、
-//! 装不出准确状态——清单只回答版本问题。
+//! The "just installed / rarely used" time-based states were removed:
+//! time states interfered with version states, and the time evidence
+//! (Spotlight last-use) cannot be probed on most machines, let alone
+//! assembled into an accurate state — the manifest answers version
+//! questions only.
 
 use std::cmp::Ordering;
 
@@ -23,7 +28,7 @@ pub enum CliStatus {
 }
 
 impl CliStatus {
-    /// 排序优先级（数值小在前）
+    /// Sort priority (smaller value first)
     pub fn rank(self) -> u8 {
         match self {
             Self::UpdateAvailable => 1,
@@ -34,39 +39,52 @@ impl CliStatus {
     }
 }
 
-/// 生效的版本来源仓库（人工层 repo_url 优先于自动层推断；空串视为未设置）
+/// Effective repository for version lookup (manual-layer repo_url wins
+/// over the automatic layer's inference; empty strings count as unset)
 pub fn effective_repo<'a>(tool: &'a CliTool, user: Option<&'a CliUserEntry>) -> Option<&'a str> {
     user.and_then(|u| u.repo_url.as_deref())
         .or(tool.repository.as_deref())
         .filter(|s| !s.trim().is_empty())
 }
 
-/// 人工层 repo_url 单独取出（version_source 的终局覆盖层；空串视为未设置）
+/// Extract the manual layer's repo_url alone (the final override layer
+/// of version_source; empty strings count as unset)
 pub fn manual_repo(user: Option<&CliUserEntry>) -> Option<&str> {
     user.and_then(|u| u.repo_url.as_deref())
         .filter(|s| !s.trim().is_empty())
 }
 
-/// 最新版本的查询源——**安装来源与版本来源解耦的单点**，优先级（高 → 低，
-/// 2026-10-13 GitHub 降级裁定）：
-/// 1. **人工 repo_url**（终局覆盖：用户显式配置的仓库是明确意图）；
-/// 2. **包语义 → 安装通道注册表**（npm 系四来源共用 npm registry；
-///    brew formula/cask、cargo 同理——装在哪个通道就跟哪个通道的版本）；
-/// 3. **名录 npm 身份**（standalone 安装的 Agent 反查官方 npm 包——发布
-///    流水线先过 npm，registry 元数据即权威版本源，匿名可查且不受
-///    GitHub API 限流）；
-/// 4. **自动层 repository**（名录官方仓库 / curl|sh 归因取证）→ GitRepo
-///    兜底（GitHub 限流敏感：只服务 3、4 都不命中的工具，如 go install）；
-/// 5. 都没有 → None（"未检查"都是谎话，不出状态）。
+/// The query source for the latest version — **the single point where
+/// install source and version source are decoupled**, priority
+/// (high → low):
+/// 1. **manual repo_url** (final override: a user-configured repository
+///    is explicit intent);
+/// 2. **package semantics → the install channel's registry** (the four
+///    npm-family sources share the npm registry; brew formula/cask and
+///    cargo likewise — follow the channel it was installed through);
+/// 3. **list npm identity** (standalone-installed agents look up their
+///    official npm package — the release pipeline goes through npm
+///    first, registry metadata is the authoritative version source,
+///    anonymously queryable and untouched by GitHub API rate limits);
+/// 4. **automatic-layer repository** (the list's official repository /
+///    curl|sh attribution forensics) → GitRepo fallback (rate-limit
+///    sensitive: serves only tools where 3 and 4 both miss, e.g. go
+///    install);
+/// 5. none of the above → None ("not checked" would be a lie; no
+///    status).
 ///
-/// `manual_repo` 只收**人工层**的 repo_url——自动层 repository 在 tool 上、
-/// 永远排在注册表之后（旧实现的 repo 优先曾让 npm 安装的 codex/opencode
-/// 也被名录仓库带去 GitHub，GitHub 通道因此从边缘变主流，本重排修正）。
+/// `manual_repo` takes only the **manual layer's** repo_url — the
+/// automatic layer's repository lives on the tool and always ranks
+/// after the registries (the old repo-first implementation once let
+/// npm-installed codex/opencode be dragged to GitHub by list
+/// repositories, turning the GitHub channel from edge case into the
+/// mainstream; this reordering fixes that).
 pub fn version_source(tool: &CliTool, manual_repo: Option<&str>) -> Option<VersionSource> {
     if let Some((host, repo)) = manual_repo.and_then(super::parse_repo_url) {
         return Some(VersionSource::GitRepo { host, repo });
     }
-    // 注册表通道需要包语义（无包名的独立工具没有可查的登记处）
+    // Registry channels need package semantics (standalone tools
+    // without a package name have no registry to query)
     if tool
         .package
         .as_deref()
@@ -82,24 +100,30 @@ pub fn version_source(tool: &CliTool, manual_repo: Option<&str>) -> Option<Versi
                 Some(VersionSource::NpmRegistry)
             }
             CliSource::Cargo => Some(VersionSource::CratesIo),
-            // 带包名但无注册表通道的来源（pipx 等）继续往下找兜底
+            // Sources with a package name but no registry channel (pipx
+            // etc.) keep falling through to the fallbacks
             _ => None,
         };
     }
-    // standalone 的名录 Agent：官方 npm 包身份（发布流水线先过 npm）
+    // Standalone list agents: official npm package identity (the
+    // release pipeline goes through npm first)
     if super::agent::known_npm_package(&tool.name, None).is_some() {
         return Some(VersionSource::NpmRegistry);
     }
-    // 自动层仓库兜底（名录回填 / 安装脚本取证）
+    // Automatic-layer repository fallback (list backfill /
+    // install-script forensics)
     if let Some((host, repo)) = tool.repository.as_deref().and_then(super::parse_repo_url) {
         return Some(VersionSource::GitRepo { host, repo });
     }
     None
 }
 
-/// 查询 ident（注册表包名 / "owner/repo"）——与 [`version_source`] 同一
-/// 单点的伴生解析：GitRepo 用仓库身份；注册表源用 `package`，standalone
-/// Agent 无包语义时回填名录 npm 身份（server 据此分组发查询，不再自推）。
+/// The query ident (registry package name / "owner/repo") — companion
+/// parse at the same single point as [`version_source`]: GitRepo uses
+/// the repository identity; registry sources use `package`, with the
+/// list npm identity backfilling standalone agents without package
+/// semantics (the server groups its queries by this instead of guessing
+/// on its own).
 pub fn source_ident(tool: &CliTool, target: &VersionSource) -> Option<String> {
     match target {
         VersionSource::GitRepo { repo, .. } => Some(repo.clone()),
@@ -111,14 +135,18 @@ pub fn source_ident(tool: &CliTool, target: &VersionSource) -> Option<String> {
     }
 }
 
-/// 是否有更新源可查（注册表或 git 仓库）。独立/pipx/go/未知来源默认没有，
-/// 但配置仓库地址或命中名录 npm 身份后即有——版本追踪与安装来源解耦。
+/// Whether an update source is queryable (a registry or git repository).
+/// Standalone/pipx/go/unknown sources default to none, but gain one
+/// once a repository is configured or a list npm identity hits — version
+/// tracking is decoupled from install source.
 pub fn checkable(tool: &CliTool, manual_repo: Option<&str>) -> bool {
     version_source(tool, manual_repo).is_some()
 }
 
-/// 合并人工层后的状态判定；None = 该工具没有可陈述的状态（无更新源且
-/// 未配置自定义检查，或本地版本未知无法比对）。ignored 人工标记压过一切。
+/// Status determination merged with the manual layer; None = the tool
+/// has no state worth stating (no update source and no custom check
+/// configured, or local version unknown and uncomparable). The ignored
+/// manual marking overrides everything.
 pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> Option<CliStatus> {
     if user.is_some_and(|u| u.ignored) {
         return Some(CliStatus::Ignored);
@@ -129,19 +157,23 @@ pub fn compute(tool: &CliTool, user: Option<&CliUserEntry>) -> Option<CliStatus>
         return Some(CliStatus::UpdateAvailable);
     }
     match (&tool.version, &tool.latest) {
-        // 比对过且一致 → 已是最新
+        // Compared and equal → up to date
         (Some(_), Some(_)) => Some(CliStatus::UpToDate),
-        // 只有最新版（自定义检查查到、本地版本未知）→ 无法比对，不出状态
+        // Only the latest version (found by a custom check, local
+        // version unknown) → uncomparable, no status
         (None, Some(_)) => None,
-        // 有更新源但没查过 → 未检查；无更新源 → 无状态
+        // Update source present but unchecked → not checked; no update
+        // source → no state
         (_, None) if checkable(tool, manual_repo(user)) => Some(CliStatus::NotChecked),
         (_, None) => None,
     }
 }
 
-/// 宽松版本比较：按 `.` 分段，段内"前导数字"数值比较、余下字典比较；
-/// 前缀相同段少者为小；`-` 后缀视为 pre-release，小于无后缀。
-/// 不追求 semver 全语义——包管理器世界的版本（2.101.0 / 0.153.4 / 1.2-beta.3）够用。
+/// Lenient version comparison: split by `.`, within a segment compare
+/// "leading numbers" numerically and the rest lexically; with equal
+/// prefixes, fewer segments means smaller; a `-` suffix is a pre-release,
+/// less than none. Not chasing full semver — good enough for
+/// package-manager-world versions (2.101.0 / 0.153.4 / 1.2-beta.3).
 pub fn compare_version(a: &str, b: &str) -> Ordering {
     let (a_main, a_pre) = split_pre(a);
     let (b_main, b_pre) = split_pre(b);
@@ -193,7 +225,7 @@ fn compare_segment(x: &str, y: &str) -> Ordering {
     }
 }
 
-/// 段的前导数字（"101" → 101；"2a" → 2；"beta" → None）
+/// A segment's leading number ("101" → 101; "2a" → 2; "beta" → None)
 fn leading_number(s: &str) -> Option<u64> {
     let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
@@ -203,7 +235,9 @@ fn leading_number(s: &str) -> Option<u64> {
     }
 }
 
-/// 快照排序：置顶 > 状态优先级（无状态沉底）> 新装在前（安装时间倒序）> 名称字典序
+/// Snapshot ordering: pinned > status priority (stateless sink to the
+/// bottom) > newest installs first (install-time descending) > name
+/// lexicographic
 pub fn sort_entries(entries: &mut [super::CliEntry]) {
     entries.sort_by(|a, b| {
         let ap = b.pinned.cmp(&a.pinned);
@@ -273,32 +307,35 @@ mod tests {
     fn status_is_version_only_and_none_without_registry() {
         let now: u64 = 10_000_000_000_000;
         let t = tool(now);
-        // 已查且一致 → 已是最新（与安装时间无关）
+        // Checked and equal → up to date (independent of install time)
         assert_eq!(compute(&t, None), Some(CliStatus::UpToDate));
-        // 未查 → 未检查
+        // Unchecked → not checked
         let mut t2 = tool(now);
         t2.latest = None;
         assert_eq!(compute(&t2, None), Some(CliStatus::NotChecked));
-        // 本地落后 → 有新版本
+        // Local behind → update available
         let mut t3 = tool(now);
         t3.latest = Some("2.0.0".into());
         assert_eq!(compute(&t3, None), Some(CliStatus::UpdateAvailable));
-        // 刚安装也只按版本说事（时间态已移除）
+        // Just-installed still speaks version only (time states
+        // removed)
         let mut t4 = tool(now);
         t4.latest = None;
         t4.installed_at_ms = Some(now - 1000);
         assert_eq!(compute(&t4, None), Some(CliStatus::NotChecked));
-        // 无更新源（独立安装、无包名）→ 无状态可陈述
+        // No update source (standalone, no package name) → no state to
+        // state
         let mut t5 = t2.clone();
         t5.source = CliSource::Standalone;
         t5.package = None;
         assert_eq!(compute(&t5, None), None);
-        // 同样的独立工具配上仓库地址（curl 装的 tapd-cli 场景）→ 版本可查
+        // The same standalone tool with a repository (the curl-installed
+        // tapd-cli scenario) → version queryable
         let mut t7 = t5.clone();
         t7.repository = Some("https://cnb.cool/tapd.cn/skills/tapd-cli".into());
         assert_eq!(compute(&t7, None), Some(CliStatus::NotChecked));
         assert!(checkable(&t7, effective_repo(&t7, None)));
-        // 人工层仓库覆盖自动层
+        // Manual-layer repository overrides the automatic layer
         let user_repo = CliUserEntry {
             repo_url: Some("github.com/o/r".into()),
             ..Default::default()
@@ -310,7 +347,7 @@ mod tests {
                 repo: "o/r".into()
             })
         );
-        // npm 系四来源共用 npm registry
+        // The four npm-family sources share the npm registry
         for src in [
             CliSource::Npm,
             CliSource::Pnpm,
@@ -322,15 +359,16 @@ mod tests {
             assert_eq!(
                 version_source(&t8, None),
                 Some(VersionSource::NpmRegistry),
-                "{src:?} 应查 npm registry"
+                "{src:?} should query the npm registry"
             );
         }
-        // 自定义检查查到最新但本地版本未知 → 无法比对，不出状态
+        // Custom check found the latest but the local version is
+        // unknown → uncomparable, no status
         let mut t6 = t5.clone();
         t6.version = None;
         t6.latest = Some("2.5.0".into());
         assert_eq!(compute(&t6, None), None);
-        // 忽略压过一切（即便有新版本）
+        // Ignored overrides everything (even with an update available)
         let user = CliUserEntry {
             ignored: true,
             ..Default::default()
@@ -338,14 +376,18 @@ mod tests {
         assert_eq!(compute(&t3, Some(&user)), Some(CliStatus::Ignored));
     }
 
-    /// 查询源优先级（2026-10-13 GitHub 降级裁定）：人工 repo > 安装通道
-    /// 注册表 > 名录 npm 身份 > 自动 repo 兜底。回归锁的靶子是真机事故：
-    /// 旧实现 repo 优先，npm 安装的 codex/opencode 被名录仓库带去 GitHub，
-    /// GitHub 通道因此从边缘变主流（限流 + DNS 污染的双重受害面）。
+    /// Query-source priority: manual repo > install-channel registry >
+    /// list npm identity > automatic-repo fallback. The regression lock
+    /// targets a real-machine incident: the old repo-first
+    /// implementation let npm-installed codex/opencode be dragged to
+    /// GitHub by list repositories, turning the GitHub channel from edge
+    /// case into the mainstream (doubly exposed to rate limits and DNS
+    /// pollution).
     #[test]
     fn version_source_priority_registry_over_auto_repo() {
         let now: u64 = 10_000_000_000_000;
-        // ① npm 安装的 codex（名录回填了 repository）→ 注册表压过自动仓库
+        // ① npm-installed codex (repository backfilled by the list) →
+        // registry beats the automatic repository
         let mut t = tool(now);
         t.name = "codex".into();
         t.package = Some("@openai/codex".into());
@@ -354,8 +396,9 @@ mod tests {
         assert_eq!(vs, VersionSource::NpmRegistry);
         assert_eq!(source_ident(&t, &vs).as_deref(), Some("@openai/codex"));
 
-        // ② standalone 的 codex（无包语义；名录同时有 npm 身份与仓库）
-        // → npm 身份优先于自动仓库，ident 回填名录包名
+        // ② standalone codex (no package semantics; the list has both
+        // the npm identity and the repository) → npm identity beats the
+        // automatic repository, ident backfills the list package name
         let mut t2 = tool(now);
         t2.key = "bin:codex:/x/bin".into();
         t2.name = "codex".into();
@@ -366,7 +409,8 @@ mod tests {
         assert_eq!(vs2, VersionSource::NpmRegistry);
         assert_eq!(source_ident(&t2, &vs2).as_deref(), Some("@openai/codex"));
 
-        // ③ standalone 的 goose（名录无 npm 身份，go install）→ 自动仓库兜底
+        // ③ standalone goose (no npm identity in the list, go install)
+        // → automatic-repository fallback
         let mut t3 = tool(now);
         t3.key = "bin:goose:/x/bin".into();
         t3.name = "goose".into();
@@ -381,15 +425,19 @@ mod tests {
             })
         );
 
-        // ④ 无 npm 身份也无仓库（dsh：npm 占位包不收）→ 无更新源
+        // ④ Neither npm identity nor repository (dsh: the npm
+        // placeholder package is not admitted) → no update source
         let mut t4 = t3.clone();
         t4.name = "dsh".into();
         t4.repository = None;
         assert_eq!(version_source(&t4, None), None);
 
-        // ⑤ 改名遗留（@sourcegraph/amp）不映射 npm 身份：冻结旧包会永远
-        // 报"已是最新"。bare bin amp → 现役包 @ampcode/cli（改名后的正主）；
-        // 旧包名形态照旧按装的包查（诚实：装的是哪个包就比哪个包）
+        // ⑤ Rename leftovers (@sourcegraph/amp) don't map to an npm
+        // identity: a frozen old package would forever report "up to
+        // date". Bare bin amp → the active package @ampcode/cli (the
+        // post-rename owner); the old-package-name shape still queries
+        // the installed package (honesty: compare against whatever
+        // package is actually installed)
         let mut t5 = t3.clone();
         t5.name = "amp".into();
         let vs5 = version_source(&t5, None).unwrap();
@@ -405,8 +453,9 @@ mod tests {
             Some("@sourcegraph/amp")
         );
 
-        // ⑥ brew cask 的 claude-code（brew token 非包名）→ 安装通道 cask
-        // API 优先（装在哪个通道跟哪个通道的版本，不跨通道查 npm）
+        // ⑥ brew cask claude-code (brew token, not a package name) →
+        // the install channel's cask API first (follow the channel it
+        // was installed through; no cross-channel npm query)
         let mut t6 = tool(now);
         t6.key = "brew:claude-code:claude".into();
         t6.name = "claude".into();
@@ -415,7 +464,7 @@ mod tests {
         t6.cask = true;
         assert_eq!(version_source(&t6, None), Some(VersionSource::BrewCaskApi));
 
-        // ⑦ 人工 repo 终局：压过包语义注册表
+        // ⑦ Manual repo is final: beats the package-semantics registry
         let mut t7 = tool(now);
         t7.package = Some("a".into());
         assert_eq!(
@@ -426,9 +475,11 @@ mod tests {
             })
         );
 
-        // ⑧ standalone 的 claude（curl|sh）→ 名录 npm 身份（bin 名映射
-        // @anthropic-ai/claude-code——claude-code 仓库私有，GitHub 通道本来
-        // 就无解，npm 是唯一匿名可达的权威源）
+        // ⑧ standalone claude (curl|sh) → list npm identity (the bin
+        // name maps to @anthropic-ai/claude-code — the claude-code
+        // repository is private, the GitHub channel was hopeless
+        // anyway, and npm is the only anonymously reachable
+        // authoritative source)
         let mut t8 = tool(now);
         t8.key = "bin:claude:/x/bin".into();
         t8.name = "claude".into();
@@ -497,7 +548,7 @@ mod tests {
         assert_eq!(
             names,
             vec!["pin-me", "upd", "new", "old", "none"],
-            "无状态沉底"
+            "stateless entries sink to the bottom"
         );
     }
 }

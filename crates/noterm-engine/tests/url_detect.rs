@@ -1,14 +1,16 @@
-//! Phase 3 访问入口识别集成测试：
-//! 日志解析学习 URL、手动优先永不覆盖、url_auto 重启跟踪、停止时惰性持久化
+//! Access-URL detection integration tests: log-parsed URL learning,
+//! manual-URL priority (never overwritten), url_auto tracking across
+//! restarts, lazy persistence on stop.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use noterm_engine::{ConfigEvent, Engine, ProjectConfig, RestartPolicy, new_id};
 
-/// 用 perl 模拟服务输出（往 stderr 打印带 0.0.0.0 URL 的启动行，复刻
-/// python http.server / Uvicorn 的真实格式）。不用 python3：CLT 冷启动
-/// 慢导致测试竞态（见进度记录踩坑条目）；框架格式细节由 url_detect 单测覆盖。
+/// Simulates a service with perl (prints a 0.0.0.0 URL startup line to
+/// stderr, replicating python http.server / Uvicorn's real format). Not
+/// python3: CLT cold-start is slow enough to race the test; per-framework
+/// format details are covered by url_detect unit tests.
 fn url_server_cfg(port: u16) -> ProjectConfig {
     ProjectConfig {
         id: new_id(),
@@ -37,15 +39,15 @@ async fn learns_url_from_logs_and_persists_on_stop() {
     let id = engine.add_project(url_server_cfg(8923)).await.unwrap();
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
 
-    // 应收到 ConfigEvent 广播，且 URL 已归一化为 localhost
+    // A ConfigEvent broadcast must arrive, with the URL normalized to localhost
     let event: ConfigEvent = tokio::time::timeout(Duration::from_secs(5), config_rx.recv())
         .await
-        .expect("未在超时内收到 ConfigEvent")
+        .expect("no ConfigEvent within the timeout")
         .unwrap();
     assert_eq!(event.project_id, id);
     assert_eq!(event.url.as_deref(), Some("http://localhost:8923"));
 
-    // 列表快照同步可见 + 标记为自动识别
+    // Visible in the list snapshot too, flagged as auto-detected
     let snapshot = engine
         .list()
         .into_iter()
@@ -57,7 +59,7 @@ async fn learns_url_from_logs_and_persists_on_stop() {
     );
     assert!(snapshot.config.url_auto);
 
-    // 停止触发惰性持久化；重新 load 后 URL 仍在
+    // Stop triggers lazy persistence; the URL survives a reload
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
     drop(engine);
     let reloaded = Engine::load(store);
@@ -79,17 +81,20 @@ async fn manual_url_is_never_overwritten() {
     let mut config_rx = engine.subscribe_config_events();
 
     let mut cfg = url_server_cfg(8924);
-    cfg.url = Some("http://localhost:9999".into()); // 用户手动填写
+    cfg.url = Some("http://localhost:9999".into()); // manually set by the user
     cfg.url_auto = false;
     let id = engine.add_project(cfg).await.unwrap();
 
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
 
-    // 运行中的日志不应改变手动 URL，也不应发出 ConfigEvent
+    // Running logs must not change a manual URL nor emit a ConfigEvent
     let state = engine.state_of(&id).unwrap();
     assert_eq!(state.status, noterm_engine::ServiceStatus::Running);
     let no_event = tokio::time::timeout(Duration::from_millis(500), config_rx.recv()).await;
-    assert!(no_event.is_err(), "手动 URL 存在时不应发出 ConfigEvent");
+    assert!(
+        no_event.is_err(),
+        "no ConfigEvent may be emitted while a manual URL exists"
+    );
 
     let snapshot = engine
         .list()
@@ -110,7 +115,7 @@ async fn auto_url_tracks_new_port_across_restart() {
     let engine = Engine::new(None);
     let mut config_rx = engine.subscribe_config_events();
 
-    // 第一次启动学到 8925
+    // First start learns port 8925
     let id = engine.add_project(url_server_cfg(8925)).await.unwrap();
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
     let event = tokio::time::timeout(Duration::from_secs(5), config_rx.recv())
@@ -121,7 +126,7 @@ async fn auto_url_tracks_new_port_across_restart() {
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
     let _ = config_rx.try_recv();
 
-    // 第二次启动同项目换端口（url_auto=true 应跟踪新端口）
+    // Second start of the same project on a different port (url_auto=true must track it)
     let mut cfg = url_server_cfg(8926);
     cfg.id = id.clone();
     cfg.url = Some("http://localhost:8925".into());
@@ -146,8 +151,9 @@ async fn auto_url_tracks_new_port_across_restart() {
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
 }
 
-/// 静默监听者：起真实 TCP 监听（端口 0 由内核分配），stdout 只打一行 PORT=，
-/// 不打印任何可被日志识别的 URL——专测端口探测兜底
+/// Silent listener: a real TCP listener (kernel-assigned port 0), stdout
+/// prints only a PORT= line and no log-recognizable URL — built to exercise
+/// the port-probe fallback specifically.
 fn silent_listener_cfg() -> ProjectConfig {
     ProjectConfig {
         id: new_id(),
@@ -173,7 +179,7 @@ async fn silent_listener_gets_url_via_port_probe() {
     let id = engine.add_project(silent_listener_cfg()).await.unwrap();
     engine.start(&id, noterm_engine::Actor::Gui).await.unwrap();
 
-    // 从日志读出内核分配的真实端口
+    // Read the kernel-assigned port from the logs
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let port = loop {
         let found = engine
@@ -190,15 +196,15 @@ async fn silent_listener_gets_url_via_port_probe() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "未在期限内读到监听端口"
+            "listening port not observed within the deadline"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
 
-    // 探测兜底（进入 Running 3s 后）应以"自动"身份回填访问入口
+    // The probe fallback (3s after Running) must backfill the URL as auto-detected
     let event = tokio::time::timeout(Duration::from_secs(8), config_rx.recv())
         .await
-        .expect("端口探测未回填访问入口")
+        .expect("port probe did not backfill the access URL")
         .unwrap();
     assert_eq!(event.project_id, id);
     assert_eq!(
@@ -214,7 +220,8 @@ async fn silent_listener_gets_url_via_port_probe() {
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
 }
 
-/// HTTPS 日志入口应保留；新会话没有入口日志时仍允许重新探测端口。
+/// An HTTPS log URL must be preserved; a new session without a URL log
+/// line may probe the port again.
 #[tokio::test]
 async fn port_probe_preserves_log_url_and_resets_on_restart() {
     let engine = Engine::default();
@@ -251,14 +258,14 @@ async fn port_probe_preserves_log_url_and_resets_on_restart() {
     );
 }
 
-/// No UI（无界面服务）：日志里明明有入口也不学习、端口探测也不回填——
-/// 「打开」语义整个缺席（detail-optimization 原型 open_with 第三档）
+/// No UI (headless service): neither learns from URL-bearing logs nor
+/// backfills via port probe — the entire "Open" semantics is absent.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_ui_disables_url_learning_and_port_probe() {
     let store = std::env::temp_dir().join(format!("noterm-test-{}.json", new_id()));
     let engine = Arc::new(Engine::load(store.clone()));
 
-    // 日志学习腿：同样会打入口日志的服务，no_ui 下必须保持 url=None
+    // Log-learning leg: the same URL-logging service must keep url=None under no_ui
     let mut cfg = url_server_cfg(8931);
     cfg.no_ui = true;
     let id = engine.add_project(cfg).await.unwrap();
@@ -266,11 +273,11 @@ async fn no_ui_disables_url_learning_and_port_probe() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         engine.list()[0].config.url.is_none(),
-        "no_ui 服务不得从日志学习访问入口"
+        "a no_ui service must not learn an access URL from logs"
     );
     engine.stop(&id, noterm_engine::Actor::Gui).await.unwrap();
 
-    // 端口探测腿：静默监听服务 + no_ui → 不回填
+    // Port-probe leg: silent listener + no_ui → no backfill
     let mut silent = silent_listener_cfg();
     silent.no_ui = true;
     let id2 = engine.add_project(silent).await.unwrap();
@@ -285,7 +292,7 @@ async fn no_ui_disables_url_learning_and_port_probe() {
             .config
             .url
             .is_none(),
-        "no_ui 服务不得经端口探测回填访问入口"
+        "a no_ui service must not get an access URL via port probe"
     );
     engine.stop(&id2, noterm_engine::Actor::Gui).await.unwrap();
     let _ = std::fs::remove_file(store);

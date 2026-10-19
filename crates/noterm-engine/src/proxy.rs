@@ -1,49 +1,59 @@
-//! 网络代理配置（0.9.2）：让应用拉起的包管理器动作与版本检测请求
-//! **与终端行为一致**。
+//! Network proxy configuration: keeps package-manager actions and version
+//! checks launched by the app **consistent with terminal behavior**.
 //!
-//! 背景（2026-10-15 apifox/gh 排查定案）：从 Finder/Dock 启动的 GUI 进程
-//! 继承 launchd 干净环境——用户 shell 里的代理变量（星际之门式 rc 注入）
-//! 一个都不在场，macOS 系统代理层（Clash 式）npm/brew 又不读。于是终端
-//! 3 秒完成的更新，应用里直连爬行直到 180 秒超时；brew 的版本数据源
-//! formulae.brew.sh 直连约 25KB/s，检测必报错。
+//! Background: a GUI process launched from Finder/Dock inherits a clean
+//! launchd environment — none of the proxy variables from the user's shell
+//! (rc-injected by tools like Stargate) are present, and npm/brew don't
+//! read the macOS system-proxy layer (Clash-style) either. Updates that
+//! take 3 seconds in a terminal crawl over a direct connection in the app
+//! until the 180-second timeout; brew's version data source
+//! formulae.brew.sh crawls at ~25KB/s direct, so checks reliably error out.
 //!
-//! 三态模型（设置 → 网络，默认 Auto）：
-//! - **Auto**：复刻终端行为——①本进程环境（dev 从终端启动时直接继承）；
-//!   ②登录+交互式 shell 的 env dump（shellenv 同一链路，打包版主路径）；
-//!   ③macOS 系统代理（scutil），**翻译成代理 URL** 后子进程也能用。
-//!   都没有 = 直连。
-//! - **Direct**：显式直连（排障兜底）。
-//! - **Custom**：用户手填代理 URL（http://、https://、socks5://）。
+//! Three-state model (Settings → Network, default Auto):
+//! - **Auto**: replicate terminal behavior — ① this process's environment
+//!   (directly inherited when dev is launched from a terminal); ② the env
+//!   dump of a login + interactive shell (same chain as shellenv, the main
+//!   path for packaged builds); ③ the macOS system proxy (scutil),
+//!   **translated into a proxy URL** so subprocesses can use it too.
+//!   None found = direct connection.
+//! - **Direct**: explicit direct connection (troubleshooting fallback).
+//! - **Custom**: user-entered proxy URL (http://, https://, socks5://).
 //!
-//! 铁律：
-//! - 环境探测不进终身缓存（代理工具中途开关须跟得上）——shell/系统探测
-//!   走 TTL 缓存（[PROBE_TTL]）；
-//! - 引擎自己访问 127.0.0.1 的客户端继续 `.no_proxy()`，与本模块无关；
-//! - 代理 URL 可能带凭据（stargate 的 token）——注入子进程与终端同信任域，
-//!   但任何展示（设置页「当前」行、测试结果、错误文案）必须先过
-//!   [`sanitize_proxy_url`] 抹掉 userinfo；
-//! - 本模块给 reqwest 客户端的 no_proxy 例外表**恒补** localhost 三件套
-//!   （localhost,127.0.0.1,::1）——版本检测客户端在测试里指向本地桩，
-//!   绝不能被机器上的代理劫走回环请求。
+//! Hard rules:
+//! - Environment probing never goes into a permanent cache (proxy tools
+//!   toggled mid-session must be picked up) — shell/system probes use a
+//!   TTL cache ([PROBE_TTL]);
+//! - The engine's own clients reaching 127.0.0.1 keep `.no_proxy()`,
+//!   unrelated to this module;
+//! - Proxy URLs may carry credentials (stargate's token) — injecting them
+//!   into subprocesses shares the terminal's trust domain, but any display
+//!   (the settings page "Current" row, test results, error copy) must go
+//!   through [`sanitize_proxy_url`] first to strip userinfo;
+//! - The no_proxy exception list handed to reqwest clients **always**
+//!   includes the localhost trio (localhost,127.0.0.1,::1) — version-check
+//!   clients point at local stubs in tests, and loopback requests must
+//!   never be hijacked by a machine-wide proxy.
 
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// 环境探测（shell dump + scutil）结果的缓存时限：窗口内复用，窗口外
-/// 重探——动作/检测都是低频事件，30s 的分辨率足够跟上代理工具开关
+/// Cache window for environment probes (shell dump + scutil): reused within
+/// the window, re-probed outside it — actions/checks are low-frequency
+/// events, and 30s resolution is enough to track proxy-tool toggles
 const PROBE_TTL: Duration = Duration::from_secs(30);
 
-/// 测试连接的探针目标：brew 版本数据源的真实端点（也是直连最疼的那条
-/// 路线——测它最有诊断价值）
+/// Probe target for the connectivity test: the real endpoint of brew's
+/// version data source (also the route that hurts most over a direct
+/// connection — testing it carries the most diagnostic value)
 const PROBE_URL: &str = "https://formulae.brew.sh/api/formula/gh.json";
 
-/// 测试连接整体超时与读取上限
+/// Overall timeout and read cap for the connectivity test
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_MAX_BYTES: usize = 256 * 1024;
 
-/// 三态代理模式（设置 → 网络的持久化形态）
+/// Three-state proxy mode (the persisted shape of Settings → Network)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ProxyMode {
@@ -51,26 +61,29 @@ pub enum ProxyMode {
     Auto,
     Direct,
     Custom {
-        /// 代理 URL：`http(s)://[user:pass@]host:port` 或 `socks5://host:port`
+        /// Proxy URL: `http(s)://[user:pass@]host:port` or `socks5://host:port`
         url: String,
     },
 }
 
-/// 生效代理的来源（设置页「当前」行的展示语义）
+/// Source of the effective proxy (display semantics of the settings page's
+/// "Current" row)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxySource {
-    /// 用户 shell 环境变量（含 dev 终端启动时继承的本进程环境）
+    /// User's shell environment variables (including this process's
+    /// environment when dev is launched from a terminal)
     ShellEnv,
-    /// macOS 系统代理（翻译自 scutil）
+    /// macOS system proxy (translated from scutil)
     SystemProxy,
-    /// 设置页手填
+    /// Manually entered on the settings page
     Custom,
     Direct,
 }
 
-/// 解析后的生效代理。通道地址保留原始值（可含凭据——注入子进程用）；
-/// 展示一律经 [`ResolvedProxy::display_address`] 抹凭据。
+/// The resolved effective proxy. Channel addresses keep their raw values
+/// (they may carry credentials — used for subprocess injection); anything
+/// displayed goes through [`ResolvedProxy::display_address`] to strip them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedProxy {
     pub source: ProxySource,
@@ -95,7 +108,8 @@ impl ResolvedProxy {
         self.http.is_some() || self.https.is_some() || self.all.is_some()
     }
 
-    /// 展示地址（已抹凭据）：all → https → http 取第一个在场通道
+    /// Display address (credentials stripped): first present channel among
+    /// all → https → http
     pub fn display_address(&self) -> Option<String> {
         self.all
             .as_deref()
@@ -104,7 +118,8 @@ impl ResolvedProxy {
             .map(sanitize_proxy_url)
     }
 
-    /// 客户端缓存的失效签名：任一通道/例外表/来源变化即重建
+    /// Invalidation signature for the client cache: rebuild whenever any
+    /// channel / exception list / source changes
     pub fn signature(&self) -> String {
         fn join(v: &Option<String>) -> &str {
             v.as_deref().unwrap_or("")
@@ -123,26 +138,30 @@ impl ResolvedProxy {
 static CONFIG: OnceLock<StdMutex<NetworkConfig>> = OnceLock::new();
 static AUTO_CACHE: OnceLock<StdMutex<Option<(Instant, AutoProbe)>>> = OnceLock::new();
 
-/// 网络 pane 的完整持久化配置（network.json）。`mode` 扁平展开（serde
-/// flatten）：存档/命令载荷形如 `{"mode":"custom","url":…,"bypass":[…],
-/// "pass_to_services":false}`——首版存档（仅 mode 一个字段）因此天然兼容，
-/// 新字段全部带 serde 默认值
+/// Full persisted config of the Network pane (network.json). `mode` is
+/// flattened (serde flatten): the archive/command payload looks like
+/// `{"mode":"custom","url":…,"bypass":[…],"pass_to_services":false}` — the
+/// first-version archive (only a mode field) is therefore naturally
+/// compatible, and all new fields carry serde defaults
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfig {
     #[serde(flatten)]
     pub mode: ProxyMode,
-    /// 用户自定义的绕过列表（Bypass 分区）：并入 no_proxy；localhost 三件套
-    /// 由引擎恒定保证，不需要用户维护
+    /// User-defined bypass list (Bypass section): merged into no_proxy; the
+    /// localhost trio is guaranteed by the engine and needs no user
+    /// maintenance
     #[serde(default)]
     pub bypass: Vec<String>,
-    /// 「将代理传递给服务」：launch_session 注入代理环境变量（服务自配
-    /// env 在其后、可覆盖）；改动在服务下次启动生效
+    /// "Pass proxy to services": launch_session injects the proxy
+    /// environment variables (a service's own env comes after and can
+    /// override); changes take effect on the service's next start
     #[serde(default)]
     pub pass_to_services: bool,
 }
 
 impl NetworkConfig {
-    /// 旧调用面兼容：只改模式时保留其余字段
+    /// Legacy call-surface compatibility: changing only the mode preserves
+    /// the other fields
     pub fn with_mode(mut self, mode: ProxyMode) -> Self {
         self.mode = mode;
         self
@@ -153,7 +172,8 @@ fn config_slot() -> &'static StdMutex<NetworkConfig> {
     CONFIG.get_or_init(|| StdMutex::new(NetworkConfig::default()))
 }
 
-/// 写入完整配置（设置页保存时；进程启动时从存档恢复）
+/// Write the full config (on settings-page save; restored from the archive
+/// at process start)
 pub fn set_config(config: NetworkConfig) {
     *config_slot().lock().unwrap_or_else(|e| e.into_inner()) = config;
 }
@@ -165,7 +185,8 @@ pub fn current_config() -> NetworkConfig {
         .clone()
 }
 
-/// 写入当前模式（保留 bypass / 服务开关；启动恢复与单点改模式共用）
+/// Write the current mode (preserving bypass / the services toggle; shared
+/// by startup restore and single-point mode changes)
 pub fn set_mode(mode: ProxyMode) {
     let mut g = config_slot().lock().unwrap_or_else(|e| e.into_inner());
     g.mode = mode;
@@ -179,14 +200,16 @@ pub fn current_mode() -> ProxyMode {
         .clone()
 }
 
-/// 解析当前模式的生效代理
+/// Resolve the effective proxy for the current mode
 pub async fn resolve_current() -> ResolvedProxy {
     resolve(&current_mode()).await
 }
 
-/// 解析指定模式的生效代理（设置页「测试连接」对未保存的候选模式探测用）。
-/// Auto 的环境探测走 TTL 缓存；Custom/Direct 即时。绕过列表取当前存档值，
-/// 与注入子进程/客户端时的语义一致
+/// Resolve the effective proxy for a given mode (used by the settings
+/// page's "Test connection" to probe unsaved candidate modes). Auto's
+/// environment probe goes through the TTL cache; Custom/Direct are
+/// immediate. The bypass list comes from the current archive, matching the
+/// semantics used when injecting into subprocesses/clients
 pub async fn resolve(mode: &ProxyMode) -> ResolvedProxy {
     let bypass = current_config().bypass;
     let mut resolved = resolve_raw(mode).await;
@@ -208,7 +231,8 @@ async fn resolve_raw(mode: &ProxyMode) -> ResolvedProxy {
                 }
                 .with_single_url(url)
             } else {
-                // 写入时已挡过一轮；运行期拿到畸形值（手改存档）按直连兜底
+                // Already gated at write time; a malformed value at runtime
+                // (hand-edited archive) falls back to direct
                 ResolvedProxy::direct()
             }
         }
@@ -216,9 +240,10 @@ async fn resolve_raw(mode: &ProxyMode) -> ResolvedProxy {
     }
 }
 
-/// 绕过列表并入 no_proxy 头部（用户可见顺序：shell 原值 → 自定义绕过 →
-/// localhost 三件套由 merged_no_proxy 兜底）。直连（无通道）不掺和——
-/// 不注入代理时例外表没有意义
+/// Merge the bypass list into the no_proxy header (user-visible order:
+/// shell's original value → custom bypass → localhost trio via the
+/// merged_no_proxy fallback). Direct connections (no channel) are left
+/// alone — an exception list is meaningless when no proxy is injected
 fn apply_bypass(r: &mut ResolvedProxy, bypass: &[String]) {
     if bypass.is_empty() || !r.has_channel() {
         return;
@@ -243,9 +268,11 @@ fn apply_bypass(r: &mut ResolvedProxy, bypass: &[String]) {
 }
 
 impl ResolvedProxy {
-    /// 单一自定义 URL 按协议分流：http(s) 同时供 http/https 通道（用户意图
-    /// =全走它）；socks5 只进 all（npm/undici 不认 socks，塞进 http/https
-    /// 通道反而弄坏 npm，curl 系子进程照常受益）
+    /// Route a single custom URL by scheme: http(s) feeds both the http and
+    /// https channels (user intent = route everything through it); socks5
+    /// goes into all only (npm/undici don't understand socks — putting it
+    /// into the http/https channels would break npm, while curl-style
+    /// subprocesses still benefit)
     fn with_single_url(mut self, url: &str) -> Self {
         let url = url.trim().to_string();
         if url.starts_with("socks") {
@@ -258,19 +285,22 @@ impl ResolvedProxy {
     }
 }
 
-/// Auto 档一次探测的完整产出：生效解析 + 两个来源各自的检出结果
-/// （设置页「终端环境变量 / macOS 系统代理」两行的透明化数据）
+/// Full output of one Auto-tier probe: the effective resolution plus each
+/// source's own detection result (the transparency data behind the settings
+/// page's "terminal environment variables / macOS system proxy" rows)
 #[derive(Debug, Clone)]
 pub struct AutoProbe {
     pub proxy: ResolvedProxy,
-    /// shell 环境里检出的代理地址（进程环境或 env dump；已抹凭据）
+    /// Proxy address detected in the shell environment (process env or env
+    /// dump; credentials stripped)
     pub shell_source: Option<String>,
-    /// macOS 系统代理检出的地址（已抹凭据）
+    /// Address detected from the macOS system proxy (credentials stripped)
     pub system_source: Option<String>,
 }
 
-/// Auto 来源透明化查询（设置页专用）：走与 resolve 同一份 TTL 缓存，
-/// 返回两个来源各自的检出地址（None = 未设置，行显示置灰的「未设置」）
+/// Auto source transparency query (settings page only): goes through the
+/// same TTL cache as resolve, returning each source's detected address
+/// (None = not set; the row shows a grayed-out "not set")
 pub async fn auto_sources() -> (Option<String>, Option<String>) {
     let probe = cached_auto_probe().await;
     (probe.shell_source, probe.system_source)
@@ -291,11 +321,15 @@ async fn cached_auto_probe() -> AutoProbe {
     probed
 }
 
-/// Auto 的三级探测：本进程环境 → shell env dump → macOS 系统代理。
-/// 前两级是「终端语义」（星际之门式注入只到 shell）；第三级补 Clash 式
-/// 系统代理用户——npm/brew 不读系统代理层，所以必须翻译成 URL。
-/// 来源透明化：前两级任一命中即 shell_source 有值；系统代理独立探测
-/// （UI 两行各自陈述，即便生效的是 shell、系统代理行也如实显示检出值）
+/// Auto's three-tier probe: this process's environment → shell env dump →
+/// macOS system proxy. The first two tiers are "terminal semantics"
+/// (rc-injected proxies only reach the shell); the third covers
+/// system-proxy users (Clash-style) — npm/brew don't read the system proxy
+/// layer, so it must be translated into a URL. Source transparency:
+/// shell_source is set when either of the first two tiers hits; the system
+/// proxy is probed independently (the two UI rows each state their own
+/// detection, so even when shell wins, the system row still shows its
+/// detected value)
 async fn auto_probe() -> AutoProbe {
     if let Some(vars) = shell_proxy_vars_from_dump(&env_snapshot()) {
         return AutoProbe {
@@ -304,9 +338,10 @@ async fn auto_probe() -> AutoProbe {
             proxy: vars,
         };
     }
-    // 第二级（打包版主路径）：GUI 从 Finder 启动继承 launchd 干净环境，
-    // 用户 shell 里的代理变量只有起「登录+交互式」shell 抓 env dump 才
-    // 拿得到（与 shellenv 的 PATH 注入同一链路）
+    // Second tier (the main path for packaged builds): a GUI launched from
+    // Finder inherits a clean launchd environment; the proxy variables in
+    // the user's shell are only obtainable by capturing an env dump from a
+    // login + interactive shell (same chain as shellenv's PATH injection)
     if let Some(dump) = crate::shellenv::env_dump().await
         && let Some(vars) = shell_proxy_vars_from_dump(&dump)
     {
@@ -324,7 +359,8 @@ async fn auto_probe() -> AutoProbe {
     }
 }
 
-/// 本进程环境快照（dev 从终端启动时代理变量直接在场，免去起 shell）
+/// Snapshot of this process's environment (proxy variables are directly
+/// present when dev is launched from a terminal — no shell needed)
 fn env_snapshot() -> String {
     let mut lines = Vec::new();
     for key in [
@@ -344,8 +380,9 @@ fn env_snapshot() -> String {
     lines.join("\n")
 }
 
-/// 从 env dump 提取代理四件套；无任一通道在场返回 None（交给下一级）。
-/// 值必须是 URL 形状（含 `://`）——rc 杂音防御
+/// Extract the proxy quartet from an env dump; None when no channel is
+/// present (hand over to the next tier). Values must be URL-shaped
+/// (contain `://`) — rc noise defense
 fn shell_proxy_vars_from_dump(dump: &str) -> Option<ResolvedProxy> {
     let pick = |lower: &str, upper: &str| {
         crate::shellenv::extract_var(dump, lower, upper).filter(|v| v.contains("://"))
@@ -366,10 +403,12 @@ fn shell_proxy_vars_from_dump(dump: &str) -> Option<ResolvedProxy> {
     })
 }
 
-/// macOS 系统代理（`scutil --proxy`）→ [`ResolvedProxy`]。HTTP/HTTPS 代理
-/// 翻译成 http:// URL（子进程可用的形态）；SOCKS 只进 all（同自定义分流
-/// 理由）。PAC（ProxyAutoConfig）无法静态翻译，视同没查到——回落直连。
-/// 未检出时返回的是 source=Direct 的空解析（display_address 即 None）
+/// macOS system proxy (`scutil --proxy`) → [`ResolvedProxy`]. HTTP/HTTPS
+/// proxies are translated into http:// URLs (a form subprocesses can use);
+/// SOCKS goes into all only (same routing rationale as custom). PAC
+/// (ProxyAutoConfig) cannot be translated statically and is treated as not
+/// found — falls back to direct. When nothing is detected, the result is an
+/// empty resolution with source=Direct (display_address is None)
 async fn system_proxy_raw() -> ResolvedProxy {
     let out = tokio::process::Command::new("/usr/sbin/scutil")
         .arg("--proxy")
@@ -385,7 +424,7 @@ async fn system_proxy_raw() -> ResolvedProxy {
         .unwrap_or_else(ResolvedProxy::direct)
 }
 
-/// scutil --proxy 输出解析（纯函数，测试锚点）。形状：
+/// Parse `scutil --proxy` output (pure function, test anchor). Shape:
 /// `HTTPEnable : 1` / `HTTPProxy : 127.0.0.1` / `HTTPPort : 7890`
 fn parse_scutil_proxy(text: &str) -> Option<ResolvedProxy> {
     let get = |key: &str| -> Option<String> {
@@ -404,7 +443,8 @@ fn parse_scutil_proxy(text: &str) -> Option<ResolvedProxy> {
             .flatten()
             .map(|(host, port)| format!("http://{host}:{port}"))
     };
-    // https 缺省回落 http 代理地址（浏览器同款语义）
+    // https falls back to the http proxy address when absent
+    // (same semantics as browsers)
     let http = url_of("HTTP");
     let https = url_of("HTTPS").or_else(|| http.clone());
     let all = if enabled("SOCKSEnable") {
@@ -426,11 +466,14 @@ fn parse_scutil_proxy(text: &str) -> Option<ResolvedProxy> {
     })
 }
 
-/// 注入子进程的代理环境变量（大小写双写，覆盖 npm/brew/git/cargo 各家
-/// 的读取习惯）。Custom/Direct 模式同样生效——自定义代理的意图正是让
-/// 动作走它；无任何通道在场（Direct）返回空表（等价不注入）。
-/// no_proxy 恒含 localhost 三件套：代理工具劫持回环请求是实测踩过的坑
-/// （stargate 407），子进程访问本机服务绝不改道代理
+/// Proxy environment variables injected into subprocesses (written in both
+/// cases, covering the read habits of npm/brew/git/cargo). Applies to
+/// Custom/Direct modes too — the intent of a custom proxy is precisely to
+/// route actions through it; with no channel present (Direct) an empty list
+/// is returned (equivalent to no injection). no_proxy always contains the
+/// localhost trio: proxy tools hijacking loopback requests is a pitfall hit
+/// in practice (stargate 407) — subprocesses reaching local services must
+/// never be rerouted through a proxy
 pub async fn child_env_vars() -> Vec<(String, String)> {
     let r = resolve_current().await;
     if !r.has_channel() {
@@ -454,8 +497,9 @@ pub async fn child_env_vars() -> Vec<(String, String)> {
     out
 }
 
-/// 用户 no_proxy 例外表 ∪ localhost 三件套（客户端构造与子进程注入共用：
-/// 回环流量绝不走代理）
+/// User's no_proxy exception list ∪ the localhost trio (shared by client
+/// construction and subprocess injection: loopback traffic never goes
+/// through a proxy)
 fn merged_no_proxy(user: Option<&str>) -> String {
     let mut np = user.unwrap_or_default().to_string();
     for must in ["localhost", "127.0.0.1", "::1"] {
@@ -469,10 +513,12 @@ fn merged_no_proxy(user: Option<&str>) -> String {
     np
 }
 
-/// 给 reqwest ClientBuilder 套上生效代理。例外表 = 用户 no_proxy ∪
-/// localhost 三件套（铁律：本地桩/回环绝不走代理）。socks 通道需要
-/// reqwest socks feature——当前未启用，遇 socks 通道跳过（子进程注入
-/// 不受影响），待真有 SOCKS-only 用户再补 feature。
+/// Apply the effective proxy to a reqwest ClientBuilder. The exception
+/// list = user's no_proxy ∪ the localhost trio (hard rule: local stubs /
+/// loopback never go through a proxy). The socks channel needs the reqwest
+/// socks feature — currently not enabled, so socks channels are skipped
+/// (subprocess injection is unaffected); add the feature once real
+/// SOCKS-only users show up.
 pub fn apply_to_builder(
     mut builder: reqwest::ClientBuilder,
     r: &ResolvedProxy,
@@ -503,17 +549,22 @@ pub fn apply_to_builder(
         any = true;
     }
     if !any {
-        // 直连（或 socks 等引擎侧暂不认的通道）必须显式掐掉 reqwest 的
-        // 自动环境变量代理：不加任何显式代理时 reqwest 默认回落读进程
-        // 环境的 http_proxy 系——应用若从带代理变量的终端/启动器拉起，
-        // Direct 排障兜底会被静默绕过，测试连接也测了个寂寞
+        // Direct (or channels the engine doesn't recognize yet, e.g. socks)
+        // must explicitly cut off reqwest's automatic environment-variable
+        // proxy: with no explicit proxy added, reqwest falls back to reading
+        // http_proxy et al. from the process environment — if the app was
+        // launched from a terminal/launcher carrying proxy variables, the
+        // Direct troubleshooting fallback would be silently bypassed and
+        // the connectivity test would test nothing
         return builder.no_proxy();
     }
     builder
 }
 
-/// 抹掉代理 URL 里的 userinfo（`http://user:pass@host` → `http://host`）。
-/// 凭据只进进程环境（与终端同信任域），展示/日志/错误文案一律先过这里
+/// Strip the userinfo from a proxy URL (`http://user:pass@host` →
+/// `http://host`). Credentials only enter the process environment (same
+/// trust domain as a terminal); display/logs/error copy always go through
+/// here first
 pub fn sanitize_proxy_url(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();
@@ -525,8 +576,9 @@ pub fn sanitize_proxy_url(url: &str) -> String {
     }
 }
 
-/// 代理 URL 形状判定（写入时挡畸形值；socks4/socks5/socks5h 都放行，
-/// 分流只看 socks 前缀）
+/// Proxy URL shape check (gates malformed values at write time;
+/// socks4/socks5/socks5h are all accepted — routing only looks at the
+/// socks prefix)
 pub fn looks_like_proxy_url(url: &str) -> bool {
     let u = url.trim();
     u.starts_with("http://")
@@ -536,8 +588,10 @@ pub fn looks_like_proxy_url(url: &str) -> bool {
         || u.starts_with("socks5h://")
 }
 
-/// 测试连接：拿 [PROBE_URL] 经指定解析结果走一次真实握手，返回耗时。
-/// 错误信息经 [`sanitize_proxy_url`] 抹凭据（reqwest 的错误串常内嵌代理 URL）
+/// Connectivity test: run one real handshake against [PROBE_URL] through
+/// the given resolution and return the elapsed time. Error messages go
+/// through [`sanitize_proxy_url`] to strip credentials (reqwest error
+/// strings often embed the proxy URL)
 pub async fn probe_connectivity(r: &ResolvedProxy) -> Result<Duration, String> {
     let builder = apply_to_builder(reqwest::Client::builder().timeout(PROBE_TIMEOUT), r);
     let client = builder
@@ -548,7 +602,8 @@ pub async fn probe_connectivity(r: &ResolvedProxy) -> Result<Duration, String> {
     let elapsed = started.elapsed();
     match resp {
         Ok(resp) if resp.status().is_success() => {
-            // 限量读完即弃（握手+首字节已证明链路通；gh.json 本体 ~200KB）
+            // Read a capped amount then discard (handshake + first byte
+            // already prove the link; the gh.json body is ~200KB)
             let mut resp = resp;
             let mut read = 0usize;
             while read < PROBE_MAX_BYTES {
@@ -565,7 +620,8 @@ pub async fn probe_connectivity(r: &ResolvedProxy) -> Result<Duration, String> {
     }
 }
 
-/// 错误串里内嵌的带凭据代理 URL 一律替换成抹过的形态
+/// Replace any credentialed proxy URL embedded in an error string with its
+/// sanitized form
 fn sanitize_error(msg: &str, r: &ResolvedProxy) -> String {
     let mut out = msg.to_string();
     for url in [&r.http, &r.https, &r.all].into_iter().flatten() {
@@ -580,8 +636,10 @@ fn sanitize_error(msg: &str, r: &ResolvedProxy) -> String {
 mod tests {
     use super::*;
 
-    /// 模式全局状态是进程级单例——动它的测试（子进程注入三连）共用这把
-    /// 锁串行，防止并行执行时互相踩 mode（异步锁：守卫要跨 await 持有）
+    /// The mode global is a process-level singleton — tests that touch it
+    /// (the subprocess-injection trio) share this lock and run serially, to
+    /// avoid trampling each other's mode under parallel execution (async
+    /// lock: the guard must be held across awaits)
     static MODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
@@ -595,7 +653,8 @@ mod tests {
             "http://127.0.0.1:7890"
         );
         assert_eq!(sanitize_proxy_url("socks5://u:p@h:1"), "socks5://h:1");
-        // 多段 @ 取最后一段（URL 规范：userinfo 里的 @ 须编码，但防御性取尾段）
+        // Multiple @ segments: take the last one (per the URL spec, @ in
+        // userinfo must be encoded, but take the tail defensively)
         assert_eq!(sanitize_proxy_url("http://a@b:c@h:1"), "http://h:1");
     }
 
@@ -624,7 +683,8 @@ mod tests {
             ..ResolvedProxy::direct()
         }
         .with_single_url("socks5://p:1080");
-        // socks 不进 http/https 通道：npm/undici 不认，塞了反而弄坏它
+        // socks never enters the http/https channels: npm/undici don't
+        // understand it and would break
         assert_eq!(socks_kind.http, None);
         assert_eq!(socks_kind.https, None);
         assert_eq!(socks_kind.all.as_deref(), Some("socks5://p:1080"));
@@ -637,7 +697,7 @@ mod tests {
         assert_eq!(r.source, ProxySource::ShellEnv);
         assert_eq!(r.http.as_deref(), Some("http://127.0.0.1:20501"));
         assert_eq!(r.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
-        // 杂音值（无 ://）不算数
+        // Noise values (no ://) don't count
         assert!(shell_proxy_vars_from_dump("http_proxy=yes\n").is_none());
         assert!(shell_proxy_vars_from_dump("PATH=/usr/bin\n").is_none());
     }
@@ -648,14 +708,15 @@ mod tests {
         let r = parse_scutil_proxy(text).unwrap();
         assert_eq!(r.source, ProxySource::SystemProxy);
         assert_eq!(r.http.as_deref(), Some("http://127.0.0.1:7890"));
-        // HTTPS 未启用回落 HTTP 代理（浏览器同款语义）
+        // HTTPS not enabled: falls back to the HTTP proxy
+        // (same semantics as browsers)
         assert_eq!(r.https.as_deref(), Some("http://127.0.0.1:7890"));
         assert_eq!(r.all.as_deref(), Some("socks5://127.0.0.1:7891"));
 
-        // 全关 = None（调用方回落直连）
+        // All off = None (caller falls back to direct)
         let off = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 0\n}\n";
         assert!(parse_scutil_proxy(off).is_none());
-        // 只开 HTTPS：https 通道在场，http 不在场
+        // HTTPS only: the https channel present, http absent
         let https_only = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 1\n  HTTPSProxy : p.local\n  HTTPSPort : 8080\n}\n";
         let r = parse_scutil_proxy(https_only).unwrap();
         assert_eq!(r.http, None);
@@ -727,7 +788,8 @@ mod tests {
         assert!(!msg.contains("secret"));
     }
 
-    /// Direct 模式注入为空（等价不注入，不覆盖子进程继承的环境）
+    /// Direct mode injects nothing (equivalent to no injection — does not
+    /// override the subprocess's inherited environment)
     #[tokio::test]
     async fn direct_mode_injects_nothing() {
         let _guard = MODE_TEST_LOCK.lock().await;
@@ -736,7 +798,8 @@ mod tests {
         set_mode(ProxyMode::Auto);
     }
 
-    /// Custom 模式注入 http/https 双通道大小写四变量
+    /// Custom mode injects both http/https channels as four variables in
+    /// both cases
     #[tokio::test]
     async fn custom_mode_injects_all_cases() {
         let _guard = MODE_TEST_LOCK.lock().await;
@@ -755,12 +818,14 @@ mod tests {
         assert_eq!(get("https_proxy"), "http://127.0.0.1:7890");
         assert_eq!(get("HTTPS_PROXY"), "http://127.0.0.1:7890");
         assert_eq!(get("all_proxy"), "");
-        // no_proxy 恒补 localhost 三件套（防代理劫持回环）
+        // no_proxy always gains the localhost trio (loopback hijack
+        // protection)
         assert_eq!(get("no_proxy"), "localhost,127.0.0.1,::1");
         set_mode(ProxyMode::Auto);
     }
 
-    /// 畸形自定义 URL（手改存档）运行期按直连兜底，不把垃圾注入子进程
+    /// A malformed custom URL (hand-edited archive) falls back to direct at
+    /// runtime — garbage is never injected into subprocesses
     #[tokio::test]
     async fn malformed_custom_falls_back_to_direct() {
         let _guard = MODE_TEST_LOCK.lock().await;
@@ -771,23 +836,26 @@ mod tests {
         set_mode(ProxyMode::Auto);
     }
 
-    /// 例外表合并：用户表在场则去重补齐，缺省则纯 localhost 三件套
+    /// Exception-list merge: deduplicated completion when a user list is
+    /// present, plain localhost trio otherwise
     #[test]
     fn merged_no_proxy_appends_missing_localhost_entries() {
         assert_eq!(merged_no_proxy(None), "localhost,127.0.0.1,::1");
         assert_eq!(
             merged_no_proxy(Some(" corp.local,localhost ")),
-            // 用户条目原样保留（含空格，识别时 trim），只追加缺失项
+            // User entries kept verbatim (spaces included, trimmed at
+            // matching time); only missing entries appended
             " corp.local,localhost ,127.0.0.1,::1",
         );
-        // 已含的条目不重复（trim 后比较）
+        // Entries already present are not duplicated (compared after trim)
         assert_eq!(
             merged_no_proxy(Some("localhost,127.0.0.1,::1")),
             "localhost,127.0.0.1,::1",
         );
     }
 
-    /// 客户端构建：带凭据代理可构建成功（运行时链路冒烟；不出网）
+    /// Client construction: a credentialed proxy builds successfully
+    /// (runtime-path smoke test; no network access)
     #[test]
     fn apply_to_builder_accepts_credentialed_proxy() {
         let mut r = ResolvedProxy::direct();
@@ -798,8 +866,9 @@ mod tests {
         assert!(builder.build().is_ok());
     }
 
-    /// 存档向后兼容：0.9.2 之前的 network.json 只有 mode 一个字段——新字段
-    /// 靠 serde 默认值兜住，升级用户的存档不作废
+    /// Archive backward compatibility: older network.json files carry only
+    /// the mode field — new fields are covered by serde defaults, so
+    /// upgrading users' archives stay valid
     #[test]
     fn network_config_deserializes_legacy_mode_only_archive() {
         let legacy = r#"{"mode":"custom","url":"http://127.0.0.1:7890"}"#;
@@ -813,7 +882,8 @@ mod tests {
         assert!(cfg.bypass.is_empty());
         assert!(!cfg.pass_to_services);
 
-        // 绕过列表并入 no_proxy（resolve 的 post-processing 单测锚点）
+        // Bypass list merged into no_proxy (unit-test anchor for resolve's
+        // post-processing)
         let mut r = ResolvedProxy {
             source: ProxySource::ShellEnv,
             http: Some("http://a:1".into()),
@@ -825,17 +895,20 @@ mod tests {
             &mut r,
             &["*.corp.com".into(), "corp.internal".into(), " ".into()],
         );
-        // 原值在前、追加去重、空条目丢弃
+        // Original values first, appended without duplicates, empty
+        // entries dropped
         assert_eq!(r.no_proxy.as_deref(), Some("corp.internal,*.corp.com"));
-        // 无通道（直连）时例外表不掺和
+        // No channel (direct): the exception list is left alone
         let mut direct = ResolvedProxy::direct();
         apply_bypass(&mut direct, &["x.com".into()]);
         assert_eq!(direct.no_proxy, None);
     }
 
-    /// 新档往返稳定（serde flatten + 内部 tag 组合的回归锚点）：序列化
-    /// （set_network_settings 的落盘形态）→ 反序列化（启动恢复）逐字段相等，
-    /// 且键序 = 声明序（mode 在前，绕过/开关随后）
+    /// New-archive round-trip stability (regression anchor for the serde
+    /// flatten + internal-tag combination): serialization (the on-disk form
+    /// written by set_network_settings) → deserialization (startup restore)
+    /// is field-for-field equal, and key order = declaration order (mode
+    /// first, bypass/toggle after)
     #[test]
     fn network_config_round_trips_through_json() {
         let cfg = NetworkConfig {
@@ -853,7 +926,7 @@ mod tests {
         let back: NetworkConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cfg);
 
-        // Auto/Direct（无附加字段）两形态同样往返
+        // Auto/Direct (no extra fields) round-trip the same way
         for mode in [ProxyMode::Auto, ProxyMode::Direct] {
             let cfg = NetworkConfig {
                 mode,

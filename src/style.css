@@ -1,98 +1,111 @@
 /*
- * NoTerm 设计系统（Tailwind v4 CSS-first 配置）
- * 权威规范：docs/design/v5/DESIGN-SPEC.md（macOS 原生工具质感，取代 v4）
+ * NoTerm design system (Tailwind v4 CSS-first configuration)
+ * Authoritative spec: docs/design/v5/DESIGN-SPEC.md (macOS native tool feel)
  *
- * 主题策略：语义色全部走 --nt-* CSS 变量（:root 浅色 + prefers-color-scheme 暗色覆盖），
- * @theme inline 让 Tailwind 工具类直接引用变量——双主题零改动跟随。
- * 注意：基于变量的 token 不要在模板里用 /alpha 修饰符（会编译成 color-mix，
- * macOS 13.0 的 Safari 16.1 不支持）；需要透明度变体时在此处定义专用变量。
- * 状态基色（running/error/warning）为字面量，/alpha 修饰符安全。
+ * Theme strategy: all semantic colors go through --nt-* CSS variables
+ * (:root light + prefers-color-scheme dark override); @theme inline lets
+ * Tailwind utilities reference the variables directly — both themes follow
+ * with zero changes. Note: variable-backed tokens must not use the /alpha
+ * modifier in templates (it compiles to color-mix, unsupported by Safari
+ * 16.1 on macOS 13.0); define a dedicated variable here when a translucent
+ * variant is needed. Base status colors (running/error/warning) are
+ * literals; the /alpha modifier is safe on them.
  */
 @import "tailwindcss";
 
-/* ---------- 双主题变量 ---------- */
+/* ---------- Dual-theme variables ---------- */
 :root {
-  /* 分层背景（2026-09-30 对齐 apple-design）：材质（半透明+系统模糊）只用于
-     浮在内容之上的功能层——工具栏/侧栏（bg-sidebar）；内容层用实色（规范
-     "内容层用实色"，与 Finder/System Settings 一致）。card=抬升面白、
-     panel=分组底。hairline 保持 v5 超轻值（真机 A/B 用户裁定，见 hairline 注释） */
+  /* Layered backgrounds: materials (translucent + system blur) are reserved
+     for functional layers floating above content — the toolbar/sidebar
+     (bg-sidebar); content layers are solid (matching Finder/System Settings).
+     card = elevated white surface, panel = grouped-section base. hairline
+     keeps the ultra-light value (real-device A/B, see the hairline comment) */
   --nt-bg-window: #fbfbfc;
   --nt-bg-sidebar: rgba(246, 246, 247, 0.55);
   --nt-bg-content: #fbfbfc;
   --nt-bg-card: #ffffff;
   --nt-bg-panel: #f6f6f7;
-  /* 确认弹窗面板（对齐原生 NSAlert 的窗口灰，非纯白 card——2026-10-13 用户
-     贴原生参照定案）；其上的取消键灰 = control-hover 同族深一档 */
+  /* Confirmation dialog panel (matches the native NSAlert window gray, not
+     the pure-white card); the cancel-button gray on it sits one step deeper
+     in the control-hover family */
   --nt-bg-alert: #ececec;
   --nt-control-alert: #e0e0e2;
   --nt-accent-soft: rgba(0, 0, 0, 0.08);
 
-  /* 中性填充：凹陷轨道（搜索/页签/日志底）与 hover 底 */
+  /* Neutral fills: recessed tracks (search/tabs/log backgrounds) and hover fills */
   --nt-fill: rgba(0, 0, 0, 0.05);
   --nt-fill-hover: rgba(0, 0, 0, 0.06);
   --nt-fill-active: rgba(0, 0, 0, 0.04);
 
-  /* 表单/代码字段底（settings 页 kv 字段与代码块，settings.html --bg-field） */
+  /* Form/code field background (settings page kv fields and code blocks, settings.html --bg-field) */
   --nt-field: #ececed;
-  /* 弹窗输入的更浅档（add-edit-project 原型裁定：未激活灰底要再浅一档） */
+  /* Lighter shade for dialog inputs (the inactive gray base needs to be one step lighter) */
   --nt-field-soft: #f4f4f5;
-  /* 聚焦字段底（"聚焦浮起"语义 token，禁止再写 bg-white：深色下纯白底
-     会把近白 ink 文字洗成隐形——2026-10-11 深色审计实锤） */
+  /* Focused field background ("focus lifts" semantic token; never write
+     bg-white again: in dark mode a pure-white base washes the near-white ink
+     text into invisibility) */
   --nt-field-focus: #ffffff;
 
-  /* hairline：0.5px 超轻线（2026-09-30 真机 A/B 后用户裁定保留 v5 值：
-     官方分隔线 rgba(60,60,67,.29) 在本应用 0.5px 语境下过于硬朗，
-     规范符合让位实际观感；strong 仍用于窗口边/hover 边） */
+  /* hairline: 0.5px ultra-light line (kept after real-device A/B: the
+     official separator rgba(60,60,67,.29) reads too harsh in this app's 0.5px
+     context, so perceived quality outweighs spec compliance; strong is still
+     used for window edges/hover borders) */
   --nt-hairline: rgba(0, 0, 0, 0.08);
   --nt-hairline-strong: rgba(0, 0, 0, 0.16);
 
-  /* 文本三级（apple-design 2026-09-30 校准）：muted 用 systemGray 的增强
-     对比度浅色变体 #6C6C70（5.25:1，过 4.5 硬线）——默认变体 #8E8E93 是
-     "次级控件与填充块"色，规范明文不作正文文本（3.2:1 < 4.5） */
+  /* Three text tiers: muted uses the higher-contrast light variant of
+     systemGray #6C6C70 (5.25:1, past the 4.5 hard line) — the default variant
+     #8E8E93 is a "secondary controls and fill blocks" color that the spec
+     explicitly excludes for body text (3.2:1 < 4.5) */
   --nt-ink: #1d1d1f;
   --nt-ink-secondary: #55555a;
   --nt-ink-muted: #6c6c70;
 
-  /* 强调与中性控件（启停按钮材质，v5 §6） */
+  /* Accent and neutral controls (start/stop button material, DESIGN-SPEC §6) */
   --nt-accent: #007aff;
   --nt-control: #ebebeb;
   --nt-control-hover: #e0e0e2;
   --nt-control-active: rgba(0, 122, 255, 0.14);
 
-  /* 选中底（侧栏导航项） */
+  /* Selection background (sidebar nav items) */
   --nt-selected: rgba(0, 0, 0, 0.06);
 
-  /* 状态文字用加深变体（浅色底对比度）；暗色下回到基色即可 */
+  /* Status text uses deepened variants (light-mode contrast); dark mode can go back to the base colors */
   --nt-status-running-deep: #1e7c34;
   --nt-status-error-deep: #d70015;
   --nt-status-warning-deep: #c26a00;
 
-  /* 拖拽遮罩（窗口底色半透，避免 /alpha 修饰符） */
+  /* Drag veil (window base color at partial opacity, avoiding the /alpha modifier) */
   --nt-window-veil: rgba(240, 240, 241, 0.72);
 
-  /* 阴影（暗色下加重） */
+  /* Shadows (heavier in dark mode) */
   --nt-shadow-card-hover: 0 2px 10px rgba(0, 0, 0, 0.06);
   --nt-shadow-float: 0 8px 32px rgba(0, 0, 0, 0.08);
   --nt-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.08);
 
-  /* 弹窗遮罩与 HUD 反色浮层（tooltip 等小浮层，两态都保持深底白字；
-     近乎不透明——承载密集帮助文本，可读性优先） */
+  /* Dialog overlay and inverted HUD floats (tooltips and other small
+     overlays; dark base with white text in both themes; nearly opaque —
+     dense help text lives here, readability first) */
   --nt-overlay: rgba(0, 0, 0, 0.3);
   --nt-hud: rgba(29, 29, 31, 0.92);
-  /* 全局 toast 专用：比 hud 更透，配合浮层的 backdrop-blur 呈现系统
-     HUD 质感（半透明深色 + 轻微模糊，浮层下内容隐约可见） */
+  /* Global toasts only: more translucent than hud, paired with the overlay's
+     backdrop-blur for a system-HUD feel (translucent dark + slight blur, the
+     content below faintly visible) */
   --nt-toast: rgba(29, 29, 31, 0.75);
 
-  /* CLI 来源身份色（模块 G）：一源一色不复用，仅详情页头胶囊与侧栏圆点使用——
-     密集网格上来源为纯文本（DESIGN-SPEC 反模式：不撒胶囊）。
-     Cargo 复用 Rust 栈色系（cargo 即 Rust 包管理器，同一身份） */
+  /* CLI source identity colors: one color per source, never reused; used
+     only for the detail header pill and sidebar dots — in dense grids the
+     source is plain text (DESIGN-SPEC anti-pattern: no pill sprinkling).
+     Cargo reuses the Rust stack palette (cargo is Rust's package manager,
+     same identity) */
   --nt-src-brew: #b06f0e;
   --nt-src-npm: #c23b34;
   --nt-src-cargo: #c05f21;
   --nt-src-plain: #8e8e93;
 
-  /* 详情页头状态胶囊的浅底（v5 反模式禁 pill 撒网格，详情页头唯一允许；
-     不用 /alpha 修饰符——编译成 color-mix，macOS 13 Safari 16.1 不支持） */
+  /* Light washes for the detail header status pill (the spec bans pills on
+     grids; the detail header is the one allowed place; no /alpha modifier —
+     it compiles to color-mix, unsupported by Safari 16.1 on macOS 13) */
   --nt-accent-wash: rgba(0, 122, 255, 0.12);
   --nt-running-wash: rgba(52, 199, 89, 0.12);
 }
@@ -115,7 +128,7 @@
 
     --nt-field: #2f2f31;
     --nt-field-soft: #262628;
-    /* 深色聚焦=浮起一档的深灰（浅色才是白），文字保持 ink 可读 */
+    /* Dark-mode focus = a raised step of dark gray (only light mode goes white); text stays ink for readability */
     --nt-field-focus: #3a3a3c;
 
     --nt-hairline: rgba(255, 255, 255, 0.08);
@@ -144,7 +157,7 @@
 
     --nt-overlay: rgba(0, 0, 0, 0.5);
     --nt-hud: rgba(48, 48, 50, 0.92);
-    /* 暗色下底色与内容同色系，透明度略高保对比 */
+    /* In dark mode the base shares the content's hue family; slightly higher opacity keeps contrast */
     --nt-toast: rgba(48, 48, 50, 0.8);
 
     --nt-src-brew: #e8a33d;
@@ -156,11 +169,13 @@
     --nt-running-wash: rgba(52, 199, 89, 0.16);
   }
 
-  /* 系统辅助功能「降低透明度」（App.vue 挂 reduce-transparency 类，Rust 侧同步
-     摘除 vibrancy）：分层背景与 HUD 全部实色化，模糊整体禁用——用户显式要求
-     降低合成开销。色值 = 各 token 去掉 alpha 的不透明底 */
+  /* System "reduce transparency" accessibility setting (App.vue toggles the
+     reduce-transparency class, the Rust side removes vibrancy in sync):
+     layered backgrounds and HUDs become solid and blur is disabled entirely
+     — the user explicitly asked for lower compositing cost. Values = each
+     token's opaque base with alpha removed */
   :root.reduce-transparency {
-    /* 内容层已实色，仅剩侧栏材质需要实色化 */
+    /* Content layers are already solid; only the sidebar material needs solidifying */
     --nt-bg-sidebar: #f6f6f7;
     --nt-hud: #1d1d1f;
     --nt-toast: #1d1d1f;
@@ -175,14 +190,14 @@
   :root.reduce-transparency *,
   :root.reduce-transparency *::before,
   :root.reduce-transparency *::after {
-    /* 未层级规则在级联中压过 @layer utilities 的 backdrop-blur，无需 !important */
+    /* Unlayered rules outrank @layer utilities' backdrop-blur in the cascade; no !important needed */
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
 }
 
 @theme inline {
-  /* 分层背景 */
+  /* Layered backgrounds */
   --color-app-bg: var(--nt-bg-window);
   --color-sidebar-bg: var(--nt-bg-sidebar);
   --color-content-bg: var(--nt-bg-content);
@@ -190,29 +205,29 @@
   --color-panel-bg: var(--nt-bg-panel);
   --color-alert-bg: var(--nt-bg-alert);
 
-  /* 中性填充 */
+  /* Neutral fills */
   --color-fill: var(--nt-fill);
   --color-fill-hover: var(--nt-fill-hover);
   --color-fill-active: var(--nt-fill-active);
   --color-selected: var(--nt-selected);
 
-  /* hairline（宽度用 border-[0.5px] 类显式给） */
+  /* hairline (width is given explicitly with border-[0.5px] classes) */
   --color-hairline: var(--nt-hairline);
   --color-hairline-strong: var(--nt-hairline-strong);
 
-  /* 文本三级 */
+  /* Three text tiers */
   --color-ink: var(--nt-ink);
   --color-ink-secondary: var(--nt-ink-secondary);
   --color-ink-muted: var(--nt-ink-muted);
 
-  /* 强调与控件 */
+  /* Accent and controls */
   --color-accent: var(--nt-accent);
   --color-control: var(--nt-control);
   --color-control-alert: var(--nt-control-alert);
   --color-control-hover: var(--nt-control-hover);
   --color-control-active: var(--nt-control-active);
 
-  /* 状态色基色为字面量（/alpha 修饰符安全）；deep 为文字用变体（双主题跟变量） */
+  /* Status base colors are literals (safe with the /alpha modifier); deep variants are for text (theme-following variables) */
   --color-status-running: #34c759;
   --color-status-running-deep: var(--nt-status-running-deep);
   --color-status-error: #ff3b30;
@@ -221,7 +236,7 @@
   --color-status-warning-deep: var(--nt-status-warning-deep);
   --color-status-stopped: #8e8e93;
 
-  /* 遮罩与 HUD */
+  /* Overlays and HUD */
   --color-overlay: var(--nt-overlay);
   --color-hud: var(--nt-hud);
 
@@ -234,27 +249,27 @@
   --color-running-wash: var(--nt-running-wash);
   --color-toast: var(--nt-toast);
 
-  /* 表单/代码字段底 */
+  /* Form/code field background */
   --color-field: var(--nt-field);
   --color-field-focus: var(--nt-field-focus);
   --color-field-soft: var(--nt-field-soft);
 
-  /* 字体：强制系统字体栈（v5：中文回退 PingFang SC） */
+  /* Fonts: force the system font stack (PingFang SC as the CJK fallback) */
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  /* 动效：macOS 非对称平滑曲线（设计系统第 4 节） */
+  /* Motion: macOS asymmetric smooth curve (design system section 4) */
   --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  /* 分段控制滑块浮起阴影（浅色极轻；暗色加重保持可读） */
+  /* Segmented-control thumb shadow (ultra-light in light mode; heavier in dark mode to stay readable) */
   --nt-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.06);
 
-  /* 列表视图运行中状态点的脉冲外环（v5 project-list-view.html pulse-dot） */
+  /* Pulsing ring for the running status dot in list view (project-list-view.html pulse-dot) */
   --animate-pulse-ring: pulse-ring 2s ease-out infinite;
 }
 
-/* pulse-ring 关键帧：外环自原点扩散淡出 */
+/* pulse-ring keyframes: the ring expands from the origin and fades out */
 @keyframes pulse-ring {
   0% {
     transform: scale(1);
@@ -283,7 +298,7 @@
     @apply select-text;
   }
 
-  /* 原型约定：隐藏滚动条，滚动区域自带视觉暗示 */
+  /* Prototype convention: hide scrollbars; scroll areas carry their own visual hints */
   ::-webkit-scrollbar {
     width: 0;
     height: 0;
@@ -291,43 +306,50 @@
 }
 
 @layer components {
-  /* ---------- v5 组件模式 ---------- */
+  /* ---------- Component patterns ---------- */
 
-  /* 图标按钮（v5 §6）：28×28 透明底，直接坐工具栏/岛底色上，hover 出灰底 */
+  /* Icon button (DESIGN-SPEC §6): 28×28 transparent base, sits directly on
+     the toolbar/sidebar material, gray fill on hover */
   .icon-btn {
     @apply flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
   }
   .icon-btn:focus-visible {
     @apply outline-none;
     box-shadow: 0 0 0 2px var(--nt-accent);
-    /* v5：焦点环用 accent 实色 2px，不用半透 */
+    /* Focus ring: solid 2px accent, no translucency */
   }
 
-  /* 中性实心控件（卡片启停按钮，v5 §6）：灰底、图标随 currentColor，
-     仅按压瞬间透 accent——禁止按运行状态着色 */
+  /* Neutral solid control (card start/stop button, DESIGN-SPEC §6): gray
+     base, icon follows currentColor, accent shows through only while pressed
+     — coloring by run status is forbidden */
   .control-btn {
     @apply flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] bg-control text-ink transition-colors hover:bg-control-hover active:bg-control-active disabled:opacity-40;
   }
 
-  /* 次要按钮（v5 edit-btn 形制）：凹陷填充 + hairline。inline-flex + gap 让
-     "图标+文字双编码"的动作行按钮直接可用（详情页头动作行，v6）；纯文字
-     用法（对话框取消等）不受影响 */
+  /* Secondary button (edit-btn form): recessed fill + hairline. inline-flex +
+     gap makes icon+text dual-encoded action-row buttons work directly (detail
+     header action row); plain-text usage (dialog cancel etc.) is unaffected */
   .btn-secondary {
     @apply inline-flex h-7 items-center justify-center gap-[5px] cursor-pointer rounded-[6px] border-[0.5px] border-hairline bg-fill px-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40;
   }
 
-  /* 主按钮（对话框确认）：accent 蓝实底（macOS 默认按钮惯例）。gap 与
-     .btn-secondary 同值——动作行按钮图标/文字间距全行一致 */
+  /* Primary button (dialog confirm): solid accent blue (macOS default-button
+     convention). gap matches .btn-secondary — action-row buttons keep one
+     icon/text spacing across the board */
   .btn-primary {
     @apply flex h-8 cursor-pointer items-center justify-center gap-[5px] rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
   }
 
-  /* 详情信息块 fgrid（2026-09-29 v6 迁移定稿，参照 docs/design/v6/tools-agents.html）：
-     标签骑在值上方的两列网格——每格自成单元（标签只属于它正下方的值），格间
-     只留白（gap 14px 24px）、无行间分隔线（避免"同行成组"误读，2026-09-28
-     用户否决成对行方案）；整块上下 hairline 界定"基础信息"这个真分组；
-     长值（路径/命令）用 .wide 跨两列独占一行并收尾（两列短格 → 一条长尾的
-     节奏）。两域（工具/项目）共用这一份实现，禁止在组件里复制第二份 */
+  /* Detail info block fgrid (see docs/design/v6/tools-agents.html): a
+     two-column grid with labels riding above their values — each cell is its
+     own unit (a label belongs only to the value directly beneath it), cells
+     are separated by whitespace only (gap 14px 24px) with no row separators
+     (avoids misreading rows as groups; the paired-rows layout was rejected);
+     the block's top/bottom hairlines bound the real "basic info" grouping;
+     long values (path/command) use .wide to span both columns and close the
+     block (a rhythm of two short columns → one long tail). Both domains
+     (tools/projects) share this implementation; do not duplicate a second
+     copy inside a component */
   .fgrid {
     @apply grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-y-[14px] gap-x-6 border-y-[0.5px] border-hairline py-[14px];
   }
@@ -347,9 +369,11 @@
     @apply font-mono text-[12px];
   }
 
-  /* 详情卡两件套（detail-optimization 改造，两域卡内统一）——卡壳与
-     标签列/值列行网格。fgrid（标签骑值上）是工具域信息块专用，drow
-     （标签左/值右）是项目域详情卡的行解剖，两者并存不互替 */
+  /* Detail card pair (unified across both domains) — card shell and a
+     label-column/value-column row grid. fgrid (labels above values) is
+     specific to the tools-domain info block; drow (label left/value right)
+     is the row anatomy of project-domain detail cards; they coexist and are
+     not interchangeable */
   .dcard {
     @apply rounded-[10px] border-[0.5px] border-hairline bg-panel-bg p-4;
   }
@@ -357,8 +381,10 @@
     @apply grid grid-cols-[104px_1fr] items-baseline gap-4 border-t-[0.5px] border-hairline py-2.5;
   }
 
-  /* ---------- 键盘焦点环（v5：accent 实色 2px，不用半透；box-shadow 随圆角，
-     WKWebView 16.1 的 outline 不跟圆角）。组件类内置，模板里的一次性按钮挂 .focus-ring ---------- */
+  /* ---------- Keyboard focus ring (solid 2px accent, no translucency;
+     box-shadow follows the radius — WKWebView 16.1's outline doesn't).
+     Built into the component classes; one-off buttons in templates use
+     .focus-ring ---------- */
   .control-btn:focus-visible,
   .btn-secondary:focus-visible,
   .btn-primary:focus-visible,
@@ -367,13 +393,14 @@
     box-shadow: 0 0 0 2px var(--nt-accent);
   }
 
-  /* 下拉菜单项：focus-visible 与 hover 同款底色，键盘可达 */
+  /* Dropdown menu item: focus-visible matches the hover fill, keyboard reachable */
   .menu-item {
     @apply flex w-full cursor-pointer items-center justify-between gap-3 rounded-[6px] px-2.5 py-1.5 text-[13px] text-ink-secondary transition-colors hover:bg-fill-hover hover:text-ink focus-visible:bg-fill-hover focus-visible:text-ink focus-visible:outline-none;
   }
 
-  /* 分段页签（Info/Logs 等）：灰轨 + 白块激活（v5 §6，禁黑底填充）。
-     白块由 SegGroup 的 .seg-thumb 滑动承载，活动项只负责文字色 */
+  /* Segmented tabs (Info/Logs etc.): gray track + white active block
+     (DESIGN-SPEC §6, black fills forbidden). The white block is carried by
+     SegGroup's sliding .seg-thumb; the active item only owns its text color */
   .seg-track {
     @apply relative flex items-center gap-0.5 rounded-[6px] bg-fill p-0.5;
   }
@@ -393,7 +420,7 @@
       0 0 0 2px var(--nt-accent);
   }
 
-  /* 分段滑块：白块，活动项切换时左右滑动（设计系统缓动 0.2s） */
+  /* Segmented thumb: white block, slides when the active item switches (design-system easing, 0.2s) */
   .seg-thumb {
     @apply absolute bottom-0.5 left-0 top-0.5 rounded-[5px] bg-card-bg;
     box-shadow: var(--nt-shadow-seg);
@@ -405,17 +432,22 @@
       width 0.2s var(--ease-smooth);
   }
 
-  /* 表单标签 + 输入框：凹陷质感、聚焦浮起。边框必须常驻可见（hairline）——
-     面板是半透明白，叠在遮罩压暗的内容上时有效底色恰好漂到与 --nt-field 几乎
-     相同，纯灰底无边界会让"可输入区域"彻底隐形（2026-09-17 踩过） */
+  /* Form label + input: recessed feel, lifts on focus. The border must stay
+     visible (hairline) — the panel is translucent white, and over
+     overlay-darkened content the effective base drifts to nearly the same
+     color as --nt-field, so a plain gray base with no edge makes the
+     "typeable area" completely invisible (known pit) */
   .field-label {
     @apply mb-1.5 block text-[12px] font-medium text-ink-secondary;
   }
-  /* 输入框：灰底 + 常驻 hairline 边框（可输入区域的兜底线索——半透明面板的
-     有效底色会随透出内容漂移，纯灰底会撞色隐形）。聚焦浮起：纯白底 +
-     accent 外圈焦点环（与 icon-btn/focus-ring 同款语言）。聚焦时边框透明、
-     底色不透明白——0.5px 边框 + 半透明白 + 外圈三层叠加会在圆角处抗锯齿
-     出错位的双线（2026-09-17 踩过），单环最干净 */
+  /* Input: gray base + persistent hairline border (the fallback cue for the
+     typeable area — a translucent panel's effective base drifts with the
+     content showing through, and a plain gray base can collide and vanish).
+     Focus lift: pure white base + accent outer focus ring (same language as
+     icon-btn/focus-ring). On focus the border turns transparent and the base
+     becomes opaque white — stacking 0.5px border + translucent white + outer
+     ring renders misaligned double lines at the rounded corners (known pit);
+     a single ring is cleanest */
   .field-input {
     @apply w-full rounded-[6px] border-[0.5px] border-hairline bg-field px-3 py-1.5 text-[13px] text-ink transition-colors placeholder:text-ink-muted focus:bg-field-focus focus:outline-none;
   }
@@ -423,7 +455,7 @@
     border-color: transparent;
     box-shadow: 0 0 0 2px var(--nt-accent);
   }
-  /* 弹窗用浅底档：未激活更浅（同 hairline/聚焦浮起语义，只换底色） */
+  /* Lighter shade for dialogs: even lighter when inactive (same hairline/focus-lift semantics, only the base color changes) */
   .field-input-soft {
     background-color: var(--nt-field-soft);
   }
@@ -431,12 +463,15 @@
     background-color: var(--nt-field-focus);
   }
 
-  /* 详情基本信息可复制值：点击/回车直接复制 */
-  /* 多选/键盘选中态：与聚焦环同款的强调色描边（无深色底）。
-     用 outline 而非 box-shadow——不被卡片 hover 阴影工具类覆盖；
-     inset 负偏移贴边，列表行与卡片通用；失焦自动转灰
-     （窗口失焦 app-window-blurred / 卡片区失去活动区域 gallery-unfocused /
-     带选中按压空白 is-pressing——防按压期间闪强调色，松手清除选中） */
+  /* Detail info copyable value: click/Enter copies directly */
+  /* Multi-select/keyboard selection state: an accent outline matching the
+     focus ring (no dark fill). outline instead of box-shadow — not
+     overridden by the card hover shadow utilities; negative inset offset
+     hugs the edge, shared by list rows and cards; dims automatically on
+     focus loss (window unfocused app-window-blurred / gallery losing
+     active-region status gallery-unfocused / pressing blank space with a
+     selection is-pressing — prevents accent flashing during the press;
+     release clears the selection) */
   .is-selected {
     outline: 2px solid var(--nt-accent);
     outline-offset: -2px;
@@ -447,11 +482,14 @@
     outline-color: var(--nt-hairline-strong);
   }
 
-  /* 悬停提示（ⓘ / 条带格 / 树行）：WKWebView 不渲染 title 原生提示
-     （Tauri macOS 全应用皆然），用纯 CSS tooltip 替代——深底 HUD 与
-     toast 同语言。.nt-tip-end 右对齐变体：贴窗缘的全宽元素（条带格/
-     树行）气泡向左展开，永不溢出窗口被裁；hover 延迟 0.35s，扫过
-     条带时不闪烁，移出即消失（基态 delay=0） */
+  /* Hover tips (ⓘ / strip cells / tree rows): WKWebView doesn't render the
+     native title tooltip (true for all Tauri macOS apps), replaced with a
+     pure-CSS tooltip — a dark HUD speaking the same language as toasts.
+     .nt-tip-end right-aligned variant: full-width elements hugging the
+     window edge (strip cells/tree rows) open their bubble to the left and
+     never overflow the window and get clipped; the 0.35s hover delay avoids
+     flicker while sweeping strips, and it disappears on leave (base state
+     delay=0) */
   .nt-tip {
     position: relative;
   }
@@ -466,7 +504,7 @@
     padding: 4px 10px;
     border-radius: 8px;
     background: var(--nt-toast);
-    color: #fff; /* HUD 反色浮层：白字与 toast 同语言 */
+    color: #fff; /* inverted HUD overlay: white text, same language as toast */
     font-size: 11px;
     font-weight: 400;
     line-height: 1.6;
@@ -489,9 +527,11 @@
     left: auto;
     right: -4px;
   }
-  /* 卡头 ⓘ（详情卡 .dcard 内）：默认隐没，hover 卡片浮现（原型 .ct .info
-     规则）——说明图标常驻是视觉噪音，悬停探查面板时才需要；opacity 不动
-     布局，tooltip 交互不受影响。置于 .nt-tip 系之后满足特异度升序 */
+  /* Card-header ⓘ (inside detail cards .dcard): hidden by default, appears
+     when hovering the card (prototype .ct .info rule) — a persistent info
+     icon is visual noise, only needed while inspecting the panel; opacity
+     doesn't affect layout, and tooltip interaction is unaffected. Placed
+     after the .nt-tip rules to keep specificity ascending */
   .dcard .nt-tip {
     @apply opacity-0 transition-opacity duration-200 ease-smooth;
   }
@@ -499,56 +539,66 @@
     @apply opacity-100;
   }
 
-  /* 鼠标框选（2026-10-12 裁定：值行一键复制退役，复制=框选 + ⌘C）。
-     全局统一弱化蓝选区——WKWebView 默认选区会在行间隙绘制残条，显式指定
-     选区底色后绘制路径归一（原日志区专属配方，随框选开放全局化） */
+  /* Mouse text selection (copy = select + ⌘C; one-click copy on value rows
+     is retired). One globally softened blue selection — WKWebView's default
+     selection draws leftover strips in row gaps, and explicitly setting the
+     selection background normalizes the drawing path */
   ::selection {
     background: rgb(59 130 246 / 0.25);
   }
-  /* 列表视图六列网格（v5 project-list-view.html + 操作列）：状态点/名称列/路径列/
-     端口/时长/操作。列宽封顶：名称窄、路径宽（2:3.2）；时长列 92px 须容下最长
-     "99h 59m 59s"，否则 nowrap 文本向右溢出贴窗缘；操作列 64px 容两个 28px 图标钮
-     （常驻打开 + hover 启停共存，不替换时长信息）；列间距 16px 收紧名称前的空档；
-     fr 列必须 minmax(0,…) 才能内部截断，超宽文本由各自 truncate 出省略号 */
+  /* List-view six-column grid (project-list-view.html + action column):
+     status dot / name / path / port / uptime / actions. Column widths are
+     capped: name narrow, path wide (2:3.2); the 92px uptime column must fit
+     the longest "99h 59m 59s", otherwise nowrap text overflows right against
+     the window edge; the 64px action column fits two 28px icon buttons (the
+     persistent open + hover start/stop coexist without displacing uptime);
+     the 16px column gap tightens the gap before the name; fr columns must
+     use minmax(0,…) to truncate internally, with overlong text getting
+     ellipses from its own truncate class */
   .list-grid {
     @apply grid grid-cols-[14px_minmax(0,2fr)_minmax(0,3.2fr)_60px_92px_64px] items-center gap-4;
   }
 
-  /* 浮层面板（菜单/弹窗）：卡片底 + hairline + 浮层阴影 */
+  /* Floating panel (menu/dialog): card base + hairline + float shadow */
   .float-panel {
     @apply rounded-[12px] border-[0.5px] border-hairline bg-card-bg p-1;
     box-shadow: var(--nt-shadow-float);
   }
 
-  /* macOS 系统设置风格下拉（2026-10-12 用户基准图定案）：常态无框透明底、
-     双箭头坐在右侧灰色药丸上；hover 整体灰底（药丸同色融为一体）；打开
-     系统菜单，不出蓝色系统焦点环（focus:outline-none——原生 AppKit 亦然） */
+  /* macOS System Settings style dropdown: borderless transparent base at
+     rest, double arrows sitting on a gray pill at the right; hover turns the
+     whole control gray (the pill blends in); opens the system menu without
+     the blue system focus ring (focus:outline-none — native AppKit does the
+     same) */
   .nt-select {
     @apply h-[24px] cursor-default appearance-none rounded-[6px] bg-transparent pr-8 pl-2.5 text-ink transition-colors hover:bg-fill focus:outline-none;
   }
   .nt-select-pill {
     @apply pointer-events-none absolute top-1/2 right-[3px] flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-[6px] bg-fill;
   }
-  /* hover 时整体灰底由控件承担；药丸若再画一层半透 fill 会叠灰加深
-     （5%+5%≈10%，2026-10-12 用户指出），转透明让两层融为一层 */
+  /* On hover the control carries the full gray fill; if the pill painted its
+     own translucent fill too, the grays would stack darker (5%+5%≈10%), so
+     it turns transparent and the two layers merge into one */
   .nt-select:hover + .nt-select-pill {
     background-color: transparent;
   }
 
-  /* 拖拽遮罩（见 --nt-window-veil 注释） */
+  /* Drag veil (see the --nt-window-veil comment) */
   .drag-veil {
     background: var(--nt-window-veil);
   }
 
-  /* 状态徽标圆点脉冲（启动中态） */
+  /* Status badge dot pulse (starting state) */
   .badge-dot-pulse {
     animation: dot-pulse 1.2s ease-in-out infinite;
   }
 }
 
-/* 列表行选中态（备忘录式）：圆角灰底填充、无描边。置于 layer 外——
-   非分层样式在级联上压过 utilities 层，选中行 hover 不被 fill-active
-   盖掉、错误行淡染让位于选中填充；失焦（窗口/区域）填充转浅 */
+/* List-row selection state (Notes style): rounded gray fill, no outline.
+   Kept outside layers — unlayered styles outrank the utilities layer in the
+   cascade, so the selected row's hover isn't covered by fill-active and the
+   error row's faint tint yields to the selection fill; the fill lightens on
+   focus loss (window/region) */
 .row-selected {
   background: var(--nt-selected);
 }
@@ -568,8 +618,10 @@
   }
 }
 
-/* 前庭敏感用户：关闭全部无限脉冲/闪烁动画（形变过渡在 vt.ts 内降级为直接切换）。
-   列表行的 pulse-ring（运行外环）与 animate-pulse（启动中闪烁）必须一并覆盖 */
+/* Vestibular-sensitive users: disable all infinite pulse/blink animations
+   (morph transitions degrade to instant swaps inside vt.ts). The list row's
+   pulse-ring (running ring) and animate-pulse (starting blink) must be
+   covered too */
 @media (prefers-reduced-motion: reduce) {
   .badge-dot-pulse,
   .animate-pulse-ring,
@@ -578,7 +630,7 @@
   }
 }
 
-/* 弹窗过渡（添加项目对话框）：缩放 + 淡入 */
+/* Dialog transition (add project dialog): scale + fade */
 .modal-enter-active,
 .modal-leave-active {
   transition:
@@ -596,7 +648,7 @@
   transform: scale(0.97) translateY(6px);
 }
 
-/* 渐隐过渡：日志面板等普通 UI 元素的显隐 */
+/* Fade transition: show/hide of ordinary UI elements like the log panel */
 .fade-enter-active,
 .fade-leave-active {
   transition:
@@ -610,7 +662,7 @@
   transform: translateX(12px);
 }
 
-/* 纵向浮现过渡：与滚动方向同轴的元素（如日志"回到底部"按钮） */
+/* Vertical rise transition: elements aligned with the scroll axis (e.g. the log "back to bottom" button) */
 .fade-y-enter-active,
 .fade-y-leave-active {
   transition:
@@ -624,26 +676,33 @@
   transform: translateY(8px);
 }
 
-/* 形变锚点：卡片与详情页共用同名（类由 App.vue 在过渡前后挂到被点卡片 / 详情容器上）。
-   缺了这条规则，浏览器找不到形变配对，只做整页交叉淡入淡出。 */
+/* Morph anchor: the card and the detail page share the name (App.vue stamps
+   the class onto the clicked card / the detail container around the
+   transition). Without this rule the browser finds no morph pair and falls
+   back to a whole-page cross-fade. */
 .vt-project-card {
   view-transition-name: active-project-card;
 }
 
-/* CLI 工具卡片 ↔ 工具详情的形变锚点（与项目域同一配方）。独立命名——
-   两个域同一时刻只有一个在切换，但共用名字会在域切换的瞬间留下两个
-   同 view-transition-name 的元素，形变配对错乱。 */
+/* Morph anchor for CLI tool card ↔ tool detail (same recipe as the projects
+   domain). A separate name — only one domain switches at a time, but a shared
+   name would momentarily leave two elements with the same
+   view-transition-name during a domain switch, scrambling morph pairing. */
 .vt-cli-card {
   view-transition-name: active-cli-card;
 }
 
-/* 标题区锚点：内容岛头部（工具行 + 大标题行）整体提为一个命名图层（挂在
-   TitleBar 根容器上）——留在 root 图层会参与整屏交叉淡化，两态文字
-   叠加期发虚、节奏与形变组错位。图层压在形变组上方，内容岛从标题区
-   底下涨过。
-   两态大标题行高度有差（画廊两行 / 详情一行），组会插值这段高度：
-   快照 object-fit:none 防文字纵向拉伸（同卡片形变），组兜底内容岛底色
-   防高度插值期露底。 */
+/* Header anchor: the content header (toolbar row + big title row) is lifted
+   into one named layer (on the TitleBar root container) — staying in the
+   root layer would make it join the whole-screen cross-fade, blurring the
+   two states' text while overlapped and desynchronizing it from the morph
+   group. The layer sits above the morph group and the content island grows
+   past beneath the header.
+   The big-title row's height differs between states (gallery two rows /
+   detail one row), and the group interpolates that height: object-fit:none
+   on the snapshots prevents vertical text stretching (same as the card
+   morph), and the group's fallback content-island base color prevents the
+   background showing through during height interpolation. */
 .vt-header {
   view-transition-name: app-header;
 }
@@ -666,7 +725,7 @@
 }
 
 ::view-transition-old(app-header) {
-  /* 文字图层：旧快照极速淡出（对齐卡片快照节奏），杜绝两态文字叠加发虚 */
+  /* Text layer: the old snapshot fades out extra fast (matching the card snapshot timing), eliminating blurred two-state text overlap */
   animation-duration: 0.12s;
   animation-timing-function: var(--ease-smooth);
 }
@@ -676,17 +735,20 @@
   animation-timing-function: var(--ease-smooth);
 }
 
-/* View Transitions：卡片 ↔ 详情页形变——参数与原型 v4 逐帧一致
-   快照 object-fit:none（内容不缩放、防拉伸）+ object-position:top left，
-   形变盒（group）用浏览器默认的 top/left/width/height 插值：内容被长大的
-   盒子裁剪揭示，任何时刻画面上只有一份内容。0.15s 足够快，默认插值的
-   四边速率差不可感知；旧快照 0.08s 淡出，杜绝双重曝光。
-   （注：0.15s 低于设计文档"0.2s–0.3s"下限，为对齐原型观感有意为之。） */
+/* View Transitions: card ↔ detail morph — snapshots use object-fit:none
+   (content doesn't scale, no stretching) + object-position:top left, and the
+   morph box (group) uses the browser's default top/left/width/height
+   interpolation: content is revealed by clipping as the box grows, so only
+   one copy of the content is on screen at any moment. 0.15s is fast enough
+   that the default interpolation's differing edge speeds are imperceptible;
+   the old snapshot fades out in 0.08s, eliminating double exposure. (Note:
+   0.15s is below the design doc's "0.2s–0.3s" floor — intentional, to match
+   the prototype's feel.) */
 ::view-transition-group(active-project-card) {
   animation-duration: 0.25s;
   animation-timing-function: var(--ease-smooth);
   overflow: hidden;
-  /* 兜底底色 = 详情终态底色（详情内容直接坐在内容岛上） */
+  /* Fallback base = the detail end-state background (detail content sits directly on the content island) */
   background-color: var(--color-content-bg);
 }
 
@@ -719,18 +781,19 @@
   }
 }
 
-/* 旧快照极速淡出，让位给向外扩张的形变盒 */
+/* Old snapshot fades out fast, yielding to the outward-growing morph box */
 ::view-transition-old(active-project-card) {
   animation: vt-fade-out 0.12s ease-out forwards;
 }
 
-/* 新快照随形变盒同步淡入，动画同时结束 */
+/* New snapshot fades in in sync with the morph box; the animations end together */
 ::view-transition-new(active-project-card) {
   animation: vt-fade-in 0.25s ease-in forwards;
 }
 
-/* CLI 工具卡片 ↔ 详情形变：参数与项目域逐条一致（见上组注释），
-   兜底底色同为内容岛底色 */
+/* CLI tool card ↔ detail morph: parameters match the projects domain item
+   for item (see the comment block above); the fallback base is likewise the
+   content-island background */
 ::view-transition-group(active-cli-card) {
   animation-duration: 0.25s;
   animation-timing-function: var(--ease-smooth);

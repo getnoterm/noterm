@@ -1,6 +1,6 @@
 [package]
 name = "noterm-server"
-description = "NoTerm 本地 HTTP API 层（127.0.0.1 + 令牌鉴权，GUI 壳挂载，Agent/curl 消费）"
+description = "NoTerm local HTTP API layer (127.0.0.1 + token auth, hosted by the GUI shell, consumed by agents/curl)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,8 @@ axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# CLI 最新版注册表查询（rustls，与 engine 的探活 client 同版本同 feature 集）
+# CLI latest-version registry queries (rustls; same version and feature
+# set as engine's probe client)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [dev-dependencies]
