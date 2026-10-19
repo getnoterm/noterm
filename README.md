@@ -40,6 +40,8 @@ It is **agent-first**: an MCP server lets Claude Code, Codex and other agents se
 
 ![NoTerm — detail page with live health check](docs/assets/screenshot-detail.png)
 
+![NoTerm — CLI tools view with update availability](docs/assets/screenshot-cli-tools.png)
+
 ## MCP integration (for AI agents)
 
 NoTerm ships an MCP server (`noterm-mcp`) that talks to the app over a local HTTP API. Your agent gets 11 tools: `noterm_list`, `noterm_create`, `noterm_update`, `noterm_start`, `noterm_stop`, `noterm_restart`, `noterm_status`, `noterm_logs`, `noterm_url`, `noterm_cli_list`, `noterm_cli_report_install`.

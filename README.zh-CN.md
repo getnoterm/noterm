@@ -40,6 +40,8 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 
 ![NoTerm — 详情页与实时体检](docs/assets/screenshot-detail.png)
 
+![NoTerm — CLI 工具清单与版本更新](docs/assets/screenshot-cli-tools.png)
+
 ## MCP 集成（给 AI Agent 用）
 
 NoTerm 自带 MCP 服务器（`noterm-mcp`），经本地 HTTP API 与应用对话。你的 Agent 获得 11 个工具：`noterm_list`、`noterm_create`、`noterm_update`、`noterm_start`、`noterm_stop`、`noterm_restart`、`noterm_status`、`noterm_logs`、`noterm_url`、`noterm_cli_list`、`noterm_cli_report_install`。
