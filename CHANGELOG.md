@@ -3,6 +3,22 @@
 本文件记录 NoTerm 的对外可见变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [0.9.3] — 2026-10-19
+
+### 变更
+
+- 设置窗口「终端」图标换为与原型一致的 Terminal 字形（此前是带方框的变体）。
+- 依赖安全升级：vue 3.5.44（连带修复 @vue/server-renderer XSS 告警）与 source-map-js 1.2.2
+  （构建工具链）——清掉 Dependabot 的两个 high 告警。
+
+### 文档
+
+- README 大改：CI / Release / 平台 / License 徽章；安装引导重排为用户旅程
+  （下载 → 拖装 → 首次放行，两种 Gatekeeper 拦截各自给解法），源码构建降为备选；
+  新增 SECURITY.md 与 CONTRIBUTING.md；三张新截图（当前 UI、英文界面、无内部信息）；
+  事实性修正（MCP 工具名补 `noterm_` 前缀、Agent 名录声称收敛到真实探测面、平台口径
+  改为「Windows/Linux 暂不支持、后续版本会适配」）。
+
 ## [0.9.2] — 2026-10-16
 
 ### 新增
