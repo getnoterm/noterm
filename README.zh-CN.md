@@ -71,9 +71,16 @@ MCP 服务器是瘦客户端：全部状态都在运行中的 NoTerm 应用里�
 
 > NoTerm 要求 macOS 13+。不支持 Windows/Linux。
 
-**下载**：从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg`，把 NoTerm 拖入 Applications 即可。
+1. **下载**：从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg` 并打开。
+2. **把 NoTerm 拖入 Applications。**
+3. **首次打开。** NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID，下载副本因此没有公证），macOS 可能以下两种提示拦截首次启动：
+   - **「无法打开，因为无法验证开发者」**——在「应用程序」里右键 NoTerm 选**打开**；或打开**系统设置 → 隐私与安全性**，下滑点击**仍要打开**；
+   - **「已损坏，无法打开」**——在终端执行 `xattr -cr /Applications/NoTerm.app`，之后正常打开即可。
 
-**从源码构建：**
+   `xattr` 移除的是 macOS 给下载文件附加的隔离（quarantine）标记，只需执行一次。
+4. **完成。** 随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
+
+### 从源码构建
 
 ```bash
 # 前置：Rust (stable)、pnpm、Xcode Command Line Tools
@@ -82,15 +89,6 @@ pnpm tauri:build        # 产物在 target/release/bundle/ 下的 .app / .dmg
 ```
 
 本地构建的副本无需任何额外步骤（不会被隔离）。
-
-### macOS Gatekeeper 说明
-
-NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID，下载副本因此没有公证）。首次打开**下载**的副本时，macOS 可能以两种提示拦截：
-
-- **「无法打开，因为无法验证开发者」**——在「应用程序」里右键 NoTerm 选**打开**；或打开**系统设置 → 隐私与安全性**，下滑点击**仍要打开**；
-- **「已损坏，无法打开」**——在终端执行 `xattr -cr /Applications/NoTerm.app`，之后正常打开即可。
-
-`xattr` 移除的是 macOS 给下载文件附加的隔离（quarantine）标记，只需执行一次。两种提示都只出现在下载的副本上——自己构建的不受影响。随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
 
 ## 开发
 

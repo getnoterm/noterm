@@ -71,9 +71,16 @@ Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in S
 
 > NoTerm requires macOS 13+. Windows/Linux are not supported.
 
-**Download** the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases), drag NoTerm into Applications — done.
+1. **Download** the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases) and open it.
+2. **Drag NoTerm into Applications.**
+3. **Open it.** NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID, so downloads carry no notarization). macOS may therefore block the first launch of a downloaded copy with one of two warnings:
+   - *"NoTerm can't be opened because it is from an unidentified developer"* — right-click NoTerm in Applications and choose **Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**;
+   - *"NoTerm is damaged and can't be opened"* — run `xattr -cr /Applications/NoTerm.app` in Terminal, then open it normally.
 
-**Build from source:**
+   The `xattr` command removes the quarantine attribute macOS attaches to downloaded files; it only needs to be done once.
+4. **Done.** The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
+
+### Build from source
 
 ```bash
 # prerequisites: Rust (stable), pnpm, Xcode Command Line Tools
@@ -82,15 +89,6 @@ pnpm tauri:build        # produces .app / .dmg under target/release/bundle/
 ```
 
 Locally built copies run without any extra steps (nothing is quarantined).
-
-### macOS Gatekeeper note
-
-NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID, so downloads carry no notarization). When you open a **downloaded** copy for the first time, macOS may block it with either of these warnings:
-
-- *"NoTerm can't be opened because it is from an unidentified developer"* — right-click NoTerm in Applications and choose **Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**;
-- *"NoTerm is damaged and can't be opened"* — run `xattr -cr /Applications/NoTerm.app` in Terminal, then open it normally.
-
-The `xattr` command removes the quarantine attribute macOS attaches to downloaded files; it only needs to be done once. Either way, this only applies to downloaded copies — apps you build yourself are unaffected. The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
 
 ## Development
 
