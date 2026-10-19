@@ -1,151 +1,252 @@
 # Changelog
 
-本文件记录 NoTerm 的对外可见变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
-版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
+All notable user-facing changes to NoTerm are documented here. The format
+follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
+project adheres to [Semantic Versioning](https://semver.org/).
 
-## [未发布]
+## [Unreleased]
 
-### 变更
+### Changed
 
-- **开源协议定案：MIT OR Apache-2.0 双协议**（取代此前的"暂定 MIT"）。MIT 保留最大采用度，
-  Apache-2.0 补上专利授权与专利反制条款——本应用有本地 HTTP API、MCP server 与代理设置等
-  可能进入企业采购清单的能力，专利归属是法务必问项。双协议让使用者自选，维护者不承担解释
-  成本。全文见 `LICENSE-MIT` / `LICENSE-APACHE`；`scripts/check-license.sh` 与 CI 的
-  `license-guard` 门禁强制 SPDX 表达式与协议文件双向不漂移。
+- **License settled: dual MIT OR Apache-2.0** (replacing the provisional
+  "MIT, may change"). MIT keeps adoption maximal; Apache-2.0 adds the patent
+  grant and patent-retaliation clause — with a local HTTP API, an MCP server
+  and proxy settings that may end up on enterprise procurement lists, patents
+  are the standard legal question. Pick whichever license suits you; the
+  maintainer carries no explanation burden. Full texts in `LICENSE-MIT` /
+  `LICENSE-APACHE`; `scripts/check-license.sh` and the CI `license-guard` job
+  keep the SPDX expression and the license files from drifting apart.
+- **English-first for open-source readiness**: MCP tool descriptions and
+  server instructions, HTTP API error messages and engine log strings are now
+  English (agent-facing surfaces follow the lingua franca of AI agents);
+  GUI-facing errors that previously leaked Chinese into the English interface
+  (CLI actions, terminal integration, settings validation) moved to the
+  structured error-code channel and render per interface language; system
+  notifications now follow the app language. Code comments and test names
+  across the codebase were rewritten in English.
 
 ## [0.9.3] — 2026-10-19
 
-### 变更
+### Changed
 
-- 设置窗口「终端」图标换为与原型一致的 Terminal 字形（此前是带方框的变体）。
-- 依赖安全升级：vue 3.5.44（连带修复 @vue/server-renderer XSS 告警）与 source-map-js 1.2.2
-  （构建工具链）——清掉 Dependabot 的两个 high 告警。
+- Settings window "Terminal" icon switched to the plain Terminal glyph from
+  the design prototype (was a boxed variant).
+- Security dependency bumps: vue 3.5.44 (also clears the
+  @vue/server-renderer XSS advisory) and source-map-js 1.2.2 (build tooling) —
+  resolving two high-severity Dependabot alerts.
 
-### 文档
+### Documentation
 
-- README 大改：CI / Release / 平台 / License 徽章；安装引导重排为用户旅程
-  （下载 → 拖装 → 首次放行，两种 Gatekeeper 拦截各自给解法），源码构建降为备选；
-  新增 SECURITY.md 与 CONTRIBUTING.md；三张新截图（当前 UI、英文界面、无内部信息）；
-  事实性修正（MCP 工具名补 `noterm_` 前缀、Agent 名录声称收敛到真实探测面、平台口径
-  改为「Windows/Linux 暂不支持、后续版本会适配」）。
+- README overhaul: CI / Release / Platform / License badges; install guidance
+  restructured as a user journey (download → drag to Applications → first-run
+  Gatekeeper allowance, with a remedy for each interception mode), building
+  from source demoted to an alternative; new SECURITY.md and CONTRIBUTING.md;
+  three fresh screenshots (current UI, English interface, demo-safe data);
+  factual fixes (MCP tool names gained their `noterm_` prefix, the agent
+  roster claim narrowed to what is actually probed, and the platform wording
+  now reads "Windows/Linux not yet supported; planned for later versions").
 
 ## [0.9.2] — 2026-10-16
 
-### 新增
+### Added
 
-- **代理设置（设置 → 网络）**：三态网络通道——**自动**（默认，复刻终端环境：先取 shell
-  代理变量，其次 macOS 系统代理并翻译为子进程可用的环境变量，都没有则直连）/ **直连** /
-  **自定义**（手填 http(s)/socks5 地址，附测试连接）。生效范围：CLI 工具的更新/卸载动作
-  （npm/brew/cargo/pnpm/bun/npx 与 git ls-remote 版本兜底）及版本检测请求（npm registry /
-  crates.io / formulae.brew.sh / GitHub）。修复 GUI 进程继承 launchd 干净环境导致代理用户
-  「终端 3 秒完成、应用 3 分钟超时」的割裂（2026-10-15 apifox/gh 排查定案）；环境探测带
-  30 秒缓存，代理工具中途开关可跟上；代理地址含凭据时展示与错误文案自动抹除。
-- **网络分区增强**（按 settings-native.html 原型）：**来源透明化**（自动模式分列「终端
-  环境变量 / macOS 系统代理」各自的检出结果）；**绕过列表**（no_proxy 可视化编辑，回车
-  添加、退格删末项，本机地址恒定绕过）；**将代理传递给服务**开关（登录 shell 吃不到
-  .zshrc 注入的代理变量，开启后服务进程与终端同网路；服务自配环境变量优先），变更后
-  就地提示「重启 N 个服务」一键批量重启。
-- **设置窗口原生质感重构**：系统设置式侧栏（彩色圆角方块图标、选中项系统强调色填充
-  白字）、内容区标题工具栏（滚动后出现分隔线）、原生 grouped form（白色圆角分组、
-  行内「标签在左、控件在右」、组外节标题与组下说明文字）、原生 pop-up 按钮与
-  push 按钮语言；窗口加宽至 720。
+- **Proxy settings (Settings → Network)**: a three-state network path —
+  **Auto** (default; replicates the terminal environment: shell proxy
+  variables first, then the macOS system proxy translated into child-process
+  environment variables, direct connection otherwise) / **Direct** /
+  **Custom** (manual http(s)/socks5 address with a test-connection button).
+  Applies to CLI-tool update/uninstall actions (npm/brew/cargo/pnpm/bun/npx
+  and the git ls-remote version fallback) and version-check requests
+  (npm registry / crates.io / formulae.brew.sh / GitHub). Fixes the split
+  where GUI processes inherit launchd's clean environment and proxy users saw
+  "3 seconds in the terminal, 3-minute timeout in the app". Environment
+  probing is cached for 30 seconds so mid-session proxy toggles are picked
+  up; credentials embedded in proxy URLs are masked in display and error
+  copy.
+- **Network section enhancements** (per the settings-native.html prototype):
+  **source transparency** (Auto mode lists what the shell environment and the
+  macOS system proxy each contributed); **bypass list** (visual no_proxy
+  editing — Enter adds, Backspace removes the last entry, loopback is always
+  bypassed); a **pass proxy to services** toggle (login shells never see
+  .zshrc-injected proxy variables; enabling it puts service processes on the
+  same network path as the terminal, with per-service environment taking
+  precedence), plus an inline "restart N services" batch action after
+  changes.
+- **Settings window native-materials restyle**: System-Settings-style
+  sidebar (colored rounded-square icons, selection filled with the system
+  accent color), content-area header toolbar with a hairline on scroll,
+  native grouped forms (white rounded groups, label-left/control-right rows,
+  section titles outside groups, captions below), native pop-up buttons and
+  push-button language; window widened to 720pt.
 
 ## [0.9.1] — 2026-10-14
 
-### 新增
+### Added
 
-- **同源升级串行队列**：更新/卸载动作按全局目录族排队（npm 系一条、Homebrew 一条、Cargo 一条），
-  杜绝并发安装互踩包管理器半更新窗口（codex 消失事故的同族风险）；动作失败不阻塞队列。
-- **全部更新**：「可更新」与「Agents」视图顶部批量入口（≥2 个可更新出现），只更新当前视图内的
-  工具；原生弹窗风险确认后逐个串行执行，结果行聚合每项 from → to，失败者保持原版本可单独重试。
-- **Agent 缺失态**：名录 Agent 的家目录配置还在但命令行程序不在时，条目保留在清单并标注
-  「CLI 未找到」（登录态/MCP 挂载等配置事实照常展示，重装后自动恢复）；缺失条目不提供动作。
+- **Same-lane serialization for upgrades**: update/uninstall actions queue
+  per package-manager family (one lane each for the npm family, Homebrew and
+  Cargo), preventing concurrent installs from trampling each other's
+  half-updated global directories (the same-family risk behind the codex
+  disappearing incident). A failed action does not block the queue.
+- **Update all**: a batch entry at the top of the "Updatable" and "Agents"
+  views (appears with ≥2 updatable tools), updating only what the current
+  view shows; after a native confirmation dialog, items run serially with a
+  result row aggregating each from → to, and failures keep their previous
+  version for individual retry.
+- **Agent missing state**: when a roster agent's home-directory config still
+  exists but its binary is gone, the entry stays in the inventory flagged
+  "CLI not found" (login state and MCP mounts keep rendering; reinstalling
+  restores it automatically). Missing entries expose no actions.
 
-### 变更
+### Changed
 
-- 确认弹窗全量切换为**原生 macOS 弹窗**（卸载 / 移到废纸篓 / 全部停止 / 全部更新），
-  图标按场景区分（不可撤销=错误、可恢复/可逆=警告、批量更新=信息）；应用内自绘确认组件退役。
+- Confirmation dialogs fully switched to **native macOS dialogs** (uninstall
+  / move to Trash / stop all / update all), with scene-appropriate icons
+  (irreversible = error, recoverable/reversible = warning, batch update =
+  info); the in-app custom confirm component is retired.
 
-## [0.9.0] — 待发布
+## [0.9.0] — pending release
 
-首个公开预发布版（1.0 候选）。
+First public pre-release (1.0 candidate).
 
-> **0.x 阶段免责**：0.9.x 为预发布，配置与数据格式（`~/Library/Application Support/run.noterm.desktop/` 下的
-> projects / cli-cache / cli-user 等）在 0.x 期间**可能不兼容变更**。跨版本升级前建议备份该目录；
-> 降级不保证可读新格式。1.0.0 起进入常规兼容承诺。
+> **0.x disclaimer**: 0.9.x is a pre-release; config and data formats (projects /
+> cli-cache / cli-user under `~/Library/Application Support/run.noterm.desktop/`)
+> **may change incompatibly** during 0.x. Back that directory up before upgrading
+> across versions; downgrades are not guaranteed to read newer formats. Regular
+> compatibility commitments start at 1.0.0.
 
-### 新增
+### Added
 
-- **项目域（本地服务控制面板）**：人话状态卡片（运行 / 启动中 / 已停止 / 无法启动）、启停 / 重启 / 批量启停、
-  访问入口自动识别（日志学习 + 端口探测兜底，手动填写永不被覆盖）、崩溃自动重启（退避 + 连崩熔断）、
-  实时体检（HTTP 探活、CPU 强度条带、进程树内存、逐进程明细）、动态时间线（操作归因到 GUI / API / MCP / 系统）、
-  标签与搜索、系统通知、菜单栏托盘常驻。
-- **工具域（CLI 工具 / Agent 管理）**：全盘扫描（npm / Homebrew / cargo / pipx / go / 独立安装），版本与可更新
-  状态跟踪，一键更新 / 卸载（独立工具删除走废纸篓可撤销）；无注册表工具可绑定 git 仓库或自定义检查 / 升级命令；
-  内置 Agent 名录自动识别（Claude Code、Codex、Gemini CLI、opencode 等约 20 个，含登录态与 MCP 挂载探测）；
-  安装归因（谁装的，含 Agent 上报与事后取证）与项目↔工具互相索引。
-- **AI Agent 接口（第一人格）**：本地 HTTP API + WebSocket（仅 127.0.0.1、令牌走自定义 header、拒绝跨站请求）
-  与 MCP server（`noterm-mcp` 瘦客户端，11 个工具：list / create / update / start / stop / restart / status / logs / url / cli_list / cli_report_install）。
-  noterm-mcp 随 dmg 分发并由应用启动时自动安装到稳定路径（`~/Library/Application Support/run.noterm.desktop/bin/noterm-mcp`，跨应用更新不变），设置页提供各 Agent 的接入片段。
-- **设置独立窗口**（⌘,）：语言（中 / 英，跨窗口即时跟随）、默认终端、MCP 接入信息与各 Agent 配置片段。
-- 清单键盘操作（方向键 / ⌘A / Enter，Finder 多选惯例）、右键菜单、卡片 / 列表双视图、深浅双主题、
-  自适应辅助功能（降低透明度 / 减弱动态效果）。
+- **Projects domain (local-service control panel)**: plain-language status
+  cards (running / starting / stopped / failed to start), start/stop/restart
+  plus batch variants, access-URL auto-detection (log learning with port
+  probing as fallback; manual entries are never overwritten), crash
+  auto-restart (backoff + consecutive-crash circuit breaker), live health
+  (HTTP probing, CPU intensity band, process-tree memory, per-process
+  detail), an activity timeline attributing actions to GUI / API / MCP /
+  system, tags and search, system notifications, and a persistent menu-bar
+  tray.
+- **Tools domain (CLI tool / agent management)**: full-disk scanning
+  (npm / Homebrew / cargo / pipx / go / standalone installs), version and
+  updatable-state tracking, one-click update/uninstall (standalone-tool
+  deletion goes through the Trash and is undoable); registry-less tools can
+  bind a git repository or custom check/upgrade commands; a built-in agent
+  roster auto-identifies ~20 agents (Claude Code, Codex, Gemini CLI,
+  opencode, …) including login-state and MCP-mount detection; install
+  attribution (who installed it, including agent reports and after-the-fact
+  forensics) and project↔tool cross-indexing.
+- **AI agent interface (first-class)**: local HTTP API + WebSocket
+  (127.0.0.1 only, token via custom header, cross-site requests rejected)
+  and an MCP server (`noterm-mcp`, a thin client with 11 tools: list /
+  create / update / start / stop / restart / status / logs / url / cli_list
+  / cli_report_install). noterm-mcp ships with the dmg and is installed to a
+  stable path at app startup
+  (`~/Library/Application Support/run.noterm.desktop/bin/noterm-mcp`,
+  stable across app updates); the settings window offers per-agent MCP
+  config snippets.
+- **Standalone settings window** (⌘,): language (Chinese / English with
+  instant cross-window sync), default terminal, MCP connection info and
+  per-agent config snippets.
+- Inventory keyboard operation (arrow keys / ⌘A / Enter, Finder-style
+  multi-select), context menus, card/list dual views, light/dark themes, and
+  accessibility adaptation (reduce transparency / reduce motion).
 
-### 工程与安全
+### Engineering & security
 
-- 版本检查通道 npm 优先（2026-10-13）：名录 Agent（含 standalone / brew / curl 安装形态）的「最新版查询」
-  改走 npm registry（匿名、不受 GitHub API 限流、可用 `NOTERM_NPM_REGISTRY` 换镜像），GitHub releases/tags
-  退为无 npm 包工具（go install 等）的兜底；版本历史时间线保留，逐版 release 摘要移除。
-- ad-hoc 签名分发（无 Apple Developer ID，首次打开见 README 的 Gatekeeper 说明）；本地构建不受影响。
-- 版本发版纪律：单一权威源（workspace `Cargo.toml`）+ CI「tag 与版本一致性」门禁，杜绝 tag 与应用版本漂移
-  导致的幽灵更新。
-- 测试体系：单测（Vitest / cargo test）、Playwright e2e（截图基准 + parity / 约定契约）随 CI 运行。
-- 扫描不再枚举其它 App 的数据区目录（`~/Library/Application Support`、`~/Library/Containers`、
-  `~/Library/Group Containers` 之下）——macOS 15+ 的「App 数据」隐私门控会对这类读取逐次弹窗
-  （Laravel Herd 案例）；宿主 App 集成的 CLI 因此不进清单，`~/Library/pnpm` 等正常 CLI 目录不受影响。
-- 失败归因与命令错误码化：引擎状态携带结构化 `fail_reason`（端口占用 / 缺依赖 / 命令不存在 /
-  路径问题 / 权限 / 连崩放弃等封闭集合），命令层错误带机器码——界面文案全部随界面语言渲染，
-  根治英文界面下的中英混排；HTTP/MCP 的 Agent 人话口径不变。
-- 项目详情与添加 / 编辑弹窗按 detail-optimization / add-edit-project 原型改造：详情页双栏卡片
-  （左：运行 / 配置（命令与备注行内编辑、重启策略下拉）/ 动态时间线，右：访问体检 / 资源——
-  探活分段条、60 秒曲线、内存按进程、进程树折叠；动态归左栏而非原型通栏），页头合成
-  「运行 × 可达」状态胶囊、访问入口升为主链接、动作主按钮随状态切换（可访问→打开 /
-  无响应→重启 / 停止→启动）；弹窗字段重排（路径起点 + 命令快捷片 + 访问方式分段 +
-  「更多选项」折叠 + 环境变量行编辑器——敏感值打码、.env 整段粘贴导入）。
-- 详情二轮裁定（同日）：Info/Logs 页签与 Reveal/编辑收进 TitleBar（⋯ 菜单补 Reveal），
-  页头动作行只留对象级动作（停止居重启前）；路径中段截断（~ 缩写 + 末段项目名完整）；
-  Resources 卡 CPU/内存双行大数字 + 各自 60 秒曲线（CPU 带峰值点）；配置行内编辑统一
-  （手型、无编辑图标、点击值=编辑、复制走显式按钮）；自动重启下拉带箭头；访问方式
-  补齐 No UI 第三档（`no_ui` 字段全链路：引擎不学习/不探测访问入口、卡片与详情不出
-  「打开」，auto 档保留已学 url 的 `url_auto` 跟踪语义）；弹窗未激活输入底色降一档。
-- 详情三轮收尾（同日）：值行交互语言统一（复制 / 编辑两类同款 hover 药丸与尾部符号，
-  可编辑药丸几何=输入框几何、文本位置三态连续；复制按钮垂直居中）；TitleBar 页签复用
-  SegGroup（滑块动效与全部分段控件同语言）；动作主按钮补图标文字间距
-  （「打开」图标维持 ExternalLink——Globe 与设置的语言图标冲突，试验后回退）；
-  「崩溃自动重启」简化为「自动重启」；顺带修复日志过滤器 SegGroup 漏导入
-  （静默空渲染）。
-- UI 全表面审计（14 屏截图 + DOM 实测，浅色 / 深色）：修复深色模式聚焦输入白底
-  （`bg-white`/`#fff` 全部收进新 `--nt-field-focus` token——深色下纯白底会把近白
-  文字洗成隐形；e2e 新增深色语义色契约锁住回归）；活动卡日期 / 时间随界面语言
-  （原先写死 zh-CN）；弹窗「更多选项」在无标签无环境变量时错误展开；var 基 token 的
-  /alpha 修饰符（color-mix 破坏 macOS 13 兼容）与硬编码 rgba 全部换语义变量；
-  行内编辑边框对齐 hairline 0.5px 规范；详情行 / 卡壳样式抽成 `.drow`/`.dcard`
-  组件类去重；移除无引用的 DetailLiveRail；设计文档（UI-RULES / AGENTS.md）与
-  详情页新模型同步（fgrid 归工具域、Finder 两域统一收 ⋯、主按钮状态演进留痕）。
-- 详情反馈语言改版（2026-10-12 用户裁定）：**值行一键复制退役，复制改鼠标框选**——
-  可编辑药丸与一键复制两类 hover 无法统一兼容，`CopyValue` 组件与尾部复制图标删除，
-  详情面（项目 / 工具）开放 `select-text` 框选 + 全局统一弱化蓝选区；值行 hover 底只剩
-  「可编辑预告」一种（命令 / 备注）；右栏「常用指令」行保留点击框选复制（显式动作）。
-  卡头下不再压分隔线（对齐原型 `.ch+.row` 规则，Configuration/Runtime/Resources 头部
-  浮起）；动态卡时间改 24 小时制并加回归测试（en 语言 12 小时制 PM 后缀溢出 38px
-  时间列、与来源徽章重叠）。
-- 详情行内编辑收口（同日裁定）：**命令行内编辑退役**（与路径同口径——重定义字段
-  改错打断启动，走弹窗改），行内快捷修改只剩备注（即点即编）与自动重启（下拉）；
-  自动重启与设置页终端下拉对齐**系统设置风格**（用户基准图定案，`.nt-select` 两处
-  共用）：常态无框、双箭头坐右侧灰药丸、hover 整体灰底、打开系统菜单且不出蓝色
-  焦点环；环境变量空态不再出「添加变量」链接（值行不放动作，编辑走卡头入口进
-  弹窗）；访问体检卡说明区整块落下一行、超长折行（不截断）。
-- npx 缓存形态的工具补齐更新动作（`npx -y <pkg>@latest` 刷新缓存，扫描自动取最新缓存目录）——
-  此前能检测出新版本但没有更新按钮；卸载仍不提供（缓存清理归 `npm cache clean` 管）。
+- Version checks prefer the npm channel: latest-version queries for roster
+  agents (including standalone / brew / curl install forms) go through the
+  npm registry (anonymous, immune to GitHub API rate limits, mirrorable via
+  `NOTERM_NPM_REGISTRY`); GitHub releases/tags remain the fallback for tools
+  without an npm package (go install etc.). Version-history timelines are
+  kept; per-release summaries were removed.
+- Ad-hoc signed distribution (no Apple Developer ID; see the README's
+  Gatekeeper notes for first launch). Local builds are unaffected.
+- Release discipline: a single source of truth (the workspace `Cargo.toml`)
+  plus a CI tag/version-consistency gate, preventing tag-vs-app-version
+  drift from producing ghost updates.
+- Test system: unit tests (Vitest / cargo test) and Playwright e2e
+  (screenshot baselines + parity/contract checks) run in CI.
+- Scanning no longer enumerates other apps' data directories (under
+  `~/Library/Application Support`, `~/Library/Containers`,
+  `~/Library/Group Containers`) — macOS 15+'s "App Data" privacy gating
+  prompts on every such read (the Laravel Herd case); CLIs integrated into
+  host apps are therefore excluded, while normal CLI directories such as
+  `~/Library/pnpm` are unaffected.
+- Structured failure reasons and command error codes: engine state carries a
+  closed set of `fail_reason` codes (port in use / missing dependency /
+  command not found / path problems / permissions / crash-loop give-up …)
+  and command-layer errors carry machine codes — all interface copy renders
+  per interface language, eliminating mixed Chinese/English output under
+  the English UI; the HTTP/MCP agent channel stays plain-language.
+- Project detail and add/edit dialogs rebuilt per the detail-optimization /
+  add-edit-project prototypes: two-column detail cards (left: runtime /
+  config with inline command & note editing and a restart-policy dropdown /
+  activity timeline; right: access health & resources — probe band, 60s
+  charts, per-process memory, collapsible process tree; the timeline moved
+  to the left column rather than the prototype's full-width band), a
+  composite "running × reachable" status pill in the header, the access URL
+  promoted to the primary link, and a status-driven primary action button
+  (reachable → Open / unresponsive → Restart / stopped → Start); dialog
+  fields rearranged (path first + command shortcuts + access-mode segmented
+  control + a "More options" collapse + an environment-variable row editor
+  with masked sensitive values and whole-.env paste import).
+- Detail second pass: Info/Logs tabs and Reveal/edit moved into the TitleBar
+  (⋯ menu gains Reveal), the header action row keeps only object-level
+  actions (Stop before Restart); paths truncate mid-segment (~ abbreviation
+  + final project-name segment intact); Resources shows CPU/memory as
+  big-number rows with their own 60s charts (CPU with peak markers);
+  inline-editing unified (hand cursor, no edit icon, click value = edit);
+  the auto-restart dropdown gained an affordance; access mode gained a third
+  "No UI" tier (`no_ui` end to end: the engine neither learns nor probes
+  access URLs, cards and detail hide "Open"; auto tier keeps the
+  `url_auto` tracking semantics for learned URLs); inactive dialog input
+  backgrounds stepped down.
+- Detail third pass: value-row interaction language unified (copy / edit
+  share the same hover pill and trailing glyph; editable pill geometry =
+  input geometry with three-state text alignment); TitleBar tabs reuse
+  SegGroup (slider motion shared with all segmented controls); primary
+  action button icon-text spacing fixed ("Open" keeps the ExternalLink
+  icon — Globe collided with the settings language icon); "crash
+  auto-restart" simplified to "auto-restart"; also fixed a missing import
+  that silently blanked the log-filter SegGroup.
+- Full-surface UI audit (14 screens, light and dark, screenshot + DOM):
+  fixed dark-mode focused inputs rendering white (all `bg-white`/`#fff`
+  moved into the new `--nt-field-focus` token — a pure white field washes
+  near-white text invisible in dark mode; e2e gained a dark-semantics
+  contract to lock the regression); activity-card dates/times follow the
+  interface language (previously hardcoded zh-CN); the dialog "More
+  options" group wrongly expanded with no tags/vars; /alpha modifiers on
+  variable-based tokens (color-mix breaks macOS 13 compatibility) and
+  hardcoded rgba replaced with semantic variables; inline-edit borders
+  aligned to the 0.5px hairline spec; detail rows and card shells extracted
+  into `.drow`/`.dcard` component classes; unreferenced DetailLiveRail
+  removed; design docs (UI-RULES / AGENTS.md) synced with the new detail
+  model.
+- Value-row copy retired in favor of mouse text selection: the two hover
+  languages (editable pill vs one-click copy) could not be unified, so the
+  `CopyValue` component and trailing copy icons were removed; detail
+  surfaces (project / tool) enable `select-text` selection with a globally
+  unified subdued selection color; value-row hover now signals only
+  "editable" (command / note); the resources-panel "common commands" rows
+  keep click-to-select-copy as an explicit action. No separator line pressed
+  under card headers (matching the prototype's `.ch+.row` rule);
+  activity-card times switched to 24-hour format with a regression test
+  (the en locale's 12-hour PM suffix overflowed the 38px time column and
+  collided with the source badge).
+- Inline editing narrowed: **command inline-editing retired** (same policy
+  as path — a typo in a redefine field breaks startup, so it goes through
+  the dialog); quick edits are now note (click to edit) and auto-restart
+  (dropdown) only; the auto-restart and settings-terminal dropdowns use the
+  **System-Settings style** (shared `.nt-select`): borderless at rest,
+  twin arrows in a right-side gray pill, whole-control gray hover, system
+  menu on open with no blue focus ring; the environment-variable empty
+  state no longer offers an "add variable" link (value rows carry no
+  actions; editing goes through the card header into the dialog); the
+  access-health card's caption block drops to its own line and wraps
+  instead of truncating.
+- npx-cache-form tools gained an update action (`npx -y <pkg>@latest`
+  refreshes the cache; scanning picks up the newest cache directory) —
+  previously a new version could be detected but not updated; uninstall
+  stays unavailable (cache cleanup belongs to `npm cache clean`).
 
 [0.9.0]: https://github.com/getnoterm/noterm/releases/tag/v0.9.0

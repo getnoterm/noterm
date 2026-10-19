@@ -92,7 +92,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 约定与注意
 
-- 文档、注释、UI 文案默认使用中文；代码标识符用英文。
+- **语言策略（2026-10-19 起，开源就绪定案）**：代码注释、测试名（describe/it）、CHANGELOG、开发日志（eprintln）、面向 Agent 的接口文案（MCP 描述与 instructions、HTTP API 错误消息、引擎 Display 串）默认**英文**，且注释**只写约束与理由**——不写日期、裁定过程、"取代此前的 X"式叙事（决策历史归 AGENTS.md/CHANGELOG/git history）；UI 文案一律走 i18n 双语（zh 权威键集，en 缺键编译期报错；新增用户可见错误走错误码 + `errors.*` / `errorHints.*` 词典，禁止裸字符串直通界面）；面向中文用户的 `README.zh-CN.md` 与维护者工作文档（AGENTS.md / PRODUCT.md / docs/design/）保持中文；代码标识符与提交说明英文（既有纪律）。
 - 原型 HTML 依赖 CDN（tailwindcss cdn、Vue CDN），仅作设计参考，不可直接当生产代码。**要预览页面视觉效果时，直接在浏览器打开 `docs/design/noterm_prototype_vue_v4.html`**（用户指定的预览方式）。
 - 平台目标 MVP 仅 macOS（Windows/Linux 明确排除，社区相关 PR 不收）；涉及进程树杀灭、SIGTERM→等待→SIGKILL 优雅退出等引擎行为时注意 Darwin 特性。
 - **本地 HTTP API 安全面**（Phase 2）：仅绑定 127.0.0.1 不够，需校验 Origin/Referer 拒绝跨站请求；令牌只走自定义 header，禁止 URL 参数与 cookie。
