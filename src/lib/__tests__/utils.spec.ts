@@ -38,7 +38,7 @@ describe("formatDateTime", () => {
 
 describe("shortPath", () => {
   it("folds /Users/<name> to ~", () => {
-    expect(shortPath("/Users/wuguofeng/code/tailr")).toBe("~/code/tailr")
+    expect(shortPath("/Users/alice/code/tailr")).toBe("~/code/tailr")
   })
 
   it("returns as-is within budget", () => {
@@ -46,10 +46,10 @@ describe("shortPath", () => {
   })
 
   it("when overlong, drops segments from the front keeping the tail, with the …/ prefix", () => {
-    const long = "/Users/wuguofeng/workspace/code/lab/tencent-rtc/tencent-im-web-voice-demo"
+    const long = "/Users/alice/workspace/code/lab/acme-rtc/acme-im-web-voice-demo"
     const out = shortPath(long, 46)
     expect(out.startsWith("…/")).toBe(true)
-    expect(out.endsWith("tencent-im-web-voice-demo")).toBe(true)
+    expect(out.endsWith("acme-im-web-voice-demo")).toBe(true)
     expect(out.length).toBeLessThanOrEqual(46)
   })
 

@@ -60,7 +60,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 产品与设计的权威来源在仓库外的知识库，不在本仓库：
 
-- `/Users/wuguofeng/Documents/knowledges.localized/doc-vault/03_Personal/项目/NoTerm/NoTerm-产品文档.md` — 定位、用户、功能优先级（P0–P3）、MVP 范围、风险、待决策事项。涉及功能取舍时以此为准。
+- `~/workspace/hub/kb/03_Personal/项目/NoTerm/NoTerm-产品文档.md` — 定位、用户、功能优先级（P0–P3）、MVP 范围、风险、待决策事项。涉及功能取舍时以此为准。
 - 同目录 `NoTerm Design System.md` — 设计规范（2026-09-11 起内容已整体替换为 v5 DESIGN-SPEC，与仓库 `docs/design/v5/DESIGN-SPEC.md` 一致，仓库内版本为权威）。写任何界面前必须读。
 - 同目录 `NoTerm-开发规划.md` — 开发 Phase 规划与验收标准。
 - 本仓库 `docs/design/v5/`（DESIGN-SPEC.md + 两张参考页）— **v5 为当前有效设计规范**（macOS 原生工具质感 + 平铺布局/通条工具栏）；`docs/design/noterm_prototype_vue_v4.html` 为历史稿。
