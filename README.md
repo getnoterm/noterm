@@ -69,7 +69,7 @@ Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in S
 
 ## Install
 
-> NoTerm requires macOS 13+. Windows/Linux are not supported.
+> NoTerm requires macOS 13+. Windows/Linux support is planned for a future release.
 
 1. **Download** the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases) and open it.
 2. **Drag NoTerm into Applications.**

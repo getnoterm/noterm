@@ -69,7 +69,7 @@ MCP 服务器是瘦客户端：全部状态都在运行中的 NoTerm 应用里�
 
 ## 安装
 
-> NoTerm 要求 macOS 13+。不支持 Windows/Linux。
+> NoTerm 要求 macOS 13+。Windows/Linux 暂不支持，后续版本会适配。
 
 1. **下载**：从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg` 并打开。
 2. **把 NoTerm 拖入 Applications。**
