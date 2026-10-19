@@ -3,7 +3,7 @@
 [![CI](https://github.com/getnoterm/noterm/actions/workflows/ci.yml/badge.svg)](https://github.com/getnoterm/noterm/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/getnoterm/noterm)](https://github.com/getnoterm/noterm/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)](https://github.com/getnoterm/noterm/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 **No terminal, just run.** AI 编程时代的本地服务控制面板（macOS）。
 
@@ -154,4 +154,4 @@ docs/design/           # 内部 UI 原型与设计规范
 
 ## 许可证
 
-MIT。0.x 阶段仍可能调整。
+**MIT OR Apache-2.0** 双协议——二选一即可，全文见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。

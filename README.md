@@ -3,7 +3,7 @@
 [![CI](https://github.com/getnoterm/noterm/actions/workflows/ci.yml/badge.svg)](https://github.com/getnoterm/noterm/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/getnoterm/noterm)](https://github.com/getnoterm/noterm/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)](https://github.com/getnoterm/noterm/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 **No terminal, just run.** A local-service control panel for the AI-coding era (macOS).
 
@@ -158,4 +158,4 @@ Release notes and per-version changes live in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT. The license may still be revisited while the project is in 0.x.
+Dual-licensed under **MIT OR Apache-2.0** — pick whichever suits you; full texts in [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

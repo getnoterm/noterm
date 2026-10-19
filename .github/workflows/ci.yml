@@ -51,6 +51,34 @@ jobs:
             exit 1
           fi
 
+  # 协议门禁（2026-10-19 立，类比版本门禁的防漂移思路）：协议从"暂定 MIT"
+  # 定为 MIT OR Apache-2.0 双协议后，权威源是 workspace Cargo.toml 的 SPDX
+  # 表达式，仓库根必须同时存在 LICENSE-MIT / LICENSE-APACHE 两份全文，且
+  # SPDX 表达式里点名的协议一个都不能少。少文件/漏协议会让 crates.io 的
+  # 元数据与仓库实际条款对不上——与版本漂移同一类危害。
+  license-guard:
+    name: License consistency (SPDX expression + files)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract license expression (workspace Cargo.toml)
+        run: echo "SPDX=$(sed -n 's/^license = "\(.*\)"$/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+
+      - name: License files exist for every SPDX id
+        run: |
+          MISSING=""
+          for f in LICENSE-MIT LICENSE-APACHE; do
+            [ -f "$f" ] || MISSING="$MISSING $f"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::workspace Cargo.toml 声明 SPDX '$SPDX'，但仓库缺少协议全文文件：$MISSING"
+            exit 1
+          fi
+
+      - name: SPDX ids and license files agree (both directions)
+        run: sh scripts/check-license.sh
+
   web:
     name: Web (lint · unit · build · e2e)
     runs-on: macos-latest

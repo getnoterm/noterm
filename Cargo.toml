@@ -10,7 +10,12 @@ members = ["src-tauri", "crates/noterm-engine", "crates/noterm-server", "crates/
 # 防复发：tag 领先版本号 = 自动更新检测到却升不了的幽灵源）
 version = "0.9.3"
 edition = "2024"
-license = "MIT"
+# 双协议（2026-10-19 定，取代此前的"暂定 MIT"）：MIT 保最大采用度，
+# Apache-2.0 补专利授权与专利反制条款——NoTerm 有本地 HTTP API / MCP /
+# 代理设置这类可能进企业采购清单的能力，专利是法务必问项。双协议让用户
+# 自选，你不承担解释成本。SPDX 表达式，crates.io 原生支持；落地文件见
+# LICENSE-MIT / LICENSE-APACHE，CI license-guard 门禁强制两者不漂移。
+license = "MIT OR Apache-2.0"
 authors = ["NoTerm Contributors"]
 
 [workspace.dependencies]

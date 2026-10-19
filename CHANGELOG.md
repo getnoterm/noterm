@@ -3,6 +3,16 @@
 本文件记录 NoTerm 的对外可见变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- **开源协议定案：MIT OR Apache-2.0 双协议**（取代此前的"暂定 MIT"）。MIT 保留最大采用度，
+  Apache-2.0 补上专利授权与专利反制条款——本应用有本地 HTTP API、MCP server 与代理设置等
+  可能进入企业采购清单的能力，专利归属是法务必问项。双协议让使用者自选，维护者不承担解释
+  成本。全文见 `LICENSE-MIT` / `LICENSE-APACHE`；`scripts/check-license.sh` 与 CI 的
+  `license-guard` 门禁强制 SPDX 表达式与协议文件双向不漂移。
+
 ## [0.9.3] — 2026-10-19
 
 ### 变更

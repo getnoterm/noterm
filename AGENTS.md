@@ -15,7 +15,7 @@ NoTerm（noterm.run）是面向 AI 编程时代的**本地服务控制面板**�
 - **Rust crate 默认项**（可按需调整）：axum（本地 HTTP/WS）、rmcp（MCP SDK）、tokio::process（进程）。
 - **Tailwind v4 注意**：设计 token 在 `src/style.css` 的 `@theme`（app-bg / card-bg / ink / status-* / ease-smooth）；设计系统文档与原型按 v3 写法，参考时注意换算；shadcn-vue 组件未适配 v4 的直接按设计规范手写。
 - 引擎层通过 Tauri command/event 与前端通信；前端状态用 Pinia 管理（`src/stores/`）。
-- 开源协议**暂定 MIT，后续可能调整**——涉及发布、README 版权声明时不要把协议当作不可逆事实。
+- 开源协议**已定案 MIT OR Apache-2.0 双协议**（2026-10-19，取代此前的"暂定 MIT"）：MIT 保最大采用度，Apache-2.0 补专利授权与专利反制条款（NoTerm 的本地 API / MCP / 代理设置可能进企业采购清单，专利是法务必问项）。权威源是 workspace `Cargo.toml` 的 SPDX 表达式，全文见 `LICENSE-MIT` / `LICENSE-APACHE`，`scripts/check-license.sh` + CI `license-guard` 门禁强制三者不漂移（改协议要同步改这三处）；README 徽章与 License 段也要跟着改。**加 SPDX 版权头时两个协议都可以声明**（双协议项目的通行写法）。
 - 分发签名**现阶段裁定 ad-hoc（2026-09-20）**：不加 Apple Developer 账号、不签名公证；用户放行说明已写进 README Install 段。将来用户量需要时再上 Developer ID + 公证（维护者本机钥匙串 + 环境变量公证，参考 anywhere-labs/dsh-desktop 的 release-mac 模式），不要提前引入证书配置。
 
 ## 开发命令
