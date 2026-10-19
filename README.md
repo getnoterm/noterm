@@ -9,9 +9,14 @@
 
 English | [简体中文](README.zh-CN.md)
 
-AI agents start local servers all day — dev servers, tunnels, workers — and those services are invisible to humans. NoTerm gives you (and your agents) a single, shared source of truth for **whether a local service is alive and how to open it**.
+AI agents start local servers all day — dev servers, tunnels, workers — and those services are invisible to humans. NoTerm gives you (and your agents) a single, shared source of truth for **whether a local service is alive and how to open it**. It is not a terminal replacement, and not a server-ops tool. It watches the services on *your* machine.
 
-It is not a terminal replacement, and not a server-ops tool. It watches the services on *your* machine.
+It is **agent-first**: an MCP server lets Claude Code, Codex and other agents see and drive everything you see — see [MCP integration](#mcp-integration-for-ai-agents).
+
+| If you know… | NoTerm is… |
+|---|---|
+| htop / Activity Monitor | …built around "is it alive and how do I open it", not process tables |
+| Docker Desktop | …for *every* local service your agents start, not just containers — and agents can act on it (11 MCP tools) |
 
 ![NoTerm — project gallery](docs/assets/screenshot-gallery.png)
 
@@ -19,8 +24,8 @@ It is not a terminal replacement, and not a server-ops tool. It watches the serv
 
 - **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
 - **CLI tool manager** — scans installed CLI tools across npm / Homebrew / cargo / pipx / go / standalone installs, shows versions and update availability, updates or uninstalls in one click. Tools without a registry can be tracked by their git repo or custom check/update commands. Recognizes ~20 known coding agents (Claude Code, Codex, Gemini CLI, opencode…) with login-state and MCP-mount introspection, attributes installs ("installed by Codex"), and cross-indexes which projects use which tools.
-- **Live health check** — the detail page watches each service in real time: HTTP probe of the access URL (status code, latency, recent history), a CPU intensity strip with window peak, process-tree memory, and per-process CPU/memory breakdown.
-- **Activity timeline** — every action is attributed to its actor (GUI / API / MCP / system): starts, stops, restarts, crashes, auto-learned URLs, adopted processes. Who did what, at a glance.
+- **Live health check** — the detail page watches each service in real time: HTTP probe of the access URL (status code, latency, recent history), a CPU load strip with its 2-minute peak, process-tree memory, and per-process CPU/memory breakdown.
+- **Activity timeline** — every action is attributed to its actor (GUI / API / MCP / system): starts, stops, restarts, crashes, auto-learned URLs, adopted processes (running servers NoTerm found on disk and took over). Who did what, at a glance.
 - **Start, stop, restart** — from the card, the detail page, the menu bar tray, or batch start/stop-all.
 - **Automatic URL detection** — NoTerm reads service logs to learn the URL (and falls back to port probing); URLs you set by hand are never overwritten.
 - **Crash auto-restart** — opt-in per project: never / on failure / always, with backoff and a circuit breaker after repeated crashes.
@@ -53,7 +58,7 @@ claude mcp add noterm -- /path/to/noterm-mcp
 command = "/path/to/noterm-mcp"
 ```
 
-**ZCode / Cursor (`mcp.json`)**
+**Cursor / ZCode / any MCP client (`mcp.json`)**
 
 ```json
 {
@@ -135,6 +140,14 @@ docs/design/           # UI prototypes (docs/design/v5/ is the current spec)
 ```
 
 One engine instance inside the app owns all state; the HTTP API and the UI are views over the same source of truth.
+
+## Contributing & feedback
+
+Issues are welcome — bug reports that include the activity-timeline entry (or a screenshot of the CLI tool row) are the fastest to reproduce. See [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup and PR checklist. Security vulnerabilities: see [SECURITY.md](SECURITY.md) — please don't open public issues for them.
+
+## Changelog
+
+Release notes and per-version changes live in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

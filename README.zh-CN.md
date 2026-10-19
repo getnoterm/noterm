@@ -9,7 +9,14 @@
 
 [English](README.md) | 简体中文
 
-AI Agent 每天都在启动本地服务——dev server、隧道、worker——但人对它们一无所知。NoTerm 给你（和你的 Agent）一个唯一的事实来源：**这个本地服务还活着吗、怎么访问它**。
+AI Agent 每天都在启动本地服务——dev server、隧道、worker——但人对它们一无所知。NoTerm 给你（和你的 Agent）一个唯一的事实来源：**这个本地服务还活着吗、怎么访问它**。它不是终端替代品，也不是服务器运维工具，它看护的是*你这台机器上*的服务。
+
+它是 **Agent 优先**的：内置 MCP 服务器，让 Claude Code、Codex 等 Agent 看到并操作你所看到的一切——见 [MCP 接入](#mcp-接入for-ai-agents)。
+
+| 如果你熟悉… | NoTerm 是… |
+|---|---|
+| htop / 活动监视器 | …围绕「还活着吗、怎么访问」构建，而不是进程表 |
+| Docker Desktop | …面向 Agent 启动的*所有*本地服务，不止容器——而且 Agent 可以直接操作（11 个 MCP 工具） |
 
 它不是终端替代品，也不是服务器运维工具。它只看护*你这台机器*上的服务。
 
@@ -19,8 +26,8 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 
 - **人话状态**——每个项目一张卡片，用大白话描述状态（运行中 / 启动中 / 已停止 / 无法启动），附端口、路径与运行时长。详情一步可达，但绝不逼你看。
 - **CLI 工具管理**——扫描本机 npm / Homebrew / cargo / pipx / go / 独立安装的命令行工具，呈现版本与可更新状态，一键更新 / 卸载；无注册表的工具可绑定 git 仓库或自定义检查 / 升级命令跟踪版本。内置约 20 个编程 Agent 名录（Claude Code、Codex、Gemini CLI、opencode…）自动识别，支持登录态与 MCP 挂载探测、安装归因（"Codex 装的"）与项目↔工具互相索引。
-- **实时体检**——详情页实时看护每个服务：访问入口 HTTP 探活（状态码、延迟、近期历史条带）、CPU 强度条带与窗口峰值、进程树内存、逐进程 CPU/内存明细。
-- **动态时间线**——每个操作都归因到操作者（GUI / API / MCP / 系统）：启动、停止、重启、崩溃、自动识别的访问入口、接管的进程。谁在什么时候做了什么，一眼可见。
+- **实时体检**——详情页实时看护每个服务：访问入口 HTTP 探活（状态码、延迟、近期历史条带）、CPU 负载条带与 2 分钟峰值、进程树内存、逐进程 CPU/内存明细。
+- **动态时间线**——每个操作都归因到操作者（GUI / API / MCP / 系统）：启动、停止、重启、崩溃、自动识别的访问入口、接管的进程（NoTerm 在磁盘上发现已在运行的服务并收编看护）。谁在什么时候做了什么，一眼可见。
 - **启动、停止、重启**——卡片上、详情页、菜单栏托盘，或批量启停。
 - **访问入口自动识别**——从服务日志里学习 URL（兜底扫监听端口）；手动填写的入口永不被覆盖。
 - **崩溃自动重启**——按项目可选：不重启 / 仅失败时 / 总是，带退避与连崩熔断。
@@ -53,7 +60,7 @@ claude mcp add noterm -- /path/to/noterm-mcp
 command = "/path/to/noterm-mcp"
 ```
 
-**ZCode / Cursor（`mcp.json`）**
+**Cursor / ZCode / 任意 MCP 客户端（`mcp.json`）**
 
 ```json
 {
@@ -114,6 +121,11 @@ pnpm test:web         # 前端冒烟测试（vitest）
 NOTERM_SEED_DEMO=1 pnpm tauri:dev   # 注入演示项目并自启
 ```
 
+可选环境变量：
+
+- `NOTERM_GITHUB_TOKEN` — CLI 工具域名（git 托管工具）用的 GitHub 个人访问令牌。把未认证的 GitHub API 配额（60 次/时，由版本检查与发布摘要共享）提升到 5,000 次/时；追踪较多 git 托管工具时有用。公开仓库无需任何 scope。
+- `NOTERM_API_PORT` — 覆盖本地 API 端口（默认 `19858`）。
+
 ## 架构
 
 ```
@@ -126,6 +138,14 @@ docs/design/           # UI 原型（docs/design/v5/ 为当前有效规范）
 ```
 
 应用内的唯一 Engine 实例持有全部状态；HTTP API 与 UI 都是同一事实来源的视图。
+
+## 参与贡献与反馈
+
+欢迎提 issue——附上动态时间线条目（或 CLI 工具行的截图）的缺陷报告最快能复现。开发环境与 PR 清单见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全漏洞请看 [SECURITY.md](SECURITY.md)——请不要为漏洞开公开 issue。
+
+## 变更日志
+
+各版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 
