@@ -130,7 +130,7 @@ async fn auth_middleware(
             return err(
                 StatusCode::FORBIDDEN,
                 "cross_site_origin",
-                format!("非预期来源: {value}"),
+                format!("unexpected origin: {value}"),
             );
         }
     }
@@ -142,7 +142,7 @@ async fn auth_middleware(
         _ => err(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            format!("缺少或错误的 {TOKEN_HEADER} header"),
+            format!("missing or invalid {TOKEN_HEADER} header"),
         ),
     }
 }
@@ -197,7 +197,7 @@ async fn get_project(State(state): State<ApiState>, Path(id): Path<String>) -> R
         None => err(
             StatusCode::NOT_FOUND,
             "not_found",
-            format!("项目不存在: {id}"),
+            format!("project not found: {id}"),
         ),
     }
 }
@@ -504,11 +504,15 @@ async fn cli_report_install(
     impl FieldError {
         fn response(self) -> Response {
             match self {
-                Self::Empty => err(StatusCode::BAD_REQUEST, "invalid_input", "name 不能为空"),
+                Self::Empty => err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "name must not be empty",
+                ),
                 Self::TooLong => err(
                     StatusCode::BAD_REQUEST,
                     "invalid_input",
-                    "字段过长（≤256 字符）",
+                    "field too long (max 256 characters)",
                 ),
             }
         }
@@ -711,5 +715,5 @@ pub async fn serve(router: Router, port: u16) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router)
         .await
-        .map_err(|e| std::io::Error::other(format!("HTTP 服务异常退出: {e}")))
+        .map_err(|e| std::io::Error::other(format!("HTTP server exited with error: {e}")))
 }

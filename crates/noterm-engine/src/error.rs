@@ -4,35 +4,35 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
-    #[error("项目不存在: {0}")]
+    #[error("project not found: {0}")]
     NotFound(String),
 
     /// 调用方自带 id 新增时撞上已有项目（HTTP 层映射 409，区别于 NotFound 的 404）
-    #[error("项目 id 已存在: {0}")]
+    #[error("project id already exists: {0}")]
     IdExists(String),
 
-    #[error("服务已在运行")]
+    #[error("service is already running")]
     AlreadyRunning,
 
-    #[error("服务未在运行")]
+    #[error("service is not running")]
     NotRunning,
 
-    #[error("服务正在启动中，请稍候")]
+    #[error("service is starting, please wait")]
     Starting,
 
-    #[error("启动失败: {0}")]
+    #[error("failed to start: {0}")]
     Spawn(String),
 
-    #[error("IO 错误: {0}")]
+    #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("配置解析错误: {0}")]
+    #[error("config parse error: {0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl EngineError {
-    /// 机器错误码（封闭集合）：GUI 命令层据此让前端本地化文案；Display 的
-    /// 中文串仅供日志与 HTTP/MCP（Agent 人话口径）使用，不受界面语言影响
+    /// 机器错误码（封闭集合）：GUI 命令层据此让前端本地化文案；Display
+    /// 英文串供日志与 HTTP/MCP（Agent 口径）使用，不受界面语言影响
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotFound(_) => "project_not_found",

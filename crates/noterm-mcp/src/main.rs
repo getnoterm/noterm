@@ -24,13 +24,12 @@ use serde_json::{Value, json};
 const DEFAULT_PORT: u16 = 19858;
 
 /// GUI 未运行 / API 不可达时的统一提示（Phase 2 决策 (a)）
-const NO_TERM_HINT: &str = "无法连接 NoTerm 本地服务：请先打开 NoTerm 应用";
+const NO_TERM_HINT: &str = "Cannot reach the NoTerm local service: open the NoTerm app first";
 
 /// 请求超时提示：连接是通的（应用在跑），但操作慢于 15s 客户端上限
 /// （stop 的 4s 宽限 + 5s 终态等待、restart 再加 spawn，慢机可逼近）。
 /// 与连接失败分开，避免误导 Agent 去查一个明明开着的应用
-const TIMEOUT_HINT: &str =
-    "NoTerm 已连接但请求超时：操作仍在进行，请稍后重试或用 noterm_list 查询状态";
+const TIMEOUT_HINT: &str = "NoTerm is connected but the request timed out: the operation may still be in progress — retry shortly or check state with noterm_list";
 
 #[derive(Debug, Clone)]
 struct ApiClient {
@@ -107,13 +106,13 @@ impl ApiClient {
         let value: Value = response
             .json()
             .await
-            .map_err(|e| format!("响应解析失败: {e}"))?;
+            .map_err(|e| format!("failed to parse response: {e}"))?;
         if value["ok"] == json!(true) {
             Ok(value["data"].clone())
         } else {
             Err(value["error"]["message"]
                 .as_str()
-                .unwrap_or("未知错误")
+                .unwrap_or("unknown error")
                 .to_string())
         }
     }
@@ -223,15 +222,17 @@ struct CliReportParams {
 
 #[tool_router]
 impl NoTermMcp {
-    #[tool(description = "列出 NoTerm 管理的全部本地服务项目及实时状态")]
+    #[tool(description = "List all local service projects managed by NoTerm with live status")]
     async fn noterm_list(&self) -> String {
         render(self.api.get("/api/projects").await)
     }
 
-    #[tool(description = "创建（注册）一个新的本地服务项目，返回新项目 id")]
+    #[tool(
+        description = "Create (register) a new local service project; returns the new project id"
+    )]
     async fn noterm_create(&self, Parameters(p): Parameters<CreateParams>) -> String {
         if p.name.trim().is_empty() {
-            return render(Err("项目名称不能为空".into()));
+            return render(Err("project name must not be empty".into()));
         }
         let mut config = json!({
             "id": "",
@@ -262,11 +263,11 @@ impl NoTermMcp {
     }
 
     #[tool(
-        description = "修改项目配置：只传需要修改的字段，其余保持原值；运行中的服务下次启动生效"
+        description = "Update a project config: pass only the fields to change, others keep their current values; a running service picks them up on next start"
     )]
     async fn noterm_update(&self, Parameters(p): Parameters<UpdateParams>) -> String {
         if p.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            return render(Err("项目名称不能为空".into()));
+            return render(Err("project name must not be empty".into()));
         }
         // 以当前配置为底版合并，防止只传单字段时把其余字段清空
         let mut config = match self.api.get(&format!("/api/projects/{}", p.id)).await {
@@ -304,27 +305,33 @@ impl NoTermMcp {
         )
     }
 
-    #[tool(description = "启动指定的本地服务项目")]
+    #[tool(description = "Start the specified local service project")]
     async fn noterm_start(&self, Parameters(IdParams { id }): Parameters<IdParams>) -> String {
         render(self.api.post(&format!("/api/projects/{id}/start")).await)
     }
 
-    #[tool(description = "停止指定的本地服务项目（先优雅退出，超时强杀）")]
+    #[tool(
+        description = "Stop the specified local service project (graceful quit first, force-kill on timeout)"
+    )]
     async fn noterm_stop(&self, Parameters(IdParams { id }): Parameters<IdParams>) -> String {
         render(self.api.post(&format!("/api/projects/{id}/stop")).await)
     }
 
-    #[tool(description = "重启指定的本地服务项目（未运行时等效于启动）")]
+    #[tool(
+        description = "Restart the specified local service project (equivalent to start when not running)"
+    )]
     async fn noterm_restart(&self, Parameters(IdParams { id }): Parameters<IdParams>) -> String {
         render(self.api.post(&format!("/api/projects/{id}/restart")).await)
     }
 
-    #[tool(description = "查询单个项目的详情：状态 / pid / 端口 / 路径 / 启动命令 / 访问入口")]
+    #[tool(
+        description = "Get one project's details: status / pid / port / path / start command / access URL"
+    )]
     async fn noterm_status(&self, Parameters(IdParams { id }): Parameters<IdParams>) -> String {
         render(self.api.get(&format!("/api/projects/{id}")).await)
     }
 
-    #[tool(description = "拉取项目最近的日志输出")]
+    #[tool(description = "Fetch the project's recent log output")]
     async fn noterm_logs(
         &self,
         Parameters(LogsParams { id, n }): Parameters<LogsParams>,
@@ -341,13 +348,15 @@ impl NoTermMcp {
         )
     }
 
-    #[tool(description = "获取项目的访问入口 URL（未配置时返回手动填写指引）")]
+    #[tool(
+        description = "Get the project's access URL (returns manual-setup guidance when unconfigured)"
+    )]
     async fn noterm_url(&self, Parameters(IdParams { id }): Parameters<IdParams>) -> String {
         match self.api.get(&format!("/api/projects/{id}")).await {
             Ok(snapshot) => match snapshot["config"]["url"].as_str() {
                 Some(url) => url.to_string(),
                 None => {
-                    "该项目未配置访问入口：请在 NoTerm 详情页「编辑配置」中填写一次".to_string()
+                    "This project has no access URL configured: fill it in once via Edit Config on the NoTerm detail page".to_string()
                 }
             },
             Err(e) => render(Err(e)),
@@ -355,21 +364,21 @@ impl NoTermMcp {
     }
 
     #[tool(
-        description = "列出本机已安装的 CLI 工具清单（名称/来源/版本/最新版/安装归因）。安装新 CLI 前先调用此工具查询，避免重复安装"
+        description = "List installed CLI tools on this machine (name/source/version/latest/attribution). Call this before installing any new CLI to avoid duplicates"
     )]
     async fn noterm_cli_list(&self) -> String {
         render(self.api.get("/api/cli").await)
     }
 
     #[tool(
-        description = "安装 CLI 工具后调用此工具上报安装记录（让用户在 NoTerm 里看到是谁装的）。只上报工具名与版本，不要上报命令原文或环境信息"
+        description = "Report an install record after installing a CLI tool (so the user can see who installed it in NoTerm). Report only the tool name and version — never the raw command or environment info"
     )]
     async fn noterm_cli_report_install(
         &self,
         Parameters(p): Parameters<CliReportParams>,
     ) -> String {
         if p.name.trim().is_empty() {
-            return render(Err("name 不能为空".into()));
+            return render(Err("name must not be empty".into()));
         }
         let mut body = json!({
             "name": p.name.trim(),
@@ -407,7 +416,7 @@ impl NoTermMcp {
 // 静默失效（instructions 至今没发出去过即此因）。
 #[tool_handler(
     name = "noterm",
-    instructions = "NoTerm：管理用户本机的开发服务与 CLI 工具清单。项目管理：先调 noterm_list 获取项目 id；修改项目只需传要改的字段。CLI 工具：安装新 CLI 前先调 noterm_cli_list 避免重复安装，装完调 noterm_cli_report_install 上报安装记录（让用户看到是谁装的）。若所有工具都报无法连接，请提示用户先打开 NoTerm 桌面应用。"
+    instructions = "NoTerm manages the user's local dev services and CLI tool inventory. Projects: call noterm_list first to get project ids; updates only need the changed fields. CLI tools: call noterm_cli_list before installing anything new to avoid duplicates, and call noterm_cli_report_install after installing so the user can see who did it. If every tool reports a connection failure, ask the user to open the NoTerm desktop app first."
 )]
 impl ServerHandler for NoTermMcp {}
 

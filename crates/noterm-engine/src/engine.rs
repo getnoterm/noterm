@@ -657,13 +657,13 @@ impl Engine {
         self: Arc<Self>,
         key: &str,
         action: crate::cli::action::CliAction,
-    ) -> Result<(), String> {
+    ) -> Result<(), CliRunError> {
         let tool = {
             let tools = self.cli.tools_snapshot();
             tools
                 .get(key)
                 .cloned()
-                .ok_or_else(|| "工具不存在，可能已被卸载".to_string())?
+                .ok_or_else(|| CliRunError::bare("tool_not_found"))?
         };
         if action == crate::cli::action::CliAction::Remove {
             return self.run_cli_remove(key, &tool).await;
@@ -672,37 +672,26 @@ impl Engine {
         // 清单保留为缺失态）——没装无可更新/卸载，人话拒绝且不进场（不登记
         // 动作、不起子进程）。前端隐藏动作按钮是主路径，这里是兜底防线。
         if tool.cli_missing {
-            let verb = if action == crate::cli::action::CliAction::Uninstall {
-                "卸载"
+            let code = if action == crate::cli::action::CliAction::Uninstall {
+                "missing_tool_uninstall"
             } else {
-                "更新"
+                "missing_tool_update"
             };
-            return Err(format!(
-                "{} 的程序已不在本机，无法{}；重新安装后此条目会自动恢复",
-                tool.name, verb
-            ));
+            return Err(CliRunError::with_detail(code, tool.name.clone()));
         }
         let pkg = tool
             .package
             .as_deref()
-            .ok_or_else(|| "该工具没有包语义（独立二进制），请手动处理".to_string())?;
+            .ok_or_else(|| CliRunError::bare("no_package_semantics"))?;
         let cmd = crate::cli::action::action_command(tool.source, pkg, action, tool.cask)
             .ok_or_else(|| {
-                format!(
-                    "{} 来源暂不支持{}",
-                    tool.source.tag(),
-                    if action == crate::cli::action::CliAction::Uninstall {
-                        "卸载"
-                    } else {
-                        "更新"
-                    }
-                )
+                CliRunError::with_detail("source_action_unsupported", tool.source.tag().to_string())
             })?;
 
         // per-key 防重入保持在请求时刻（insert_if_absent）：排队等待发生在
         // 队内，不在入口——放宽会造成双击重入
         if !self.cli.active_actions.insert_if_absent(key, action) {
-            return Err("该工具已有动作在执行".into());
+            return Err(CliRunError::bare("action_in_progress"));
         }
         self.cli.bump_event();
 
@@ -751,7 +740,7 @@ impl Engine {
         kind: &str,
         cmd: &crate::cli::action::ActionCommand,
         timeout_secs: u64,
-    ) -> (String, Result<(), String>) {
+    ) -> (String, Result<(), CliRunError>) {
         // 同源串行队列：同族动作在此排队等槽（None = 不入队的来源，直通）。
         // permit 持有到函数返回（end_action_log 之后）自然释放——即时回填
         // 与全量重扫在队外收尾，不占着槽让下一个动作等一轮全量扫描
@@ -786,22 +775,19 @@ impl Engine {
         self: Arc<Self>,
         key: &str,
         tool: &crate::cli::CliTool,
-    ) -> Result<(), String> {
+    ) -> Result<(), CliRunError> {
         if !crate::cli::action::removable_standalone(tool) {
-            return Err(
-                "仅独立安装/未知来源且无包管理器记录的工具支持删除；包管理器安装的请用「卸载」"
-                    .to_string(),
-            );
+            return Err(CliRunError::bare("remove_not_allowed"));
         }
         let cmd = crate::cli::action::trash_command(&tool.path)
-            .ok_or_else(|| "该工具没有可删除的可执行文件路径".to_string())?;
+            .ok_or_else(|| CliRunError::bare("remove_no_path"))?;
 
         if !self
             .cli
             .active_actions
             .insert_if_absent(key, crate::cli::action::CliAction::Remove)
         {
-            return Err("该工具已有动作在执行".into());
+            return Err(CliRunError::bare("action_in_progress"));
         }
         self.cli.bump_event();
 
@@ -816,7 +802,11 @@ impl Engine {
             cli.append_action_log(&sink_key, &String::from_utf8_lossy(&bytes));
         })
         .await
-        .map_err(|e| format!("移到废纸篓失败（Finder 可能正忙，可稍后重试）：{e}"));
+        .map_err(|e| CliRunError {
+            code: "trash_failed",
+            detail: e.detail,
+            hint: e.hint,
+        });
         self.cli.end_action_log(key, result.is_ok());
         self.cli.active_actions.remove(key);
         // 动作登记清了必须有事件兜底：重扫无变化时不 bump，spinner 会挂
@@ -861,25 +851,23 @@ impl Engine {
     ///（防护同版本探测；不进扫描——只在用户真正打开详情时花这一次子进程）。
     /// 结果缓存进工具条目（Some(空) 也落盘：拉过没内容就不再重试），
     /// 事件回流后卡片出现。
-    pub async fn run_cli_help(self: Arc<Self>, key: &str) -> Result<String, String> {
+    pub async fn run_cli_help(self: Arc<Self>, key: &str) -> Result<String, CliRunError> {
         let tool = {
             let tools = self.cli.tools_snapshot();
             tools
                 .get(key)
                 .cloned()
-                .ok_or_else(|| "工具不存在，可能已被卸载".to_string())?
+                .ok_or_else(|| CliRunError::bare("tool_not_found"))?
         };
         if tool.path.is_empty() {
-            return Err("该工具没有可执行文件路径".to_string());
+            return Err(CliRunError::bare("tool_no_binary"));
         }
         let path_env = crate::shellenv::shell_path().await;
         // 手册全文直供（不解析不缓存，owner 2026-09-27 裁定）：每次打开都
         // 实时跑三通道（--help → -h → help），原文即真相
         crate::cli::scan::capture_help(&tool.path, &path_env, 3)
             .await
-            .ok_or_else(|| {
-                "无法获取帮助输出（工具可能不支持 --help，或启动了交互界面）".to_string()
-            })
+            .ok_or_else(|| CliRunError::bare("help_unavailable"))
     }
 
     /// 执行人工层自定义命令（二期）——**仅 GUI 入口**。check：跑用户配置的
@@ -891,11 +879,11 @@ impl Engine {
         self: Arc<Self>,
         key: &str,
         check: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, CliRunError> {
         let cmd = self
             .cli
             .user_command_for(key, check)
-            .ok_or_else(|| "未配置该命令".to_string())?;
+            .ok_or_else(|| CliRunError::bare("user_command_not_configured"))?;
         let is_update = !check;
         if is_update
             && !self
@@ -903,7 +891,7 @@ impl Engine {
                 .active_actions
                 .insert_if_absent(key, crate::cli::action::CliAction::Update)
         {
-            return Err("该工具已有动作在执行".into());
+            return Err(CliRunError::bare("action_in_progress"));
         }
         if is_update {
             self.cli.bump_event();
@@ -953,11 +941,8 @@ impl Engine {
                     self.run_cli_scan().await;
                 }
                 let first = output.lines().next().unwrap_or("").trim();
-                Ok(if first.is_empty() {
-                    "（无输出）".to_string()
-                } else {
-                    first.chars().take(120).collect()
-                })
+                // Empty output stays empty — the caller localizes the empty case
+                Ok(first.chars().take(120).collect())
             }
             Err(e) => Err(e),
         }
@@ -970,7 +955,7 @@ impl Engine {
         path_env: &str,
         timeout_secs: u64,
         on_chunk: impl FnMut(Vec<u8>) + Send,
-    ) -> Result<String, String> {
+    ) -> Result<String, CliRunError> {
         let mut proc = tokio::process::Command::new("/bin/sh");
         proc.arg("-c").arg(cmd).env("PATH", path_env);
         // 代理环境注入（0.9.2 评审补）：用户自定义的 check/update 命令走
@@ -982,12 +967,17 @@ impl Engine {
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
-                return Err(format!(
-                    "命令执行超时（{}）：{cmd}",
-                    humanize_timeout_secs(timeout_secs)
+                return Err(CliRunError::with_detail(
+                    "command_timeout",
+                    format!("sh ({timeout_secs}s)"),
                 ));
             }
-            crate::cli::scan::ChildRun::SpawnFailed(e) => return Err(format!("无法执行命令：{e}")),
+            crate::cli::scan::ChildRun::SpawnFailed(e) => {
+                return Err(CliRunError::with_detail(
+                    "command_spawn_failed",
+                    e.to_string(),
+                ));
+            }
         };
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1001,23 +991,20 @@ impl Engine {
         }
         if !out.success {
             let tail: String = text.lines().rev().take(5).collect::<Vec<_>>().join("\n");
-            let mut msg = format!(
-                "命令退出码 {}{}",
-                out.code.unwrap_or(-1),
-                if tail.is_empty() {
-                    String::new()
-                } else {
-                    format!("：\n{tail}")
-                }
-            );
-            // 人话化病因（2026-10-05 opencode 排查催生）：升级/检查命令的
-            // 报错常是网络层问题（GitHub 限流/DNS 污染），原样 tail 对普通
-            // 用户是天书——识别常见形状补一句可行动的提示
-            if let Some(hint) = network_failure_hint(&text) {
-                msg.push_str("\n—— 可能原因：");
-                msg.push_str(hint);
+            // Check/upgrade failures are usually network-layer problems (rate
+            // limits / DNS pollution); recognize the shapes and attach a
+            // hint code for the frontend to localize.
+            let hint = network_failure_hint(&text);
+            let mut detail = format!("exit code {}", out.code.unwrap_or(-1));
+            if !tail.is_empty() {
+                detail.push('\n');
+                detail.push_str(&tail);
             }
-            return Err(msg);
+            return Err(CliRunError {
+                code: "command_exit_code",
+                detail,
+                hint,
+            });
         }
         Ok(text)
     }
@@ -1032,7 +1019,7 @@ impl Engine {
         timeout_secs: u64,
         inject_proxy: bool,
         on_chunk: impl FnMut(Vec<u8>) + Send,
-    ) -> Result<(), String> {
+    ) -> Result<(), CliRunError> {
         let mut proc = tokio::process::Command::new(&cmd.program);
         proc.args(&cmd.args).env("PATH", path_env);
         // 代理环境注入（0.9.2）：npm/brew/cargo 只认环境变量，GUI 干净环境
@@ -1048,14 +1035,16 @@ impl Engine {
         let out = match crate::cli::scan::run_child_streaming(proc, timeout_secs, on_chunk).await {
             crate::cli::scan::ChildRun::Done(out) => out,
             crate::cli::scan::ChildRun::Timeout => {
-                return Err(format!(
-                    "{} 执行超时（{}）",
-                    cmd.program,
-                    humanize_timeout_secs(timeout_secs)
+                return Err(CliRunError::with_detail(
+                    "command_timeout",
+                    format!("{} ({timeout_secs}s)", cmd.program),
                 ));
             }
             crate::cli::scan::ChildRun::SpawnFailed(e) => {
-                return Err(format!("无法启动 {}：{e}", cmd.program));
+                return Err(CliRunError::with_detail(
+                    "command_spawn_failed",
+                    format!("{}: {e}", cmd.program),
+                ));
             }
         };
         if out.success {
@@ -1063,23 +1052,19 @@ impl Engine {
         }
         let tail = String::from_utf8_lossy(&out.stderr);
         let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join("\n");
-        let mut msg = format!(
-            "{} 退出码 {}{}",
-            cmd.program,
-            out.code.unwrap_or(-1),
-            if tail.is_empty() {
-                String::new()
-            } else {
-                format!("：\n{tail}")
-            }
-        );
-        // 同 spawn_shell_command：包管理器动作同样会撞网络墙（registry/
-        // GitHub 拉取失败），补人话病因
-        if let Some(hint) = network_failure_hint(&tail) {
-            msg.push_str("\n—— 可能原因：");
-            msg.push_str(hint);
+        // Same as spawn_shell_command: package-manager actions hit the same
+        // network walls (registry / GitHub fetch failures) — attach a hint code.
+        let hint = network_failure_hint(&tail);
+        let mut detail = format!("{}: exit code {}", cmd.program, out.code.unwrap_or(-1));
+        if !tail.is_empty() {
+            detail.push('\n');
+            detail.push_str(&tail);
         }
-        Err(msg)
+        Err(CliRunError {
+            code: "command_exit_code",
+            detail,
+            hint,
+        })
     }
 
     // ---------- 配置管理 ----------
@@ -1937,52 +1922,66 @@ fn short_detail(s: &str) -> String {
     s.chars().take(160).collect()
 }
 
-/// 超时秒数的人话表述（P2-5①）：整分钟用分钟（180 → "3 分钟"——超时参数
-/// 化后文案一度回退成"180 秒"），不足/非整分钟保留秒。两处超时报错
-/// （spawn_shell_command / spawn_cli_action）共用，改措辞只动这里。
-fn humanize_timeout_secs(secs: u64) -> String {
-    if secs >= 60 && secs.is_multiple_of(60) {
-        format!("{} 分钟", secs / 60)
-    } else {
-        format!("{secs} 秒")
+/// Structured error for the CLI run paths (help fetch, package-manager
+/// actions, user-defined commands, standalone removal). The engine emits
+/// machine codes only: `code` maps to a frontend i18n key
+/// (`errors.<camelCase>`), `detail` is language-neutral technical context
+/// interpolated as `{detail}`, and `hint` is an optional network-cause code
+/// (see [`network_failure_hint`]) the frontend appends to the message.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CliRunError {
+    pub code: &'static str,
+    pub detail: String,
+    pub hint: Option<&'static str>,
+}
+
+impl CliRunError {
+    fn bare(code: &'static str) -> Self {
+        Self {
+            code,
+            detail: String::new(),
+            hint: None,
+        }
+    }
+
+    fn with_detail(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            hint: None,
+        }
     }
 }
 
-/// 命令输出里的常见网络故障形状 → 人话病因（2026-10-05 opencode 排查
-/// 催生：`opencode upgrade` 裸调 GitHub API 被 403 限流、github.com 被
-/// DNS 污染到 127.0.0.1，原样 tail 的报错对普通用户是天书，"一直失败
-/// 却不知为何"）。匹配刻意保守——只认高置信组合（域名字样 + 错误形状），
-/// 误报一句错误提示比漏报更伤信任。两处执行路径（用户自定义命令 /
-/// 包管理器动作）共用。
+/// Maps high-confidence network-failure shapes in command output to a
+/// machine-readable cause code. Raw stderr tails are unreadable for regular
+/// users ("keeps failing with no clue why"); the frontend localizes the code
+/// into an actionable hint. Matching is deliberately conservative — only a
+/// domain marker combined with a distinctive error shape qualifies, because a
+/// wrong hint hurts trust more than a missing one. Shared by both execution
+/// paths (user-defined commands / package-manager actions).
 ///
-/// 文案纪律（2026-10-05 用户评审）：这是给**不懂 GitHub 的普通用户**看的
-/// toast——只说"发生了什么 + 现在能做什么"，不出现 API/未认证/环境变量
-/// 这类开发者词汇（曾把 NOTERM_GITHUB_TOKEN 写进提示，用户一问"去哪配"
-/// 即穿帮）。开发者向的诊断细节（限流按 IP 计数、token 可解）留在本注释
-/// 与 githost.rs，不进用户文案；待设置界面提供「连接 GitHub」入口后，
-/// 限流提示再升级为"可在设置中连接 GitHub 账号"。
+/// Copy discipline for the localized hint text: plain-language users only —
+/// say what happened and what to do next; no API/token/env-var vocabulary
+/// (developer-facing diagnostics live here and in githost.rs).
 fn network_failure_hint(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
-    // GitHub 访问额度限流：域名字样 + 403/rate limit（诊断：国内共享出口
-    // IP 的未认证配额 60 次/时常年被陌生人耗尽；认证后 5000 次/时）
+    // GitHub rate limiting: domain marker + 403/rate limit. The unauthenticated
+    // quota is per-IP and shared-exhausts easily on shared egress IPs.
     if lower.contains("api.github.com") && (lower.contains("403") || lower.contains("rate limit")) {
-        return Some(
-            "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，可在 设置 → 网络 中配置代理",
-        );
+        return Some("github_rate_limit");
     }
-    // 连接被拒且目标是本机：域名被 DNS 污染解析到 127.0.0.1 的典型形状
+    // Refused connection to localhost: the classic DNS-pollution-to-127.0.0.1 shape
     if lower.contains("127.0.0.1") && lower.contains("connection refused") {
-        return Some(
-            "网络疑似被劫持（目标网站地址被指向了本机）——可在 设置 → 网络 中配置代理后重试",
-        );
+        return Some("dns_hijack");
     }
-    // 域名解析失败（curl / Go / Rust 三种客户端的措辞）
+    // Name resolution failure (curl / Go / Rust client wordings)
     if lower.contains("could not resolve host")
         || lower.contains("no such host")
         || lower.contains("nodename nor servname")
         || lower.contains("temporary failure in name resolution")
     {
-        return Some("网址解析失败——检查网络是否连通，或到 设置 → 网络 配置代理后重试");
+        return Some("resolve_failed");
     }
     None
 }
@@ -2042,38 +2041,37 @@ mod tests {
         panic!("等待状态超时");
     }
 
-    /// 超时文案人话化（P2-5①）：整分钟用分钟（180 → "3 分钟"，参数化后
-    /// 一度回退成"180 秒"），不足/非整分钟保留秒
-    #[test]
-    fn humanize_timeout_secs_prefers_minutes() {
-        assert_eq!(humanize_timeout_secs(180), "3 分钟");
-        assert_eq!(humanize_timeout_secs(300), "5 分钟");
-        assert_eq!(humanize_timeout_secs(60), "1 分钟");
-        assert_eq!(humanize_timeout_secs(30), "30 秒");
-        assert_eq!(humanize_timeout_secs(10), "10 秒");
-        assert_eq!(humanize_timeout_secs(90), "90 秒", "非整分钟不硬凑");
-    }
-
-    /// 网络故障人话化（2026-10-05 opencode 事故）：限流/DNS 污染/解析失败的
-    /// 高置信形状给可行动提示；普通失败不误报
+    /// 网络故障病因码：限流/DNS 污染/解析失败的高置信形状给可行动提示；
+    /// 普通失败不误报
     #[test]
     fn network_failure_hint_matches_known_shapes() {
-        // opencode upgrade 的真实报错（GitHub API 403 限流，2026-10-05 抓获）
-        assert!(network_failure_hint(
-            "Error: Unexpected error\nStatusCode: non 2xx status code (403 GET https://api.github.com/repos/anomalyco/opencode/releases/latest)"
-        )
-        .is_some());
-        // DNS 污染：连到 127.0.0.1 被拒（Go/curl 两方言）
-        assert!(
-            network_failure_hint("dial tcp 127.0.0.1:443: connect: connection refused").is_some()
+        // opencode upgrade 的真实报错（GitHub API 403 限流）
+        assert_eq!(
+            network_failure_hint(
+                "Error: Unexpected error\nStatusCode: non 2xx status code (403 GET https://api.github.com/repos/anomalyco/opencode/releases/latest)"
+            ),
+            Some("github_rate_limit")
         );
-        assert!(network_failure_hint(
-            "Failed to connect to github.com port 443 after 202 ms: Couldn't connect to 127.0.0.1: Connection refused"
-        )
-        .is_some());
+        // DNS 污染：连到 127.0.0.1 被拒（Go/curl 两方言）
+        assert_eq!(
+            network_failure_hint("dial tcp 127.0.0.1:443: connect: connection refused"),
+            Some("dns_hijack")
+        );
+        assert_eq!(
+            network_failure_hint(
+                "Failed to connect to github.com port 443 after 202 ms: Couldn't connect to 127.0.0.1: Connection refused"
+            ),
+            Some("dns_hijack")
+        );
         // 域名解析失败（curl / Go 两方言）
-        assert!(network_failure_hint("curl: (6) Could not resolve host: api.github.com").is_some());
-        assert!(network_failure_hint("dial tcp: lookup api.github.com: no such host").is_some());
+        assert_eq!(
+            network_failure_hint("curl: (6) Could not resolve host: api.github.com"),
+            Some("resolve_failed")
+        );
+        assert_eq!(
+            network_failure_hint("dial tcp: lookup api.github.com: no such host"),
+            Some("resolve_failed")
+        );
         // 普通失败：不误报（提示错误的原因比没有提示更伤信任）
         assert!(network_failure_hint("error: command not found: foo").is_none());
         assert!(network_failure_hint("npm ERR! code ELIFECYCLE").is_none());
@@ -2281,7 +2279,11 @@ mod tests {
             .run_cli_user_command(&key, true)
             .await
             .unwrap_err();
-        assert!(err.contains("3"), "退出码进错误消息：{err}");
+        assert_eq!(err.code, "command_exit_code", "实际：{err:?}");
+        assert!(
+            err.detail.contains("exit code 3"),
+            "退出码进错误细节：{err:?}"
+        );
         let log = engine.cli_action_log(&key).expect("失败也留档");
         assert_eq!(log.ok, Some(false));
         assert!(!log.running);
@@ -2327,7 +2329,7 @@ mod tests {
             .run_cli_user_command(key, true)
             .await
             .unwrap_err();
-        assert!(err.contains("未配置"));
+        assert_eq!(err.code, "user_command_not_configured");
 
         // 配置检查命令（输出最新版）→ latest 写入、状态翻为有新版本
         let dir = std::env::temp_dir().join(format!("nt-usercmd-{}", std::process::id()));
@@ -2379,7 +2381,7 @@ mod tests {
             .run_cli_action("nope", CliAction::Update)
             .await
             .unwrap_err();
-        assert!(err.contains("不存在"));
+        assert_eq!(err.code, "tool_not_found");
         // Agent 上报存根（source=unknown、无包名）：没有包语义，拒绝
         engine.report_cli_install("foo", None, Some("0.1.0"), "T");
         let key = crate::cli::scan::stub_key("foo", None);
@@ -2388,7 +2390,7 @@ mod tests {
             .run_cli_action(&key, CliAction::Uninstall)
             .await
             .unwrap_err();
-        assert!(err.contains("包语义"), "实际：{err}");
+        assert_eq!(err.code, "no_package_semantics", "实际：{err:?}");
     }
 
     /// 缺失态条目的动作面（0.9.1 ④）：cli_missing 的条目不提供 Update /
@@ -2409,13 +2411,16 @@ mod tests {
         let key = t.key.clone();
         engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
 
-        for action in [CliAction::Update, CliAction::Uninstall] {
+        for (action, code) in [
+            (CliAction::Update, "missing_tool_update"),
+            (CliAction::Uninstall, "missing_tool_uninstall"),
+        ] {
             let err = engine
                 .clone()
                 .run_cli_action(&key, action)
                 .await
                 .unwrap_err();
-            assert!(err.contains("不在本机"), "实际：{err}");
+            assert_eq!(err.code, code, "实际：{err:?}");
         }
         assert!(
             engine.cli_active_actions().is_empty(),
@@ -2577,7 +2582,11 @@ mod tests {
         );
         let elapsed = started.elapsed();
         let err = ra.1.expect_err("A 应失败");
-        assert!(err.contains("退出码 3"), "退出码进错误消息：{err}");
+        assert_eq!(err.code, "command_exit_code", "实际：{err:?}");
+        assert!(
+            err.detail.contains("exit code 3"),
+            "退出码进错误细节：{err:?}"
+        );
         assert!(rb.1.is_ok(), "B 在 A 失败后照常执行：{:?}", rb.1);
         // B 排队等 A 的槽（A 持槽 0.6s）再跑 0.3s；不排队则 ≈ 0.6s 就收场
         assert!(
@@ -2749,19 +2758,22 @@ mod tests {
             .run_cli_action("g1", CliAction::Remove)
             .await
             .unwrap_err();
-        assert!(err.contains("卸载"), "有包名的要引导走卸载：{err}");
+        assert_eq!(
+            err.code, "remove_not_allowed",
+            "有包名的要引导走卸载：{err:?}"
+        );
         let err = engine
             .clone()
             .run_cli_action("g2", CliAction::Remove)
             .await
             .unwrap_err();
-        assert!(err.contains("仅独立安装"), "brew 工具不可删：{err}");
+        assert_eq!(err.code, "remove_not_allowed", "brew 工具不可删：{err:?}");
         let err = engine
             .clone()
             .run_cli_action("g3", CliAction::Remove)
             .await
             .unwrap_err();
-        assert!(err.contains("路径"), "无路径拒绝：{err}");
+        assert_eq!(err.code, "remove_no_path", "无路径拒绝：{err:?}");
         assert!(bin.exists(), "拒绝路径上文件绝不能被动");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2871,7 +2883,7 @@ mod tests {
             .run_cli_action("bad1", CliAction::Remove)
             .await
             .unwrap_err();
-        assert!(err.contains("废纸篓"), "失败人话报错：{err}");
+        assert_eq!(err.code, "trash_failed", "失败人话报错：{err:?}");
         let log = engine.cli_action_log("bad1").expect("失败留档长驻");
         assert_eq!(log.kind, "remove");
         assert_eq!(log.ok, Some(false));

@@ -609,7 +609,7 @@ async function checkOne(entry: CliEntry) {
       await store.checkUpdates(entry.tool.key)
     } else {
       const result = await store.runUserCommand(entry.tool.key, "check")
-      toasts.push(t("cli.checkResult", { result }))
+      toasts.push(result ? t("cli.checkResult", { result }) : t("cli.checkNoOutput"))
       checkingKey.value = null
     }
   } catch {

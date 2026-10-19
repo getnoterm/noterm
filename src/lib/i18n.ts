@@ -411,6 +411,40 @@ const zh = {
     ioError: "IO 错误：{detail}",
     configError: "配置解析错误：{detail}",
     internal: "{detail}",
+    // CLI 执行域（engine CliRunError / 壳层 CmdError）
+    toolNotFound: "工具不存在，可能已被卸载",
+    toolNoBinary: "该工具没有可执行文件路径",
+    helpUnavailable: "无法获取帮助输出（工具可能不支持 --help，或启动了交互界面）",
+    taskAborted: "任务意外终止",
+    unknownAction: "未知动作：{detail}",
+    unknownCommandKind: "未知命令类型：{detail}",
+    commandTimeout: "命令执行超时（{detail}）",
+    commandSpawnFailed: "无法启动命令（{detail}）",
+    commandExitCode: "命令执行失败（{detail}）",
+    missingToolUpdate: "{detail} 的程序已不在本机，无法更新；重新安装后此条目会自动恢复",
+    missingToolUninstall: "{detail} 的程序已不在本机，无法卸载；重新安装后此条目会自动恢复",
+    noPackageSemantics: "该工具没有包语义（独立二进制），请手动处理",
+    sourceActionUnsupported: "该工具的来源（{detail}）暂不支持此动作",
+    actionInProgress: "该工具已有动作在执行",
+    userCommandNotConfigured: "未配置该命令",
+    removeNotAllowed:
+      "仅独立安装/未知来源且无包管理器记录的工具支持删除；包管理器安装的请用「卸载」",
+    removeNoPath: "该工具没有可删除的可执行文件路径",
+    trashFailed: "移到废纸篓失败（Finder 可能正忙，可稍后重试）：{detail}",
+    settingsWindowMissing: "设置窗口未初始化",
+    proxyInvalidScheme: "代理地址需以 http://、https:// 或 socks5:// 开头",
+    proxyBadNoProxyEntry: "绕过地址不能包含空格或逗号：{detail}",
+    unknownTerminal: "未知终端：{detail}",
+    dirNotFound: "目录不存在：{detail}",
+    openTerminalTimeout: "打开终端超时",
+    openTerminalFailed: "打开终端失败：{detail}",
+  },
+  // 网络病因码（engine CliRunError.hint → 追加在错误文案后）
+  errorHints: {
+    githubRateLimit:
+      "GitHub 的访问额度暂时用完了（共享网络下常见）——稍后再试一次；若长期如此，可在 设置 → 网络 中配置代理",
+    dnsHijack: "网络疑似被劫持（目标网站地址被指向了本机）——可在 设置 → 网络 中配置代理后重试",
+    resolveFailed: "网址解析失败——检查网络是否连通，或到 设置 → 网络 配置代理后重试",
   },
   // 服务失败归因码（引擎 FailReason → 前端文案；码表见 types.rs）
   failReason: {
@@ -493,6 +527,7 @@ const zh = {
     cmdSelfUpdate: "升级",
     cmdReinstall: "重装",
     checkResult: "检查结果：{result}",
+    checkNoOutput: "检查完成（无输出）",
     infoCheckCmd: "检查命令",
     infoUpdateCmd: "升级命令",
     checkCmdHint: "添加检查命令（可从工具文档或 --help 中查询）",
@@ -958,6 +993,43 @@ const en: Record<MessageKey, string> = {
   "errors.ioError": "IO error: {detail}",
   "errors.configError": "Config parse error: {detail}",
   "errors.internal": "{detail}",
+  "errors.toolNotFound": "Tool not found — it may have been uninstalled",
+  "errors.toolNoBinary": "This tool has no executable path",
+  "errors.helpUnavailable":
+    "Could not capture help output (the tool may not support --help, or it launched an interactive UI)",
+  "errors.taskAborted": "The task terminated unexpectedly",
+  "errors.unknownAction": "Unknown action: {detail}",
+  "errors.unknownCommandKind": "Unknown command kind: {detail}",
+  "errors.commandTimeout": "Command timed out ({detail})",
+  "errors.commandSpawnFailed": "Failed to start the command ({detail})",
+  "errors.commandExitCode": "Command failed ({detail})",
+  "errors.missingToolUpdate":
+    "{detail} is no longer on this machine and cannot be updated; reinstall it and this entry recovers automatically",
+  "errors.missingToolUninstall":
+    "{detail} is no longer on this machine and cannot be uninstalled; reinstall it and this entry recovers automatically",
+  "errors.noPackageSemantics":
+    "This tool has no package semantics (standalone binary); handle it manually",
+  "errors.sourceActionUnsupported":
+    "This tool's source ({detail}) does not support this action yet",
+  "errors.actionInProgress": "An action is already running for this tool",
+  "errors.userCommandNotConfigured": "No such command configured",
+  "errors.removeNotAllowed":
+    "Only standalone/unknown-source tools without a package-manager record can be deleted; for package-manager installs use Uninstall",
+  "errors.removeNoPath": "This tool has no executable path to delete",
+  "errors.trashFailed": "Failed to move to Trash (Finder may be busy; try again later): {detail}",
+  "errors.settingsWindowMissing": "Settings window is not initialized",
+  "errors.proxyInvalidScheme": "Proxy URL must start with http://, https:// or socks5://",
+  "errors.proxyBadNoProxyEntry": "Bypass entries must not contain spaces or commas: {detail}",
+  "errors.unknownTerminal": "Unknown terminal: {detail}",
+  "errors.dirNotFound": "Directory does not exist: {detail}",
+  "errors.openTerminalTimeout": "Timed out opening the terminal",
+  "errors.openTerminalFailed": "Failed to open the terminal: {detail}",
+  "errorHints.githubRateLimit":
+    "GitHub's rate limit is temporarily exhausted (common on shared networks) — try again shortly; if it persists, configure a proxy in Settings → Network",
+  "errorHints.dnsHijack":
+    "The network looks hijacked (the target site's address points at this machine) — configure a proxy in Settings → Network and retry",
+  "errorHints.resolveFailed":
+    "Failed to resolve the host — check that the network is up, or configure a proxy in Settings → Network and retry",
   "failReason.portInUse": "Port is already in use — another instance may be running",
   "failReason.missingDependency": "Missing dependencies — try reinstalling them (e.g. npm install)",
   "failReason.commandNotFound": "Command not found — check the start command for typos",
@@ -1035,6 +1107,7 @@ const en: Record<MessageKey, string> = {
   "cli.cmdSelfUpdate": "Upgrade",
   "cli.cmdReinstall": "Reinstall",
   "cli.checkResult": "Check result: {result}",
+  "cli.checkNoOutput": "Check finished (no output)",
   "cli.infoCheckCmd": "Check command",
   "cli.infoUpdateCmd": "Update command",
   "cli.checkCmdHint": "Add check command (find it in the tool's docs or --help)",
@@ -1206,18 +1279,32 @@ export function failReasonText(
   return locale.value === "en" ? `${text} (${detail})` : `${text}（${detail}）`
 }
 
-/** 命令层错误（CmdError {code, detail}）→ 人话：按 errors.<code> 本地化，
- *  未知码/旧字符串原样回落（日志通道与技术细节不做翻译） */
+/** 命令层错误（CmdError {code, detail, hint}）→ 人话：按 errors.<code> 本地化，
+ * 未知码/旧字符串原样回落（日志通道与技术细节不做翻译）；hint 是网络病因码，
+ * 按 errorHints.<code> 本地化后追加在文案尾部 */
 export function tError(e: unknown): string {
   if (e && typeof e === "object" && "code" in e) {
-    const { code, detail } = e as { code: string; detail?: string }
+    const { code, detail, hint } = e as { code: string; detail?: string; hint?: string }
     // 引擎码是 snake_case，词典键是 camelCase，此处转换
     const camel = code.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
     const key = `errors.${camel}`
+    let base: string
     if (key in DICTS[locale.value]) {
-      return t(key as MessageKey, { detail: detail ?? "" })
+      base = t(key as MessageKey, { detail: detail ?? "" })
+    } else {
+      base = detail || code
     }
-    return detail || code
+    if (hint) {
+      const hintCamel = hint.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+      const hintKey = `errorHints.${hintCamel}`
+      if (hintKey in DICTS[locale.value]) {
+        const text = t(hintKey as MessageKey)
+        return locale.value === "en"
+          ? `${base} — Likely cause: ${text}`
+          : `${base}——可能原因：${text}`
+      }
+    }
+    return base
   }
   return typeof e === "string" ? e : String(e)
 }

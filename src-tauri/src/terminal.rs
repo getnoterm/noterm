@@ -80,13 +80,16 @@ pub fn normalize(id: &str) -> String {
 }
 
 /// 在指定终端中新开窗口并定位到 `dir`（目录语义：项目 → 工作目录，
-/// 工具 → 二进制所在目录）
-pub async fn open_in(app_id: &str, dir: &Path) -> Result<(), String> {
+/// 工具 → 二进制所在目录）。错误走 CmdError 码（前端本地化）
+pub async fn open_in(app_id: &str, dir: &Path) -> Result<(), crate::CmdError> {
     if !is_known(app_id) {
-        return Err(format!("未知终端：{app_id}"));
+        return Err(crate::CmdError::coded_detail("unknown_terminal", app_id));
     }
     if !dir.is_dir() {
-        return Err(format!("目录不存在：{}", dir.display()));
+        return Err(crate::CmdError::coded_detail(
+            "dir_not_found",
+            dir.display().to_string(),
+        ));
     }
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -99,12 +102,15 @@ pub async fn open_in(app_id: &str, dir: &Path) -> Result<(), String> {
             .output(),
     )
     .await
-    .map_err(|_| "打开终端超时".to_string())?
-    .map_err(|e| format!("无法执行 open：{e}"))?;
+    .map_err(|_| crate::CmdError::coded("open_terminal_timeout"))?
+    .map_err(|e| crate::CmdError::coded_detail("open_terminal_failed", e.to_string()))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("open 退出码 {}", out.status.code().unwrap_or(-1)))
+        Err(crate::CmdError::coded_detail(
+            "open_terminal_failed",
+            format!("open exit code {}", out.status.code().unwrap_or(-1)),
+        ))
     }
 }
 
@@ -160,10 +166,8 @@ mod tests {
     /// open_in 的入参校验：未知终端 / 目录不存在都要在 spawn 之前拦下
     #[tokio::test]
     async fn open_in_validates_before_spawn() {
-        assert_eq!(
-            open_in("-evil", Path::new("/tmp")).await.unwrap_err(),
-            "未知终端：-evil"
-        );
+        let err = open_in("-evil", Path::new("/tmp")).await.unwrap_err();
+        assert_eq!(err.code, "unknown_terminal");
         assert!(
             open_in("Terminal", Path::new("/definitely/not/exist"))
                 .await

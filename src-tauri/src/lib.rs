@@ -4,8 +4,8 @@
 //! `noterm-mcp` 将作为瘦客户端经本地 HTTP 与本实例对话）。
 
 use noterm_engine::{
-    DetectedCommand, Engine, EngineError, LiveDetail, LogLine, ProjectConfig, ServiceSnapshot,
-    ServiceState,
+    CliRunError, DetectedCommand, Engine, EngineError, LiveDetail, LogLine, ProjectConfig,
+    ServiceSnapshot, ServiceState,
 };
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
@@ -46,13 +46,16 @@ fn engine_of(state: &tauri::State<'_, Mutex<AppState>>) -> Arc<Engine> {
 }
 
 /// 命令层结构化错误：code = 封闭机器码（前端 i18n 键 errors.<code>），
-/// detail = 技术细节供 `{detail}` 插值。前端据此本地化 toast/错误条，
-/// 不再把引擎中文串直接铺进英文界面（2026-10-11 错误码裁定）。
-/// HTTP/MCP 侧不受影响（server 仍返回 Display 人话，Agent 口径不变）。
+/// detail = 技术细节供 `{detail}` 插值，hint = 可选网络病因码（前端
+/// errors.hints.<code> 追加展示）。前端据此本地化 toast/错误条，不把
+/// 引擎细节串直接铺进界面（2026-10-11 错误码裁定）。HTTP/MCP 侧不受
+/// 影响（server 直返英文 Display，Agent 口径）。
 #[derive(serde::Serialize)]
 pub struct CmdError {
     pub code: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl CmdError {
@@ -60,6 +63,25 @@ impl CmdError {
         Self {
             code: "internal".into(),
             detail: detail.into(),
+            hint: None,
+        }
+    }
+
+    /// 无技术细节的语义错误（纯码）
+    fn coded(code: &str) -> Self {
+        Self {
+            code: code.into(),
+            detail: String::new(),
+            hint: None,
+        }
+    }
+
+    /// 带技术细节的语义错误
+    fn coded_detail(code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            detail: detail.into(),
+            hint: None,
         }
     }
 }
@@ -69,6 +91,17 @@ impl From<EngineError> for CmdError {
         Self {
             code: e.code().into(),
             detail: e.detail(),
+            hint: None,
+        }
+    }
+}
+
+impl From<CliRunError> for CmdError {
+    fn from(e: CliRunError) -> Self {
+        Self {
+            code: e.code.into(),
+            detail: e.detail,
+            hint: e.hint.map(str::to_string),
         }
     }
 }
@@ -348,7 +381,7 @@ fn stage_mcp_binary(app: &tauri::AppHandle) {
 fn open_settings(app: tauri::AppHandle) -> CmdResult<()> {
     let window = app
         .get_webview_window("settings")
-        .ok_or_else(|| "设置窗口未初始化".to_string())?;
+        .ok_or_else(|| CmdError::coded("settings_window_missing"))?;
     // 最小化状态下 show/set_focus 不还原图标——先 unminimize 才能唤回窗口
     let _ = window.unminimize();
     window.show().map_err(|e| CmdError::raw(e.to_string()))?;
@@ -436,9 +469,7 @@ async fn set_network_settings(
     if let noterm_engine::ProxyMode::Custom { url } = &config.mode
         && !noterm_engine::proxy::looks_like_proxy_url(url)
     {
-        return Err(CmdError::raw(
-            "代理地址需以 http://、https:// 或 socks5:// 开头",
-        ));
+        return Err(CmdError::coded("proxy_invalid_scheme"));
     }
     // 绕过条目规整：去空白、拒含逗号/空格的条目（列表本身以逗号拼接进
     // no_proxy，条目内出现逗号会劈出假条目）、去重
@@ -449,7 +480,7 @@ async fn set_network_settings(
             continue;
         }
         if e.contains(',') || e.chars().any(char::is_whitespace) {
-            return Err(CmdError::raw(format!("绕过地址不能包含空格或逗号：{e}")));
+            return Err(CmdError::coded_detail("proxy_bad_no_proxy_entry", e));
         }
         if !bypass.iter().any(|x| x == e) {
             bypass.push(e.to_string());
@@ -547,9 +578,7 @@ fn terminal_list(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>
 async fn terminal_open(state: tauri::State<'_, Mutex<AppState>>, dir: String) -> CmdResult<()> {
     // 存档里的终端可能已卸载：执行时再归一一次，未知值回落 Terminal
     let term = terminal::normalize(&state.lock().unwrap_or_else(|e| e.into_inner()).terminal);
-    terminal::open_in(&term, std::path::Path::new(&dir))
-        .await
-        .map_err(CmdError::from)
+    terminal::open_in(&term, std::path::Path::new(&dir)).await
 }
 
 /// 设置默认终端（持久化 app-data/terminal，立即生效；未知 id 拒绝）
@@ -560,7 +589,7 @@ fn terminal_set_default(
     terminal_id: String,
 ) -> CmdResult<()> {
     if !terminal::is_known(&terminal_id) {
-        return Err(CmdError::raw(format!("未知终端：{terminal_id}")));
+        return Err(CmdError::coded_detail("unknown_terminal", terminal_id));
     }
     let data_dir = app
         .path()
@@ -603,7 +632,7 @@ fn migrate_legacy_identifier_dirs(app: &tauri::App) {
             let _ = std::fs::remove_dir_all(&legacy_data);
         } else {
             eprintln!(
-                "旧数据目录迁移不完整，已保留供人工处理：{}",
+                "legacy data dir migration incomplete; kept for manual handling: {}",
                 legacy_data.display()
             );
         }
@@ -657,7 +686,7 @@ fn apply_window_vibrancy(window: &tauri::WebviewWindow, enabled: bool) {
     use window_vibrancy::{NSVisualEffectMaterial, apply_vibrancy, clear_vibrancy};
     if enabled {
         if let Err(e) = apply_vibrancy(window, NSVisualEffectMaterial::Sidebar, None, None) {
-            eprintln!("vibrancy 应用失败（降级为实色）：{e}");
+            eprintln!("vibrancy apply failed (falling back to solid color): {e}");
         }
     } else {
         let _ = clear_vibrancy(window);
@@ -727,7 +756,7 @@ pub fn run() {
             // （~/Applications/NoTerm-dev-icon.app，见 AGENTS.md 已知坑），
             // 打包安装正式版后即真身。须在首条通知前调用，且全程仅此一次。
             if let Err(e) = mac_notification_sys::set_application(&app.config().identifier) {
-                eprintln!("通知身份未设置，通知将显示终端图标（修复方式见 AGENTS.md 已知坑）：{e}");
+                eprintln!("notification identity not set; notifications will show the Terminal icon (fix notes in AGENTS.md known pitfalls): {e}");
             }
 
             // 引擎状态持久化到应用数据目录：~/Library/Application Support/run.noterm.desktop/
@@ -773,7 +802,7 @@ pub fn run() {
 
             // 应用菜单栏（macOS）：App/Edit/View/Window 四组；自定义项回传前端分发
             if let Err(e) = menu::build_and_set(app.handle(), &locale) {
-                eprintln!("菜单栏构建失败：{e}");
+                eprintln!("menu bar build failed: {e}");
             }
             {
                 let handle = app.handle().clone();
@@ -821,12 +850,12 @@ pub fn run() {
                     let router = noterm_server::build_router(Arc::clone(&engine), token);
                     tauri::async_runtime::spawn(async move {
                         if let Err(e) = noterm_server::serve(router, api_port).await {
-                            eprintln!("本地 API（127.0.0.1:{api_port}）启动失败：{e}");
+                            eprintln!("local API (127.0.0.1:{api_port}) failed to start: {e}");
                         }
                     });
                 }
                 Err(e) => {
-                    eprintln!("本地 API 已禁用（令牌读写失败：{e}）；GUI 功能不受影响")
+                    eprintln!("local API disabled (token read/write failed: {e}); GUI features are unaffected")
                 }
             }
 
@@ -860,7 +889,7 @@ pub fn run() {
                             let _ = event_handle.emit("service-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("事件广播积压，丢弃 {n} 条；前端将通过 list_projects 自愈");
+                            eprintln!("event broadcast backlog, dropped {n}; the frontend self-heals via list_projects");
                             let _ = event_handle.emit("projects-changed", ());
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -876,7 +905,7 @@ pub fn run() {
                             let _ = config_handle.emit("service-config", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("配置事件广播积压，丢弃 {n} 条");
+                            eprintln!("config event backlog, dropped {n}");
                             let _ = config_handle.emit("projects-changed", ());
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -891,7 +920,7 @@ pub fn run() {
                             let _ = log_handle.emit("service-log", &lg);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("日志广播积压，丢弃 {n} 行")
+                            eprintln!("log broadcast backlog, dropped {n} lines")
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -907,7 +936,7 @@ pub fn run() {
                             let _ = cli_handle.emit("cli-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("CLI 事件广播积压，丢弃 {n} 条；前端将全量重拉自愈")
+                            eprintln!("CLI event backlog, dropped {n}; the frontend will refetch in full");
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -926,7 +955,7 @@ pub fn run() {
                             let _ = cli_log_handle.emit("cli-action-log", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("CLI 动作输出广播积压，丢弃 {n} 块；留档可补齐")
+                            eprintln!("CLI action output backlog, dropped {n} chunks; the persisted log still covers it")
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -979,16 +1008,31 @@ pub fn run() {
                                 .map(|s| s.config.name.clone())
                                 .unwrap_or_else(|| ev.project_id.clone());
                             let url = snapshot.and_then(|s| s.config.url);
-                            let (title, body) = match kind {
-                                Kind::Started => (
+                            // 通知文案跟随界面语言（Rust 侧 locale 是唯一权威）
+                            let en = notify_handle
+                                .try_state::<Mutex<AppState>>()
+                                .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).locale == "en")
+                                .unwrap_or(false);
+                            let (title, body) = match (kind, en) {
+                                (Kind::Started, false) => (
                                     format!("NoTerm · {name} 已启动"),
                                     url.unwrap_or_else(|| "服务正常运行".to_string()),
                                 ),
-                                Kind::Recovered => (
+                                (Kind::Started, true) => (
+                                    format!("NoTerm · {name} started"),
+                                    url.unwrap_or_else(|| "Service is running".to_string()),
+                                ),
+                                (Kind::Recovered, false) => (
                                     format!("NoTerm · {name} 已自动恢复"),
                                     url.unwrap_or_else(|| "崩溃后已自动重启".to_string()),
                                 ),
-                                Kind::Failed => {
+                                (Kind::Recovered, true) => (
+                                    format!("NoTerm · {name} auto-recovered"),
+                                    url.unwrap_or_else(|| {
+                                        "Restarted automatically after a crash".to_string()
+                                    }),
+                                ),
+                                (Kind::Failed, false) => {
                                     let phase = if prev == Some(ServiceStatus::Running) {
                                         "已崩溃退出"
                                     } else {
@@ -1001,6 +1045,21 @@ pub fn run() {
                                             .unwrap_or_else(|| "打开 NoTerm 查看详情".to_string()),
                                     )
                                 }
+                                (Kind::Failed, true) => {
+                                    let phase = if prev == Some(ServiceStatus::Running) {
+                                        "crashed"
+                                    } else {
+                                        "failed to start"
+                                    };
+                                    (
+                                        format!("NoTerm · {name} {phase}"),
+                                        ev.state
+                                            .message
+                                            .unwrap_or_else(|| {
+                                                "Open NoTerm for details".to_string()
+                                            }),
+                                    )
+                                }
                             };
                             let _ = notify_handle
                                 .notification()
@@ -1010,7 +1069,7 @@ pub fn run() {
                                 .show();
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("通知事件广播积压，丢弃 {n} 条")
+                            eprintln!("notification event backlog, dropped {n}")
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -1070,7 +1129,7 @@ pub fn run() {
                     _ = tokio::signal::ctrl_c() => {}
                     _ = term.recv() => {}
                 }
-                eprintln!("收到退出信号：正在停止全部托管服务…");
+                eprintln!("exit signal received: stopping all managed services…");
                 shutdown_engine.halt_all().await;
                 std::process::exit(0);
             });
@@ -1112,7 +1171,7 @@ pub fn run() {
                         tokio::select! {
                             r = events.recv() => {
                                 if let Err(RecvError::Lagged(n)) = r {
-                                    eprintln!("托盘状态事件积压，丢弃 {n} 条")
+                                    eprintln!("tray status event backlog, dropped {n}")
                                 }
                                 if matches!(r, Err(RecvError::Closed)) {
                                     break;
@@ -1120,7 +1179,7 @@ pub fn run() {
                             }
                             r = structural.recv() => {
                                 if let Err(RecvError::Lagged(n)) = r {
-                                    eprintln!("托盘结构事件积压，丢弃 {n} 条")
+                                    eprintln!("tray structural event backlog, dropped {n}")
                                 }
                                 if matches!(r, Err(RecvError::Closed)) {
                                     break;
@@ -1201,7 +1260,7 @@ pub fn run() {
                     .try_state::<Mutex<AppState>>()
                     .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).engine.clone());
                 if let Some(engine) = engine {
-                    eprintln!("应用退出：正在停止全部托管服务…");
+                    eprintln!("app exiting: stopping all managed services…");
                     tauri::async_runtime::block_on(engine.halt_all());
                 }
             }

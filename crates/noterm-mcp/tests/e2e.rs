@@ -251,7 +251,7 @@ async fn mcp_stdio_end_to_end() {
     )
     .await;
     assert!(
-        text.contains("项目不存在"),
+        text.contains("project not found"),
         "未知项目应返回可读错误: {text}"
     );
 
@@ -327,7 +327,7 @@ async fn mcp_stdio_end_to_end() {
     )
     .await;
     assert!(
-        text.contains("未配置访问入口"),
+        text.contains("no access URL configured"),
         "清除后应返回手动填写指引: {text}"
     );
 
@@ -424,7 +424,7 @@ async fn mcp_reports_missing_backend_friendly() {
         None => panic!("响应结构异常: {value}"),
     };
     assert!(
-        text.contains("请先打开 NoTerm"),
+        text.contains("open the NoTerm app first"),
         "后端缺失应返回引导文案: {text}"
     );
 

@@ -22,7 +22,7 @@ pub use cli::{
     CliSnapshot, CliSource, CliStatus, CliTool, CliUserEntry, CliUserPatch, GitHostKind,
     ManualAttribution, ProjectLocalTools, VersionPoint, VersionSource, parse_repo_url,
 };
-pub use engine::Engine;
+pub use engine::{CliRunError, Engine};
 pub use error::{EngineError, EngineResult};
 pub use logfile::LogPersistor;
 pub use manifest::DetectedCommand;
@@ -42,7 +42,7 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 引擎自检信息，GUI / MCP 启动时上报，确认引擎层就绪
 pub fn engine_info() -> String {
-    format!("noterm-engine v{ENGINE_VERSION} 就绪")
+    format!("noterm-engine v{ENGINE_VERSION} ready")
 }
 
 #[cfg(test)]

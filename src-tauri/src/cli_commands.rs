@@ -67,7 +67,7 @@ pub fn cli_set_user(
     if engine_of(&state).cli_set_user(&key, patch) {
         Ok(())
     } else {
-        Err("工具不存在，可能已被卸载".into())
+        Err(CmdError::coded("tool_not_found"))
     }
 }
 
@@ -87,7 +87,7 @@ pub async fn cli_fetch_help(
     match rx.await {
         Ok(Ok(cmds)) => Ok(cmds),
         Ok(Err(msg)) => Err(msg.into()),
-        Err(_) => Err("帮助获取任务意外终止".into()),
+        Err(_) => Err(CmdError::coded("task_aborted")),
     }
 }
 
@@ -105,7 +105,7 @@ pub async fn cli_run_action(
         "update" => noterm_engine::cli::action::CliAction::Update,
         "uninstall" => noterm_engine::cli::action::CliAction::Uninstall,
         "remove" => noterm_engine::cli::action::CliAction::Remove,
-        other => return Err(CmdError::raw(format!("未知动作：{other}"))),
+        other => return Err(CmdError::coded_detail("unknown_action", other)),
     };
     let engine = engine_of(&state);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -117,7 +117,7 @@ pub async fn cli_run_action(
     match rx.await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(msg)) => Err(msg.into()),
-        Err(_) => Err("动作任务意外终止".into()),
+        Err(_) => Err(CmdError::coded("task_aborted")),
     }
 }
 
@@ -133,7 +133,7 @@ pub async fn cli_run_user_command(
     let check = match kind.as_str() {
         "check" => true,
         "update" => false,
-        other => return Err(CmdError::raw(format!("未知命令类型：{other}"))),
+        other => return Err(CmdError::coded_detail("unknown_command_kind", other)),
     };
     let engine = engine_of(&state);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -145,6 +145,6 @@ pub async fn cli_run_user_command(
     match rx.await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(msg)) => Err(msg.into()),
-        Err(_) => Err("命令任务意外终止".into()),
+        Err(_) => Err(CmdError::coded("task_aborted")),
     }
 }
