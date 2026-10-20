@@ -85,6 +85,27 @@ jobs:
       - name: SPDX ids and license files agree (both directions)
         run: sh scripts/check-license.sh
 
+  # Identity guard: personal and work identities stay separate — no company
+  # email may ever appear in commit author/committer fields. The repo
+  # publishes under the maintainer's GitHub noreply address; a fresh clone
+  # falls back to the machine's global git config, so this CI gate is the
+  # durable backstop (a repo-local git config only protects existing
+  # clones).
+  identity-guard:
+    name: Commit identity (no company email)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Author/committer emails carry no company domain
+        run: |
+          if git log --all --format='%ae%n%ce' | grep -iE '@(51talk|talk51)\.com$'; then
+            echo "::error::company email found in commit identities — this repo uses the GitHub noreply address only (set it via git config user.email before committing)"
+            exit 1
+          fi
+
   web:
     name: Web (lint · unit · build · e2e)
     runs-on: macos-latest
