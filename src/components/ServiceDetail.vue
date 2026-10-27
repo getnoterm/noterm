@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Pencil,
   Play,
   RotateCw,
   Search,
@@ -51,8 +52,10 @@ const emit = defineEmits<{
   start: []
   stop: []
   restart: []
-  /** Opens the edit dialog (the Configuration header "Edit" and the env-var empty-state link) */
+  /** Opens the edit dialog (the header action row "Edit config" and the env-var empty-state link) */
   edit: []
+  /** Right-click on the detail surface: App aggregates the header actions + ⋯ menu into a native context menu */
+  menu: [e: MouseEvent]
   /** Cross-domain jump (Tools×Projects dependency index): row click → App orchestrates the domain switch and direct navigation */
   "open-tool": [toolKey: string]
 }>()
@@ -217,6 +220,17 @@ async function openUrl() {
   }
 }
 
+/** Right-click anywhere on the detail surface pops the aggregated action
+ *  menu (built in App). Editable fields are skipped: the system
+ *  copy/paste menu owns them (same guard as the global contextmenu
+ *  interceptor). */
+function onContextMenu(e: MouseEvent) {
+  const el = e.target as HTMLElement | null
+  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return
+  e.preventDefault()
+  emit("menu", e)
+}
+
 // ---------- Error block (inside the Runtime card) ----------
 const errorHuman = computed(() => failReasonText(props.snapshot.state, { withDetail: false }))
 const errorTech = computed(() => {
@@ -324,7 +338,10 @@ const pathParts = computed(() => {
 </script>
 
 <template>
-  <div class="vt-project-card flex h-full min-h-0 w-full flex-col bg-card-bg">
+  <div
+    class="vt-project-card flex h-full min-h-0 w-full flex-col bg-card-bg"
+    @contextmenu="onContextMenu"
+  >
     <!-- Detail header: identity in the left column (name + composed status
          pill + access URL primary link row), action group at the top right
          (tabs + state-driven primary button + neutral secondary buttons).
@@ -336,7 +353,7 @@ const pathParts = computed(() => {
           <div class="flex min-w-0 items-center gap-3">
             <div
               data-parity="detail-title"
-              class="truncate text-[20px] leading-tight font-bold tracking-tight text-ink"
+              class="cursor-text truncate text-[20px] leading-tight font-bold tracking-tight text-ink select-text"
               :title="snapshot.config.name"
             >
               {{ snapshot.config.name }}
@@ -453,6 +470,13 @@ const pathParts = computed(() => {
           >
             <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("ctx.openUrl") }}
+          </button>
+          <!-- Edit config: always available, independent of service state
+               (moved out of the ⋯ menu — dogfood feedback: buried too deep
+               for a frequent action; UI-RULES §3.1 action-row revision) -->
+          <button type="button" class="btn-secondary" @click="emit('edit')">
+            <Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t("detail.tipEdit") }}
           </button>
         </div>
       </div>

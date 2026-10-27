@@ -8,6 +8,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Project detail: "Edit config" moved into the header action row** (always
+  available regardless of service state, removed from the ⋯ menu) — dogfood
+  feedback: a frequent action buried in the overflow menu was hard to find.
+- **Project detail: right-click anywhere opens a context menu** aggregating
+  the page's actions (open/start/stop/restart, terminal, Finder, edit,
+  delete); editable fields keep the system copy/paste menu.
+- **Card/list context menu: added "Reveal in Finder"** alongside open in
+  terminal.
+- **Project detail title is now selectable** (copy = select + ⌘C, same as
+  other value rows); card titles stay non-selectable to preserve
+  click-to-open.
 - **License settled: dual MIT OR Apache-2.0** (replacing the provisional
   "MIT, may change"). MIT keeps adoption maximal; Apache-2.0 adds the patent
   grant and patent-retaliation clause — with a local HTTP API, an MCP server

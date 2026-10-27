@@ -24,11 +24,12 @@ test.describe("Projects domain", () => {
     await expect(page.getByText("启动命令")).toBeVisible()
     // The action row keeps only object-level actions (v6 relocation): a
     // stopped project's primary button is "Start"; no "Restart"/"Open"
-    // (no access URL configured); Finder/edit live in the TitleBar ⋯
-    // menu, and the Info/Logs tabs moved to the TitleBar too (same
-    // detailTab prop source)
+    // (no access URL configured); "Edit config" is a permanent resident
+    // of the row; Finder lives in the TitleBar ⋯ menu, and the Info/Logs
+    // tabs moved to the TitleBar too (same detailTab prop source)
     const actions = page.locator('[data-parity="detail-actions"]')
     await expect(actions.getByRole("button", { name: "启动", exact: true })).toBeVisible()
+    await expect(actions.getByRole("button", { name: "编辑配置", exact: true })).toBeVisible()
     await expect(actions.getByRole("button", { name: "重启", exact: true })).toHaveCount(0)
     await expect(actions.getByRole("button", { name: "打开", exact: true })).toHaveCount(0)
     await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toHaveCount(0)
@@ -90,7 +91,7 @@ test.describe("Projects domain", () => {
     await page.getByText("演示 API 服务").first().click({ button: "right" })
     await expect
       .poll(async () => (await app.menu())?.items.map((i) => i.id))
-      .toEqual(["stop", "restart", "open", "logs", "terminal", "edit", "copy", "delete"])
+      .toEqual(["stop", "restart", "open", "logs", "terminal", "reveal", "edit", "copy", "delete"])
     // Click "Edit": the action channel delivers the item id →
     // handleCtxSelect → edit dialog
     await app.clickMenuItem("edit")

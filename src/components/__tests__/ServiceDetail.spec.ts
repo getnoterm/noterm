@@ -81,10 +81,10 @@ function actionButtons(wrapper: ReturnType<typeof mount>) {
 }
 
 describe("ServiceDetail header action row (primary button follows state)", () => {
-  it("stopped: the action row has only the primary Start button (Finder/tabs moved to the TitleBar); clicking emits start", async () => {
+  it("stopped: the action row is the primary Start button plus the always-on Edit config; clicking emits start/edit", async () => {
     const wrapper = mountDetail(snapshot())
     const buttons = actionButtons(wrapper)
-    expect(buttons.map((b) => b.text)).toEqual([t("common.start")])
+    expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("detail.tipEdit")])
     await wrapper
       .find('[data-parity="detail-actions"]')
       .findAll("button")
@@ -93,7 +93,7 @@ describe("ServiceDetail header action row (primary button follows state)", () =>
     expect(wrapper.emitted("start")).toHaveLength(1)
   })
 
-  it("running + reachable: primary Open button, secondary Stop first then Restart; clicks emit stop/restart respectively", async () => {
+  it("running + reachable: primary Open button, secondary Stop first then Restart, then Edit config; clicks emit stop/restart/edit", async () => {
     const wrapper = mountDetail(
       snapshot({ url: "http://127.0.0.1:8000" }, { status: "running", pid: 48213 }),
     )
@@ -102,19 +102,26 @@ describe("ServiceDetail header action row (primary button follows state)", () =>
       t("ctx.openUrl"),
       t("common.stop"),
       t("common.restart"),
+      t("detail.tipEdit"),
     ])
     expect(buttons.every((b) => !b.disabled)).toBe(true)
     const zone = wrapper.find('[data-parity="detail-actions"]').findAll("button")
     await zone.find((b) => b.text().trim() === t("common.stop"))?.trigger("click")
     await zone.find((b) => b.text().trim() === t("common.restart"))?.trigger("click")
+    await zone.find((b) => b.text().trim() === t("detail.tipEdit"))?.trigger("click")
     expect(wrapper.emitted("stop")).toHaveLength(1)
     expect(wrapper.emitted("restart")).toHaveLength(1)
+    expect(wrapper.emitted("edit")).toHaveLength(1)
   })
 
   it("starting: primary button disabled with a spinner; Open disabled (not running)", async () => {
     const starting = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "starting" }))
     const buttons = actionButtons(starting)
-    expect(buttons.map((b) => b.text)).toEqual([t("common.start"), t("ctx.openUrl")])
+    expect(buttons.map((b) => b.text)).toEqual([
+      t("common.start"),
+      t("ctx.openUrl"),
+      t("detail.tipEdit"),
+    ])
     const disabledByText = Object.fromEntries(buttons.map((b) => [b.text, b.disabled]))
     expect(disabledByText[t("common.start")]).toBe(true)
     expect(disabledByText[t("ctx.openUrl")]).toBe(true)
@@ -134,6 +141,7 @@ describe("ServiceDetail header action row (primary button follows state)", () =>
     expect(actionButtons(wrapper).map((b) => b.text)).toEqual([
       t("common.stop"),
       t("common.restart"),
+      t("detail.tipEdit"),
     ])
     // The access check card shows "not configured"
     expect(wrapper.text()).toContain(t("detail.noUi"))
@@ -155,6 +163,32 @@ describe("ServiceDetail header action row (primary button follows state)", () =>
     expect(buttons[0].text).toBe(t("common.restart"))
     // Secondary buttons include Open; the unreachable state has no second Restart
     expect(buttons.filter((b) => b.text === t("common.restart"))).toHaveLength(1)
+  })
+
+  it("Edit config is always present and enabled regardless of state (starting included)", async () => {
+    const starting = mountDetail(snapshot({}, { status: "starting" }))
+    const edit = actionButtons(starting).find((b) => b.text === t("detail.tipEdit"))
+    expect(edit).toBeTruthy()
+    expect(edit?.disabled).toBe(false)
+  })
+})
+
+describe("ServiceDetail context menu (right-click aggregates the page's actions)", () => {
+  it("right-click on the surface prevents the default menu and emits menu with the event", async () => {
+    const wrapper = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "running" }))
+    await wrapper.find(".vt-project-card").trigger("contextmenu")
+    const events = wrapper.emitted("menu")
+    expect(events).toHaveLength(1)
+    expect(events?.[0]?.[0]).toBeInstanceOf(Event)
+  })
+
+  it("right-click inside inputs falls through (no emit; the system copy/paste menu owns editable fields)", async () => {
+    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
+    const input = wrapper.find("input")
+    expect(input.exists()).toBe(true)
+    await input.trigger("contextmenu")
+    expect(wrapper.emitted("menu")).toBeUndefined()
   })
 })
 

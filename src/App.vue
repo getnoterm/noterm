@@ -436,11 +436,6 @@ function openEditDialogFor(snapshot: ServiceSnapshot) {
   showAddDialog.value = true
 }
 
-function openEditDialog() {
-  if (!activeSnapshot.value) return
-  openEditDialogFor(activeSnapshot.value)
-}
-
 // ---------- Multi-select & keyboard navigation (Finder conventions: Cmd/Shift click, arrows to move, Enter to open) ----------
 // The multi-select state machine is pure logic, extracted into useGallerySelection for unit testing; row order = the current filter result
 
@@ -533,6 +528,7 @@ async function showProjectContextMenu(snapshot: ServiceSnapshot) {
       item("open", t("ctx.openUrl"), !snapshot.config.url),
       item("logs", t("ctx.logs")),
       item("terminal", t("common.openInTerminal")),
+      item("reveal", t("detail.tipReveal")),
       { type: "separator" },
       item("edit", t("ctx.edit")),
       item("copy", t("ctx.copyPath")),
@@ -549,6 +545,7 @@ const ctxActionLabels: Record<string, () => string> = {
   restart: () => t("common.restart"),
   open: () => t("ctx.openUrl"),
   terminal: () => t("common.openInTerminal"),
+  reveal: () => t("detail.tipReveal"),
   copy: () => t("ctx.copyPath"),
 }
 
@@ -576,6 +573,9 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
       case "terminal":
         await api.terminalOpen(s.config.path)
         break
+      case "reveal":
+        await revealInFinder(s.config.path)
+        break
       case "edit":
         openEditDialogFor(s)
         break
@@ -599,13 +599,47 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
     // in-place feedback, keep it to the project log; copy-path failure: the
     // menu is closed and there is no surface left, toast is the only visible channel
     logs.push(id, "error", String(e))
-    if (key === "copy" || key === "terminal") {
+    if (key === "copy" || key === "terminal" || key === "reveal") {
       toasts.push(
         t("app.actionFailed", { action: ctxActionLabels[key]?.() ?? key, error: tError(e) }),
         "error",
       )
     }
   }
+}
+
+// ---------- Detail-page context menu (aggregates the header action row + ⋯ menu) ----------
+
+/** Right-click on the detail surface: one menu exposing every action the
+ *  page offers — the state-driven header actions (open/start/stop/restart)
+ *  plus the ⋯ menu's terminal/reveal/edit/delete. Dispatch reuses
+ *  handleCtxSelect; in the detail view multi-select is empty, so actions
+ *  apply to the active project alone. */
+async function showDetailContextMenu() {
+  const s = activeSnapshot.value
+  if (!s) return
+  const running = s.state.status === "running" || s.state.status === "starting"
+  const item = (id: string, label: string, disabled = false): NativeMenuEntry => ({
+    type: "item",
+    id,
+    label,
+    disabled,
+  })
+  await popupNativeMenu(
+    [
+      item("open", t("ctx.openUrl"), !s.config.url),
+      running ? item("stop", t("common.stop")) : item("start", t("common.start")),
+      item("restart", t("common.restart")),
+      { type: "separator" },
+      item("terminal", t("common.openInTerminal")),
+      item("reveal", t("detail.tipReveal")),
+      { type: "separator" },
+      item("edit", t("detail.tipEdit")),
+      { type: "separator" },
+      item("delete", t("ctx.delete")),
+    ],
+    (key) => void handleCtxSelect(key, s),
+  )
 }
 
 // ---------- Drag / start / batch ----------
@@ -1356,7 +1390,6 @@ function isBlankArea(el: HTMLElement | null): boolean {
       @back="activeSnapshot ? closeDetail() : cliPaneRef?.closeDetail()"
       @create-blank="openAddDialog()"
       @create-open="openExistingFolder"
-      @edit="openEditDialog"
       @start-all="batchAction('start')"
       @stop-all="requestStopAll"
       @open-settings="openSettings"
@@ -1591,6 +1624,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             @restart="runDetailAction('restart')"
             @update:tab="detailTab = $event"
             @edit="activeSnapshot && openEditDialogFor(activeSnapshot)"
+            @menu="showDetailContextMenu"
             @open-tool="onDetailOpenTool"
           />
         </main>

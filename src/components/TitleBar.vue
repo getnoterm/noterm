@@ -82,7 +82,6 @@ const emit = defineEmits<{
   toggleSidebar: []
   createBlank: []
   createOpen: []
-  edit: []
   startAll: []
   stopAll: []
   openSettings: []
@@ -300,23 +299,20 @@ async function showCliDetailMoreMenu(e: MouseEvent) {
 }
 
 /** Project detail ⋯ More: the menu collects low-frequency/destructive items —
- *  open in terminal / reveal in Finder / edit config / Delete… (path
- *  copying goes through mouse selection and has no menu item, symmetric
- *  with the tools domain — UI-RULES §3.1) */
+ *  open in terminal / reveal in Finder / Delete… (edit config lives in the
+ *  header action row; path copying goes through mouse selection and has no
+ *  menu item, symmetric with the tools domain — UI-RULES §3.1) */
 async function showDetailMoreMenu(e: MouseEvent) {
   await popupNativeMenu(
     [
       { type: "item", id: "terminal", label: t("common.openInTerminal") },
       { type: "item", id: "reveal", label: t("detail.tipReveal") },
       { type: "separator" },
-      { type: "item", id: "edit", label: t("detail.tipEdit") },
-      { type: "separator" },
       { type: "item", id: "delete", label: t("detail.menuDelete") },
     ],
     (id) => {
       if (id === "terminal") emit("openDetailTerminal")
       else if (id === "reveal") emit("revealDetail")
-      else if (id === "edit") emit("edit")
       else emit("deleteDetail")
     },
     anchorFor(e),
