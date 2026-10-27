@@ -12,8 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   available regardless of service state, removed from the ⋯ menu) — dogfood
   feedback: a frequent action buried in the overflow menu was hard to find.
 - **Project detail: right-click anywhere opens a context menu** aggregating
-  the page's actions (open/start/stop/restart, terminal, Finder, edit,
-  delete); editable fields keep the system copy/paste menu.
+  the page's actions (open/start/stop/restart, logs tab, terminal, Finder,
+  edit, delete); item availability mirrors the header action row's state,
+  and editable fields keep the system copy/paste menu.
 - **Card/list context menu: added "Reveal in Finder"** alongside open in
   terminal.
 - **Project detail title is now selectable** (copy = select + ⌘C, same as

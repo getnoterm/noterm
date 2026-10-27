@@ -25,6 +25,7 @@ import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import type { ProjectConfig, ServiceSnapshot, SubprojectCandidate } from "@/lib/types"
 import { useGallerySelection } from "@/lib/useGallerySelection"
+import { isEditableTarget } from "@/lib/utils"
 import { withViewTransition } from "@/lib/vt"
 import { useCliToolsStore } from "@/stores/clitools"
 import type { LogLevel } from "@/stores/logs"
@@ -485,6 +486,11 @@ async function requestDeleteIds(ids: string[]) {
 
 // ---------- Card context menu (native menu: system rendering and interaction) ----------
 
+/** Native-menu item builder shared by the card and detail context menus */
+function menuItem(id: string, label: string, disabled = false): NativeMenuEntry {
+  return { type: "item", id, label, disabled }
+}
+
 /** Context-menu delete confirmation (distinct from the detail-page delete; applies to list cards) */
 /** Native menu grouping: actions / editing / Delete in its own group.
  *  Danger is not signaled by color; Delete pops a confirmation dialog on click */
@@ -515,25 +521,19 @@ async function showProjectContextMenu(snapshot: ServiceSnapshot) {
     return
   }
   const running = snapshot.state.status === "running" || snapshot.state.status === "starting"
-  const item = (id: string, label: string, disabled = false): NativeMenuEntry => ({
-    type: "item",
-    id,
-    label,
-    disabled,
-  })
   await popupNativeMenu(
     [
-      running ? item("stop", t("common.stop")) : item("start", t("common.start")),
-      item("restart", t("common.restart")),
-      item("open", t("ctx.openUrl"), !snapshot.config.url),
-      item("logs", t("ctx.logs")),
-      item("terminal", t("common.openInTerminal")),
-      item("reveal", t("detail.tipReveal")),
+      running ? menuItem("stop", t("common.stop")) : menuItem("start", t("common.start")),
+      menuItem("restart", t("common.restart")),
+      menuItem("open", t("ctx.openUrl"), !snapshot.config.url),
+      menuItem("logs", t("ctx.logs")),
+      menuItem("terminal", t("common.openInTerminal")),
+      menuItem("reveal", t("detail.tipReveal")),
       { type: "separator" },
-      item("edit", t("ctx.edit")),
-      item("copy", t("ctx.copyPath")),
+      menuItem("edit", t("detail.tipEdit")),
+      menuItem("copy", t("ctx.copyPath")),
       { type: "separator" },
-      item("delete", t("ctx.delete")),
+      menuItem("delete", t("ctx.delete")),
     ],
     (key) => void handleCtxSelect(key, snapshot),
   )
@@ -611,35 +611,38 @@ async function handleCtxSelect(key: string, s: ServiceSnapshot) {
 // ---------- Detail-page context menu (aggregates the header action row + ⋯ menu) ----------
 
 /** Right-click on the detail surface: one menu exposing every action the
- *  page offers — the state-driven header actions (open/start/stop/restart)
- *  plus the ⋯ menu's terminal/reveal/edit/delete. Dispatch reuses
- *  handleCtxSelect; in the detail view multi-select is empty, so actions
- *  apply to the active project alone. */
+ *  page offers. Item visibility and enablement mirror the header action
+ *  row's state model exactly (open only when an access entry exists and
+ *  enabled only while running; start shown (disabled) while starting;
+ *  stop/restart only while running) — the menu must never offer an action
+ *  the page itself doesn't. Dispatch reuses handleCtxSelect; in the detail
+ *  view multi-select is empty, so actions apply to the active project
+ *  alone. */
 async function showDetailContextMenu() {
   const s = activeSnapshot.value
   if (!s) return
-  const running = s.state.status === "running" || s.state.status === "starting"
-  const item = (id: string, label: string, disabled = false): NativeMenuEntry => ({
-    type: "item",
-    id,
-    label,
-    disabled,
-  })
-  await popupNativeMenu(
-    [
-      item("open", t("ctx.openUrl"), !s.config.url),
-      running ? item("stop", t("common.stop")) : item("start", t("common.start")),
-      item("restart", t("common.restart")),
-      { type: "separator" },
-      item("terminal", t("common.openInTerminal")),
-      item("reveal", t("detail.tipReveal")),
-      { type: "separator" },
-      item("edit", t("detail.tipEdit")),
-      { type: "separator" },
-      item("delete", t("ctx.delete")),
-    ],
-    (key) => void handleCtxSelect(key, s),
+  const isRunning = s.state.status === "running"
+  const isStarting = s.state.status === "starting"
+  const openable = !!s.config.url && !s.config.no_ui
+  const items: NativeMenuEntry[] = []
+  if (openable) items.push(menuItem("open", t("ctx.openUrl"), !isRunning))
+  items.push(
+    isRunning
+      ? menuItem("stop", t("common.stop"))
+      : menuItem("start", t("common.start"), isStarting),
   )
+  if (isRunning) items.push(menuItem("restart", t("common.restart")))
+  items.push(
+    menuItem("logs", t("ctx.logs")),
+    { type: "separator" },
+    menuItem("terminal", t("common.openInTerminal")),
+    menuItem("reveal", t("detail.tipReveal")),
+    { type: "separator" },
+    menuItem("edit", t("detail.tipEdit")),
+    { type: "separator" },
+    menuItem("delete", t("ctx.delete")),
+  )
+  await popupNativeMenu(items, (key) => void handleCtxSelect(key, s))
 }
 
 // ---------- Drag / start / batch ----------
@@ -741,8 +744,7 @@ onMounted(async () => {
   // remaining blank areas; inputs are let through (keep the system
   // copy/paste menu)
   document.addEventListener("contextmenu", (e) => {
-    const el = e.target as HTMLElement | null
-    if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return
+    if (isEditableTarget(e.target)) return
     e.preventDefault()
   })
   // Clicking blank space clears multi-selection: only blank areas of the content

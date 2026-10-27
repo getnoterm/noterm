@@ -251,7 +251,6 @@ const zh = {
   ctx: {
     openUrl: "打开",
     logs: "日志",
-    edit: "编辑",
     copyPath: "复制路径",
     delete: "删除",
   },
@@ -792,7 +791,6 @@ const en: Record<MessageKey, string> = {
   "detail.actionAdopt": "Adopted running process",
   "ctx.openUrl": "Open",
   "ctx.logs": "Logs",
-  "ctx.edit": "Edit",
   "ctx.copyPath": "Copy path",
   "ctx.delete": "Delete",
   "dialog.addTitle": "Add project",

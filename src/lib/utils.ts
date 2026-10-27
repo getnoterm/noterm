@@ -71,3 +71,14 @@ export function shortPath(p: string, max = 46): string {
   }
   return `…/${kept.join("/")}`
 }
+
+/** True when the element is a text-editing target: right-clicks on these
+ *  keep the system copy/paste menu instead of any custom context menu
+ *  (shared by the App-level default-menu interceptor and detail-page
+ *  context menus). */
+export function isEditableTarget(el: EventTarget | null): boolean {
+  return (
+    el instanceof HTMLElement &&
+    (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)
+  )
+}

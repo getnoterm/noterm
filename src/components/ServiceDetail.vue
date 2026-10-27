@@ -28,7 +28,7 @@ import { openExternal } from "@/lib/opener"
 import { stackBg, stackColor } from "@/lib/stacks"
 import type { LiveDetail, ServiceSnapshot } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
-import { formatDateTime, formatUptime, portOfUrl, tildePath } from "@/lib/utils"
+import { formatDateTime, formatUptime, isEditableTarget, portOfUrl, tildePath } from "@/lib/utils"
 import { useCliToolsStore } from "@/stores/clitools"
 import { useLogsStore } from "@/stores/logs"
 import { useToastsStore } from "@/stores/toasts"
@@ -55,7 +55,7 @@ const emit = defineEmits<{
   /** Opens the edit dialog (the header action row "Edit config" and the env-var empty-state link) */
   edit: []
   /** Right-click on the detail surface: App aggregates the header actions + ⋯ menu into a native context menu */
-  menu: [e: MouseEvent]
+  menu: []
   /** Cross-domain jump (Tools×Projects dependency index): row click → App orchestrates the domain switch and direct navigation */
   "open-tool": [toolKey: string]
 }>()
@@ -221,14 +221,12 @@ async function openUrl() {
 }
 
 /** Right-click anywhere on the detail surface pops the aggregated action
- *  menu (built in App). Editable fields are skipped: the system
- *  copy/paste menu owns them (same guard as the global contextmenu
- *  interceptor). */
+ *  menu (built in App). Editable fields keep the system copy/paste menu
+ *  (shared guard with the global contextmenu interceptor). */
 function onContextMenu(e: MouseEvent) {
-  const el = e.target as HTMLElement | null
-  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return
+  if (isEditableTarget(e.target)) return
   e.preventDefault()
-  emit("menu", e)
+  emit("menu")
 }
 
 // ---------- Error block (inside the Runtime card) ----------
@@ -472,8 +470,7 @@ const pathParts = computed(() => {
             {{ t("ctx.openUrl") }}
           </button>
           <!-- Edit config: always available, independent of service state
-               (moved out of the ⋯ menu — dogfood feedback: buried too deep
-               for a frequent action; UI-RULES §3.1 action-row revision) -->
+               (UI-RULES §3.1 action-row resident) -->
           <button type="button" class="btn-secondary" @click="emit('edit')">
             <Pencil class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("detail.tipEdit") }}

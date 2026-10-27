@@ -174,12 +174,10 @@ describe("ServiceDetail header action row (primary button follows state)", () =>
 })
 
 describe("ServiceDetail context menu (right-click aggregates the page's actions)", () => {
-  it("right-click on the surface prevents the default menu and emits menu with the event", async () => {
+  it("right-click on the surface prevents the default menu and emits menu", async () => {
     const wrapper = mountDetail(snapshot({ url: "http://127.0.0.1:8000" }, { status: "running" }))
     await wrapper.find(".vt-project-card").trigger("contextmenu")
-    const events = wrapper.emitted("menu")
-    expect(events).toHaveLength(1)
-    expect(events?.[0]?.[0]).toBeInstanceOf(Event)
+    expect(wrapper.emitted("menu")).toHaveLength(1)
   })
 
   it("right-click inside inputs falls through (no emit; the system copy/paste menu owns editable fields)", async () => {
