@@ -52,7 +52,7 @@ const emit = defineEmits<{
   start: []
   stop: []
   restart: []
-  /** Opens the edit dialog (the header action row "Edit config" and the env-var empty-state link) */
+  /** Opens the edit dialog (the header action row "Edit config"; context menus route through App) */
   edit: []
   /** Right-click on the detail surface: App aggregates the header actions + ⋯ menu into a native context menu */
   menu: []
@@ -532,27 +532,14 @@ const pathParts = computed(() => {
           </section>
 
           <section class="dcard">
-            <div class="mb-1 flex items-center justify-between">
-              <h3 class="text-[12.5px] font-semibold text-ink">{{ t("detail.configuration") }}</h3>
-              <!-- Edit entry right-aligned in the card header row: complex
-                   edits (path/env vars etc.) go to the dialog; the TitleBar ⋯
-                   menu has another entry with the same name -->
-              <button
-                type="button"
-                class="text-[12px] font-medium text-ink-muted transition-colors hover:text-ink"
-                :title="t('detail.openEditHint')"
-                @click="emit('edit')"
-              >
-                {{ t("detail.editConfig") }}
-              </button>
-            </div>
+            <h3 class="mb-1 text-[12.5px] font-semibold text-ink">{{ t("detail.configuration") }}</h3>
             <!-- Value-row interaction language: one-click copy is retired
                  (copy = global mouse selection); inline editing keeps only
                  low-risk fields — the note (click to edit) and auto-restart
                  (dropdown). Command/path are project-redefining fields where
                  a wrong edit breaks launching outright; they go through the
-                 dialog (with existence validation); the remaining value rows
-                 are selectable plain text -->
+                 dialog (header action row "Edit config"); the remaining
+                 value rows are selectable plain text -->
             <div class="drow border-t-0">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.command") }}</span>
               <div class="min-w-0 select-text font-mono text-[12px] text-ink">
