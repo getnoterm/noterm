@@ -334,13 +334,15 @@ const pathParts = computed(() => {
   return { head: full.slice(0, last + 1), tail: full.slice(last + 1) }
 })
 
-/** Paths that fit the value-column budget render as ONE text node: the
- *  two-span flex split (for middle truncation) puts the halves in
- *  separate flex items, and WebKit serializes a selection crossing them
- *  with a line break — copied paths must come out as one line. Over
- *  budget the split layout returns; 46 matches shortPath's budget. */
+/** Paths within the 46-char value-column budget render as a BARE text
+ *  node directly in the cell — the Command-row shape, which is the only
+ *  construction whose triple-click selection provably stops at the text
+ *  end (selection paints the paragraph's box; ANY wrapper element —
+ *  block or inline-block — becomes that box and swallows the trailing
+ *  blank). Over budget, the head/tail split returns for middle
+ *  truncation (display compromise; full path in the title). */
+const pathFits = computed(() => tildePath(props.snapshot.config.path).length <= 46)
 const pathText = computed(() => tildePath(props.snapshot.config.path))
-const PATH_FITS_BUDGET = 46
 </script>
 
 <template>
@@ -556,25 +558,19 @@ const PATH_FITS_BUDGET = 46
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
-              <!-- Single text node while the path fits; the span must be
-                   fit-content (inline-block), NOT a full-width block —
-                   triple-click paragraph selection extends to the box
-                   edge, and a block box would swallow the trailing blank
-                   of the column (selection must end at the text, like
-                   the common-commands rows). Full text lives in the DOM
-                   under CSS truncation; middle-truncated head/tail spans
-                   only when over budget; title carries the full path in
-                   both layouts. Plain text, selectable -->
+              <!-- BARE text while the path fits (Command-row shape: copy =
+                   one line, triple-click stops at the text end — any
+                   wrapper span becomes the paragraph-selection box in
+                   WebKit); middle-truncated head/tail spans only when
+                   over budget (leading dirs ellipsized, project name
+                   kept); title carries the full path in both layouts.
+                   Plain text, selectable -->
               <div
                 class="min-w-0 select-text font-mono text-[12px] text-ink"
+                :class="{ 'truncate whitespace-nowrap': pathFits }"
                 :title="snapshot.config.path"
               >
-                <span
-                  v-if="pathText.length <= PATH_FITS_BUDGET"
-                  class="inline-block max-w-full truncate whitespace-nowrap"
-                >
-                  {{ pathText }}
-                </span>
+                <template v-if="pathFits">{{ pathText }}</template>
                 <span v-else class="flex min-w-0 items-baseline">
                   <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
                   <span class="shrink-0 whitespace-nowrap">{{ pathParts.tail }}</span>

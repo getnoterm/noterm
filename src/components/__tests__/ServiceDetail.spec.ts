@@ -210,18 +210,17 @@ describe("ServiceDetail two-column cards", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
-  it("Path row: a fitting path is ONE fit-content text node (triple-click selects to the text end, no trailing blank; selection copies one line); an over-budget path keeps the middle-truncated head/tail split", () => {
-    // Fits the 46-char budget → single inline-block span (fit-content, not
-    // a full-width block: paragraph selection must stop at the text), full
-    // text in the DOM
+  it("Path row: a fitting path is a BARE text node in the cell (Command-row shape — triple-click stops at the text end, no wrapper box); an over-budget path keeps the middle-truncated head/tail split", () => {
+    // Fits the 46-char budget → direct text, no wrapper span (any wrapper
+    // becomes the paragraph-selection box in WebKit triple-click)
     const fitting = mountDetail(snapshot({ path: "/Users/demo/code/fe-co" }))
     const fittingRow = fitting.findAll(".drow").find((r) => r.text().includes(t("detail.path")))
-    const single = fittingRow?.find("span.inline-block.truncate")
-    expect(single?.exists()).toBe(true)
-    expect(single?.text()).toBe("~/code/fe-co")
-    // Guard against reintroducing a full-width box: the selection extent
-    // detail is only observable via layout, so pin the class contract
-    expect(fittingRow?.find("span.block").exists()).toBe(false)
+    const cell = fittingRow?.find("div.font-mono")
+    expect(cell?.exists()).toBe(true)
+    expect(cell?.classes()).toContain("truncate")
+    expect(cell?.element.childNodes).toHaveLength(1)
+    expect(cell?.text()).toBe("~/code/fe-co")
+    expect(fittingRow?.find("span").exists()).toBe(false)
 
     // Over budget → head/tail spans (leading dirs ellipsized, name kept)
     const long = mountDetail(
