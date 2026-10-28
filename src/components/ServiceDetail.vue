@@ -556,17 +556,23 @@ const PATH_FITS_BUDGET = 46
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
-              <!-- Single text node while the path fits (copy = one line,
-                   full text lives in the DOM under CSS truncation);
-                   middle-truncated head/tail spans only when it doesn't
-                   (leading directories ellipsized, project name kept);
-                   title carries the full path as a fallback in both
-                   layouts. Plain text, selectable -->
+              <!-- Single text node while the path fits; the span must be
+                   fit-content (inline-block), NOT a full-width block —
+                   triple-click paragraph selection extends to the box
+                   edge, and a block box would swallow the trailing blank
+                   of the column (selection must end at the text, like
+                   the common-commands rows). Full text lives in the DOM
+                   under CSS truncation; middle-truncated head/tail spans
+                   only when over budget; title carries the full path in
+                   both layouts. Plain text, selectable -->
               <div
                 class="min-w-0 select-text font-mono text-[12px] text-ink"
                 :title="snapshot.config.path"
               >
-                <span v-if="pathText.length <= PATH_FITS_BUDGET" class="block truncate whitespace-nowrap">
+                <span
+                  v-if="pathText.length <= PATH_FITS_BUDGET"
+                  class="inline-block max-w-full truncate whitespace-nowrap"
+                >
                   {{ pathText }}
                 </span>
                 <span v-else class="flex min-w-0 items-baseline">

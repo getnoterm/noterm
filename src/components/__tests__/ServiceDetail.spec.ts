@@ -210,13 +210,18 @@ describe("ServiceDetail two-column cards", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
-  it("Path row: a fitting path is ONE text node (selection copies one line); an over-budget path keeps the middle-truncated head/tail split", () => {
-    // Fits the 46-char budget → single span, full text in the DOM
+  it("Path row: a fitting path is ONE fit-content text node (triple-click selects to the text end, no trailing blank; selection copies one line); an over-budget path keeps the middle-truncated head/tail split", () => {
+    // Fits the 46-char budget → single inline-block span (fit-content, not
+    // a full-width block: paragraph selection must stop at the text), full
+    // text in the DOM
     const fitting = mountDetail(snapshot({ path: "/Users/demo/code/fe-co" }))
     const fittingRow = fitting.findAll(".drow").find((r) => r.text().includes(t("detail.path")))
-    const single = fittingRow?.find("span.block.truncate")
+    const single = fittingRow?.find("span.inline-block.truncate")
     expect(single?.exists()).toBe(true)
     expect(single?.text()).toBe("~/code/fe-co")
+    // Guard against reintroducing a full-width box: the selection extent
+    // detail is only observable via layout, so pin the class contract
+    expect(fittingRow?.find("span.block").exists()).toBe(false)
 
     // Over budget → head/tail spans (leading dirs ellipsized, name kept)
     const long = mountDetail(
