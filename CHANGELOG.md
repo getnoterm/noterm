@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI tool updates no longer time out at 3 minutes** (now 30): brew
+  pays an auto-update pass before the first byte and cask-class
+  artifacts reach GB scale (e.g. the Flutter SDK), so a 3-minute
+  wall clock killed updates mid-download with no error tail — the
+  update just stopped at "Fetching". Uninstalls keep the 3-minute cap
+  (they only remove files).
+
 ### Changed
 
 - **Project detail: "Edit config" moved into the header action row** (always

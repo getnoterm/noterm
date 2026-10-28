@@ -804,13 +804,19 @@ impl Engine {
         }
         self.cli.bump_event();
 
-        let kind = if action == crate::cli::action::CliAction::Update {
-            "update"
+        // Wall-clock cap per kind. Updates run package-manager upgrades
+        // whose wall time is dominated by downloads (brew pays an
+        // auto-update pass before the first byte; cask-class artifacts
+        // reach GB scale), so they get 30 minutes; uninstalls only
+        // remove files and stay at 3 minutes. The cap guards stuck
+        // processes, not slow transfers.
+        let (kind, timeout_secs) = if action == crate::cli::action::CliAction::Update {
+            ("update", 1800u64)
         } else {
-            "uninstall"
+            ("uninstall", 180u64)
         };
         let (path, result) = self
-            .run_queued_cli_action(tool.source, key, kind, &cmd, 180)
+            .run_queued_cli_action(tool.source, key, kind, &cmd, timeout_secs)
             .await;
         self.cli.active_actions.remove(key);
         // Clearing the action registration must have an event fallback:
