@@ -333,6 +333,14 @@ const pathParts = computed(() => {
   if (last <= 0) return { head: "", tail: full }
   return { head: full.slice(0, last + 1), tail: full.slice(last + 1) }
 })
+
+/** Paths that fit the value-column budget render as ONE text node: the
+ *  two-span flex split (for middle truncation) puts the halves in
+ *  separate flex items, and WebKit serializes a selection crossing them
+ *  with a line break — copied paths must come out as one line. Over
+ *  budget the split layout returns; 46 matches shortPath's budget. */
+const pathText = computed(() => tildePath(props.snapshot.config.path))
+const PATH_FITS_BUDGET = 46
 </script>
 
 <template>
@@ -548,12 +556,20 @@ const pathParts = computed(() => {
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
-              <!-- Middle-truncated single line (same mental model as the
-                   list/card ~ abbreviation): leading directories ellipsized,
-                   trailing project name intact; title carries the full path
-                   as a fallback. Plain text, selectable -->
-              <div class="min-w-0 select-text font-mono text-[12px] text-ink">
-                <span class="flex min-w-0 items-baseline" :title="snapshot.config.path">
+              <!-- Single text node while the path fits (copy = one line,
+                   full text lives in the DOM under CSS truncation);
+                   middle-truncated head/tail spans only when it doesn't
+                   (leading directories ellipsized, project name kept);
+                   title carries the full path as a fallback in both
+                   layouts. Plain text, selectable -->
+              <div
+                class="min-w-0 select-text font-mono text-[12px] text-ink"
+                :title="snapshot.config.path"
+              >
+                <span v-if="pathText.length <= PATH_FITS_BUDGET" class="block truncate whitespace-nowrap">
+                  {{ pathText }}
+                </span>
+                <span v-else class="flex min-w-0 items-baseline">
                   <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
                   <span class="shrink-0 whitespace-nowrap">{{ pathParts.tail }}</span>
                 </span>

@@ -210,6 +210,23 @@ describe("ServiceDetail two-column cards", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
+  it("Path row: a fitting path is ONE text node (selection copies one line); an over-budget path keeps the middle-truncated head/tail split", () => {
+    // Fits the 46-char budget → single span, full text in the DOM
+    const fitting = mountDetail(snapshot({ path: "/Users/demo/code/fe-co" }))
+    const fittingRow = fitting.findAll(".drow").find((r) => r.text().includes(t("detail.path")))
+    const single = fittingRow?.find("span.block.truncate")
+    expect(single?.exists()).toBe(true)
+    expect(single?.text()).toBe("~/code/fe-co")
+
+    // Over budget → head/tail spans (leading dirs ellipsized, name kept)
+    const long = mountDetail(
+      snapshot({ path: "/Users/demo/workspace/code/projects/very-long-project-name-here" }),
+    )
+    const longRow = long.findAll(".drow").find((r) => r.text().includes(t("detail.path")))
+    expect(longRow?.find("span.flex").exists()).toBe(true)
+    expect(longRow?.find("span.flex").text()).toContain("very-long-project-name-here")
+  })
+
   it("error state: Runtime card error block (plain-language attribution + exit code), selectable plain text (one-click copy retired)", async () => {
     const wrapper = mountDetail(
       snapshot({}, { status: "error", exit_code: 1, message: "端口 9100 被占用" }),
