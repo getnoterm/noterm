@@ -334,13 +334,12 @@ const pathParts = computed(() => {
   return { head: full.slice(0, last + 1), tail: full.slice(last + 1) }
 })
 
-/** Paths within the 46-char value-column budget render as a BARE text
- *  node directly in the cell — the Command-row shape, which is the only
- *  construction whose triple-click selection provably stops at the text
- *  end (selection paints the paragraph's box; ANY wrapper element —
- *  block or inline-block — becomes that box and swallows the trailing
- *  blank). Over budget, the head/tail split returns for middle
- *  truncation (display compromise; full path in the title). */
+/** Paths within the 46-char value-column budget render EXACTLY like the
+ *  Command row: bare text in the plain value cell — same classes, no
+ *  truncation, no title, no wrapper element of any kind. Selection
+ *  geometry then cannot differ from Command's (the user's reference:
+ *  triple-click stops at the text end there). Over budget, the head/tail
+ *  split returns for middle truncation. */
 const pathFits = computed(() => tildePath(props.snapshot.config.path).length <= 46)
 const pathText = computed(() => tildePath(props.snapshot.config.path))
 </script>
@@ -558,18 +557,13 @@ const pathText = computed(() => tildePath(props.snapshot.config.path))
             </div>
             <div class="drow">
               <span class="text-[12px] text-ink-secondary">{{ t("detail.path") }}</span>
-              <!-- BARE text while the path fits (Command-row shape: copy =
-                   one line, triple-click stops at the text end — any
-                   wrapper span becomes the paragraph-selection box in
-                   WebKit); middle-truncated head/tail spans only when
-                   over budget (leading dirs ellipsized, project name
-                   kept); title carries the full path in both layouts.
-                   Plain text, selectable -->
-              <div
-                class="min-w-0 select-text font-mono text-[12px] text-ink"
-                :class="{ 'truncate whitespace-nowrap': pathFits }"
-                :title="snapshot.config.path"
-              >
+              <!-- Fitting paths are EXACTLY the Command row's shape: bare
+                   text in the plain value cell (identical class set, no
+                   truncation/title/wrapper) so selection geometry cannot
+                   differ from Command's. Over budget only: middle-truncated
+                   head/tail spans (leading dirs ellipsized, project name
+                   kept). Plain text, selectable -->
+              <div class="min-w-0 select-text font-mono text-[12px] text-ink">
                 <template v-if="pathFits">{{ pathText }}</template>
                 <span v-else class="flex min-w-0 items-baseline">
                   <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>

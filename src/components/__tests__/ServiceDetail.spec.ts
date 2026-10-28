@@ -210,17 +210,23 @@ describe("ServiceDetail two-column cards", () => {
     expect(text).toContain(t("detail.activity"))
   })
 
-  it("Path row: a fitting path is a BARE text node in the cell (Command-row shape — triple-click stops at the text end, no wrapper box); an over-budget path keeps the middle-truncated head/tail split", () => {
-    // Fits the 46-char budget → direct text, no wrapper span (any wrapper
-    // becomes the paragraph-selection box in WebKit triple-click)
+  it("Path row: a fitting path is byte-identical in shape to the Command row (plain cell, no truncation/title/wrapper); an over-budget path keeps the middle-truncated head/tail split", () => {
+    const commandRow = mountDetail(snapshot())
+    // Both cells share the exact same class list — selection geometry cannot differ
+    const cmdCell = commandRow
+      .findAll(".drow")
+      .find((r) => r.text().includes(t("detail.command")))
+      ?.find("div.font-mono")
     const fitting = mountDetail(snapshot({ path: "/Users/demo/code/fe-co" }))
-    const fittingRow = fitting.findAll(".drow").find((r) => r.text().includes(t("detail.path")))
-    const cell = fittingRow?.find("div.font-mono")
-    expect(cell?.exists()).toBe(true)
-    expect(cell?.classes()).toContain("truncate")
-    expect(cell?.element.childNodes).toHaveLength(1)
-    expect(cell?.text()).toBe("~/code/fe-co")
-    expect(fittingRow?.find("span").exists()).toBe(false)
+    const fittingCell = fitting
+      .findAll(".drow")
+      .find((r) => r.text().includes(t("detail.path")))
+      ?.find("div.font-mono")
+    expect(fittingCell?.classes()).toEqual(cmdCell?.classes())
+    expect(fittingCell?.attributes("title")).toBeUndefined()
+    expect(fittingCell?.element.childNodes).toHaveLength(1)
+    expect(fittingCell?.text()).toBe("~/code/fe-co")
+    expect(fitting.find(".drow span").exists()).toBe(false)
 
     // Over budget → head/tail spans (leading dirs ellipsized, name kept)
     const long = mountDetail(
