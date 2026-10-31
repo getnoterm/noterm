@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-10-31
+
 ### Fixed
 
 - **CLI tool updates no longer time out at 3 minutes** (now 30): brew
@@ -14,9 +16,42 @@ project adheres to [Semantic Versioning](https://semver.org/).
   wall clock killed updates mid-download with no error tail — the
   update just stopped at "Fetching". Uninstalls keep the 3-minute cap
   (they only remove files).
+- **No more phantom "update available" from a repository's tag list**:
+  when a tool's version is looked up on GitHub and the releases API is
+  unavailable (anonymous rate limit, common behind a shared proxy), the
+  tag-list fallback now only accepts tags that belong to the repository
+  itself (`v1.2.3`, `release-1.2`, or a prefix naming the repo). A
+  monorepo's sibling tags (`artifact-runtime-v2.4.0` next to codex's
+  `rust-v0.165.0`) used to surface as the tool's latest version, so an
+  up-to-date tool kept showing an update it could never install. The
+  releases-API failure and the fallback are now logged with their cause.
+- **Custom update commands are checked before they run**: a command whose
+  program is not on the app's PATH now fails up front naming the program
+  — and, when the binary exists elsewhere (typically a previous Node
+  version's global bin after an nvm switch), its location — instead of
+  the bare "update failed" from a `command not found` exit.
+- **The update-all result row is no longer a dead end**: a partial result
+  offers "Retry failed" (just the failed subset, no second confirmation)
+  and both result rows can be dismissed; a failure fixed through the
+  row's own update button drops off the result line by itself. Failure
+  reasons on the row are now the localized engine errors rather than a
+  generic "update failed".
+- **Empty tool views no longer render as `matching ""`**: an empty search
+  shows a per-view statement — "Nothing to update" for the Updatable
+  view, "No tools in this view" for the rest; only a real search quotes
+  the query.
 
 ### Changed
 
+- **Project detail: "Show process tree" became a toggle switch** (macOS
+  System Settings style — label left, switch right, the whole row toggles);
+  the label no longer swaps between show/hide since the switch carries the
+  state.
+- **Tool detail: a manual check/update command is now editable whenever it
+  exists** — previously the editor was hidden for tools with a default
+  package-manager channel, so a stale manual command (configured before
+  the tool was recognized) silently shadowed the default channel with no
+  way to clear it from the UI.
 - **Project detail: "Edit config" moved into the header action row** (always
   available regardless of service state); the duplicate entries in the ⋯
   menu and the Configuration card header were removed — dogfood feedback:

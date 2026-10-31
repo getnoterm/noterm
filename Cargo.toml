@@ -10,7 +10,7 @@ members = ["src-tauri", "crates/noterm-engine", "crates/noterm-server", "crates/
 # makes CI verify tag == this version and fail otherwise — prevents
 # tag/version drift, which once produced ghost update sources the
 # auto-updater could detect but never install.
-version = "0.9.3"
+version = "0.9.4"
 edition = "2024"
 # Dual licensing: MIT for maximum adoption, Apache-2.0 for the patent
 # grant and patent-retaliation clause — NoTerm ships local HTTP API /
