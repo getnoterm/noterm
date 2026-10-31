@@ -168,14 +168,22 @@ const procRows = computed(() => props.live?.processes ?? [])
       </ul>
     </template>
 
+    <!-- Process tree switch (macOS System Settings row): the whole row is
+         the control — label left, native toggle right; the tree follows the
+         switch state with no extra reveal copy (the switch carries the
+         on/off, so the label never swaps between show/hide) -->
     <button
       v-if="procRows.length > 0"
       type="button"
-      class="mt-2.5 text-[12px] font-medium text-ink-muted transition-colors hover:text-ink"
-      :aria-expanded="treeOpen"
+      role="switch"
+      :aria-checked="treeOpen"
+      class="nt-switch-row mt-3 -mx-1 px-1 py-0.5"
       @click="treeOpen = !treeOpen"
     >
-      {{ treeOpen ? t("detail.hideTree") : t("detail.showTree") }}
+      <span class="text-[12px] text-ink">{{ t("detail.showTree") }}</span>
+      <span class="nt-switch" :class="treeOpen ? 'bg-accent' : ''" aria-hidden="true"
+        ><span class="nt-switch-knob"
+      /></span>
     </button>
     <div
       v-if="treeOpen && procRows.length > 0"

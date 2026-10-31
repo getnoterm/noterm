@@ -583,6 +583,33 @@
     background-color: transparent;
   }
 
+  /* macOS System Settings style toggle switch: the whole row is the control
+     (role=switch lives on the row button — System Settings rows toggle from
+     anywhere on the row; the visual track is decorative, aria-hidden). Label
+     left, track right; the knob slides on the design-system easing. The on
+     color is template-bound (`bg-accent` class) — state-dependent classes
+     stay observable to the unit tests, which don't load this stylesheet.
+     w-full is load-bearing: a button shrink-to-fits its content, so the
+     justify-between would have no free space to distribute without it. */
+  .nt-switch-row {
+    @apply flex w-full cursor-pointer items-center justify-between gap-3 rounded-[6px] transition-colors hover:bg-fill focus-visible:outline-none;
+  }
+  .nt-switch-row:focus-visible {
+    box-shadow: 0 0 0 2px var(--nt-accent);
+  }
+  .nt-switch {
+    @apply relative h-[22px] w-[38px] shrink-0 rounded-full bg-control transition-colors duration-200;
+    transition-timing-function: var(--ease-smooth);
+  }
+  .nt-switch-knob {
+    @apply absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    transition: transform 0.2s var(--ease-smooth);
+  }
+  .nt-switch-row[aria-checked="true"] .nt-switch-knob {
+    transform: translateX(16px);
+  }
+
   /* Drag veil (see the --nt-window-veil comment) */
   .drag-veil {
     background: var(--nt-window-veil);
