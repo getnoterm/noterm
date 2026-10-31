@@ -226,7 +226,10 @@ describe("ServiceDetail two-column cards", () => {
     expect(fittingCell?.attributes("title")).toBeUndefined()
     expect(fittingCell?.element.childNodes).toHaveLength(1)
     expect(fittingCell?.text()).toBe("~/code/fe-co")
-    expect(fitting.find(".drow span").exists()).toBe(false)
+    // No wrapper span inside the VALUE CELL (a card-wide span search would
+    // hit every row's label span — this line never ran before, the
+    // childNodes assertion above always threw first)
+    expect(fittingCell?.find("span").exists()).toBe(false)
 
     // Over budget → head/tail spans (leading dirs ellipsized, name kept)
     const long = mountDetail(

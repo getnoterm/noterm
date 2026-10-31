@@ -562,10 +562,15 @@ const pathText = computed(() => tildePath(props.snapshot.config.path))
                    truncation/title/wrapper) so selection geometry cannot
                    differ from Command's. Over budget only: middle-truncated
                    head/tail spans (leading dirs ellipsized, project name
-                   kept). Plain text, selectable -->
-              <div class="min-w-0 select-text font-mono text-[12px] text-ink">
-                <template v-if="pathFits">{{ pathText }}</template>
-                <span v-else class="flex min-w-0 items-baseline">
+                   kept). Plain text, selectable. The condition sits on the
+                   cell itself — a <template v-if> fragment drops dev anchor
+                   comments into the cell and breaks the bare-text shape -->
+              <div
+                v-if="pathFits"
+                class="min-w-0 select-text font-mono text-[12px] text-ink"
+              >{{ pathText }}</div>
+              <div v-else class="min-w-0 select-text font-mono text-[12px] text-ink">
+                <span class="flex min-w-0 items-baseline">
                   <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{{ pathParts.head }}</span>
                   <span class="shrink-0 whitespace-nowrap">{{ pathParts.tail }}</span>
                 </span>
