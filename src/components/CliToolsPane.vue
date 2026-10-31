@@ -73,6 +73,7 @@ import { locale, type MessageKey, t, tError } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import {
+  errorReason,
   runUpdateAllSerial,
   toUpdateAllItem,
   type UpdateAllItem,
@@ -572,11 +573,15 @@ function formatFileSize(bytes: number): string {
   return `${v >= 100 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`
 }
 
-/** Two empty states: no tools at all on the machine / data exists but the
- *  filter or search has no hits (an honest statement, no guidance copy) */
+/** Empty states: no tools at all on the machine / a search with no hits /
+ *  a view filter with no hits (search quotes the query; an empty search
+ *  must not render as matching "") */
 const emptyState = computed(() => {
   if (store.tools.length === 0) return { title: t("cli.emptyTitle"), hint: t("cli.emptyHint") }
-  return { title: t("cli.noMatch", { query: props.search }), hint: "" }
+  if (props.search.trim() !== "")
+    return { title: t("cli.noMatch", { query: props.search }), hint: "" }
+  if (props.filter === "updatable") return { title: t("cli.updatableEmpty"), hint: "" }
+  return { title: t("cli.viewEmpty"), hint: "" }
 })
 
 // ---------- Attribution copy (tiered) ----------
@@ -1075,16 +1080,22 @@ function confirmRemoveSelected() {
 // without losing state — the running/result state is still there when you
 // come back. Feedback language (UI-RULES §4): success gets zero toasts,
 // the result row takes over; failures aggregate into the result row with
-// no toast (the failed rows' inline ↓ doubles as the retry entry). After
-// confirmation, the existing single-tool update action is called serially,
-// one by one (the front end never runs them concurrently; the engine's
-// same-origin queue is a second line of defense); while running, the
-// batch's inline row buttons go busy in sync.
+// no toast. The result row is never a dead end: a partial result offers
+// "Retry failed" (just the failed subset, no second confirmation) and
+// both result phases offer dismiss; the failed rows' inline ↓ still
+// retries one at a time, and a failure fixed that way drops off the row
+// by itself. After confirmation, the existing single-tool update action
+// is called serially, one by one (the front end never runs them
+// concurrently; the engine's same-origin queue is a second line of
+// defense); while running, the active run's inline row buttons go busy
+// in sync.
 
 const updateAllPhase = ref<"idle" | "running" | "done">("idle")
-/** In-batch queue: a snapshot of the updatable set at confirmation time (list refreshes during the run don't rewrite the queue) */
+/** In-batch queue: a snapshot of every key this batch has touched (confirmation set plus retried subsets; list refreshes during the run don't rewrite it) — the yield watch's "already processed" set */
 const updateAllQueue = ref<UpdateAllItem[]>([])
-/** Current index within the batch (0-based; +1 in the running copy) */
+/** The items being executed right now (the whole batch, or just the failed subset on retry): drives the busy state and the i/n progress */
+const updateAllActive = ref<UpdateAllItem[]>([])
+/** Current index within the active run (0-based; +1 in the running copy) */
 const updateAllIndex = ref(0)
 const updateAllResults = ref<UpdateAllOutcome[]>([])
 
@@ -1099,11 +1110,11 @@ const updateAllBatchList = computed(() =>
   updateBarScoped.value ? updateAllBatch(scopedList.value) : [],
 )
 
-/** Inline busy state for batch entries (queued included): v1 doesn't
- *  distinguish queued from running — row buttons spin uniformly, matching
- *  the engine's active_actions semantics */
+/** Inline busy state for entries of the active run (queued included): v1
+ *  doesn't distinguish queued from running — row buttons spin uniformly,
+ *  matching the engine's active_actions semantics */
 function isBatchBusy(key: string): boolean {
-  return updateAllPhase.value === "running" && updateAllQueue.value.some((i) => i.key === key)
+  return updateAllPhase.value === "running" && updateAllActive.value.some((i) => i.key === key)
 }
 
 /** Bar visibility: inside an eligible view, not in a search context, and
@@ -1122,9 +1133,9 @@ const updateBarModel = computed<UpdateAllBarModel | null>(() => {
   if (phase === "running") {
     return {
       phase: "running",
-      current: updateAllQueue.value[updateAllIndex.value]?.name ?? "",
+      current: updateAllActive.value[updateAllIndex.value]?.name ?? "",
       index: updateAllIndex.value + 1,
-      total: updateAllQueue.value.length,
+      total: updateAllActive.value.length,
     }
   }
   if (phase === "done") {
@@ -1153,6 +1164,7 @@ const updateBarModel = computed<UpdateAllBarModel | null>(() => {
     return {
       phase: "partial",
       okCount: ok.length,
+      failedCount: failed.length,
       failText: t("cli.updateAllFailCount", {
         m: failed.length,
         names: failed
@@ -1178,21 +1190,38 @@ const updateBarModel = computed<UpdateAllBarModel | null>(() => {
 function resetUpdateAllBar() {
   updateAllPhase.value = "idle"
   updateAllQueue.value = []
+  updateAllActive.value = []
   updateAllIndex.value = 0
   updateAllResults.value = []
 }
 
-/** The result row yields: when the next list refresh brings an updatable
- *  set (≥2) that the previous batch never processed, reset to standby.
- *  Yielding only takes effect within its own view context — the batch set
- *  follows the view (empty outside, the watch is blocked by the length<2
- *  guard); switching views only hides without losing state, and it is
- *  still there when you come back. Leftovers inside the batch (the failed
- *  / self-upgrade successes with no version change) don't trigger it —
- *  that is exactly what the result row just said; popping the standby bar
- *  again in place would be saying the same sentence twice */
+/** The result row yields on list content, never on view switches (the
+ *  batch set follows the view — empty outside, the watch is blocked by
+ *  the length<2 guard; switching views only hides without losing state,
+ *  and it is still there when you come back). Two triggers:
+ *  - a failed entry is no longer updatable anywhere in the list (its
+ *    inline ↓ succeeded, its latest got corrected, it was uninstalled):
+ *    that failure line is stale and is dropped — judged against the whole
+ *    list, not the view, so a view switch never drops it; with no failure
+ *    left the row has nothing true to say and clears;
+ *  - the next refresh brings an updatable set (≥2) the batch never
+ *    processed: reset to standby. Leftovers inside the batch (the failed
+ *    / self-upgrade successes with no version change) don't trigger it —
+ *    that is exactly what the result row just said; popping the standby
+ *    bar again in place would be saying the same sentence twice */
 watch(updateAllBatchList, (batch) => {
-  if (updateAllPhase.value !== "done" || batch.length < 2) return
+  if (updateAllPhase.value !== "done") return
+  const updatable = new Set(updateAllBatch(store.tools).map((e) => e.tool.key))
+  const results = updateAllResults.value
+  const kept = results.filter((r) => r.ok || updatable.has(r.key))
+  if (kept.length !== results.length) {
+    if (!kept.some((r) => !r.ok)) {
+      resetUpdateAllBar()
+      return
+    }
+    updateAllResults.value = kept
+  }
+  if (batch.length < 2) return
   const processed = new Set(updateAllQueue.value.map((i) => i.key))
   if (batch.some((e) => !processed.has(e.tool.key))) resetUpdateAllBar()
 })
@@ -1223,13 +1252,33 @@ function confirmUpdateAll() {
   const items = updateAllBatchList.value.map(toUpdateAllItem)
   if (items.length === 0) return
   updateAllQueue.value = items
-  updateAllIndex.value = 0
   updateAllResults.value = []
-  updateAllPhase.value = "running"
   void runUpdateAll(items)
 }
 
-async function runUpdateAll(items: UpdateAllItem[]) {
+/** Re-run just the failed subset of a partial result (the risk was
+ *  confirmed once for the batch; a retry is not a new batch). Entries
+ *  gone from the list are skipped; successes already on the row are
+ *  kept, so the row keeps reporting the whole batch */
+function retryUpdateAllFailed() {
+  if (updateAllPhase.value !== "done") return
+  const failedKeys = new Set(updateAllResults.value.filter((r) => !r.ok).map((r) => r.key))
+  const items = store.tools.filter((e) => failedKeys.has(e.tool.key)).map(toUpdateAllItem)
+  if (items.length === 0) {
+    resetUpdateAllBar()
+    return
+  }
+  const queued = new Set(updateAllQueue.value.map((i) => i.key))
+  updateAllQueue.value = [...updateAllQueue.value, ...items.filter((i) => !queued.has(i.key))]
+  const kept = updateAllResults.value.filter((r) => r.ok)
+  updateAllResults.value = kept
+  void runUpdateAll(items, kept)
+}
+
+async function runUpdateAll(items: UpdateAllItem[], keep: UpdateAllOutcome[] = []) {
+  updateAllActive.value = items
+  updateAllIndex.value = 0
+  updateAllPhase.value = "running"
   const outcomes = await runUpdateAllSerial(
     items,
     async (key) => {
@@ -1242,8 +1291,13 @@ async function runUpdateAll(items: UpdateAllItem[]) {
     (i) => {
       updateAllIndex.value = i
     },
+    // The engine's coded errors ({code, detail, hint}) carry the real
+    // reason (a command not found, a binary outside the toolchain…); the
+    // Error-only reader would collapse them into "update failed"
+    (e) => errorReason(e) ?? tError(e),
   )
-  updateAllResults.value = outcomes
+  updateAllResults.value = [...keep, ...outcomes]
+  updateAllActive.value = []
   updateAllPhase.value = "done"
   // Reconcile the list once more after completion (each action already
   // triggered its own engine rescan; this only picks up the final
@@ -2098,7 +2152,12 @@ defineExpose({
                  without a package-manager upgrade channel —
                  standalone/unknown/pipx/go/npx, plus tools with a repo URL
                  -->
-            <div v-if="!selected.checkable" class="fcell">
+            <!-- The manual check-command editor is hidden for tools with a
+                 default check channel — but a STALE manual command (the
+                 source changed under it, or it was configured before the
+                 tool was recognized) must stay visible, or it silently
+                 shadows the default channel with no way to clear it -->
+            <div v-if="!selected.checkable || selected.check_cmd" class="fcell">
               <small>{{ t("cli.infoCheckCmd") }}</small>
               <div class="fval mono">
                 <button
@@ -2124,7 +2183,7 @@ defineExpose({
                 />
               </div>
             </div>
-            <div v-if="!updateSupported(selected.tool)" class="fcell">
+            <div v-if="!updateSupported(selected.tool) || selected.update_cmd" class="fcell">
               <small>{{ t("cli.infoUpdateCmd") }}</small>
               <div class="fval mono">
                 <button
@@ -2514,6 +2573,8 @@ defineExpose({
         data-parity="update-bar"
         class="mx-3 mt-3"
         @run="requestUpdateAll"
+        @retry="retryUpdateAllFailed"
+        @dismiss="resetUpdateAllBar"
       />
       <div
         class="@container min-h-0 flex-1 overflow-y-auto p-3 [mask-image:linear-gradient(to_bottom,transparent_0,black_10px,black_calc(100%-10px),transparent)]"
@@ -2693,6 +2754,8 @@ defineExpose({
         data-parity="update-bar"
         class="mx-3 mt-3"
         @run="requestUpdateAll"
+        @retry="retryUpdateAllFailed"
+        @dismiss="resetUpdateAllBar"
       />
       <div class="mx-3 flex shrink-0 items-center gap-4 border-b-[0.5px] border-hairline py-[9px] pl-3 pr-4 text-[11px] font-semibold tracking-[0.2px] text-ink-muted">
         <span class="flex w-[14px] shrink-0 justify-center" aria-hidden="true" />

@@ -81,13 +81,16 @@ export function errorReason(e: unknown): string | undefined {
  * concurrency); a single failure doesn't block the rest. After each action,
  * readVersionAfter fetches the post-action version (the caller must refresh
  * before reading). onProgress fires as each item starts (0-based index,
- * driving the "updating … (i/n)" display).
+ * driving the "updating … (i/n)" display). describeError turns a rejection
+ * into the row's reason phrase (default: Error.message / string only — the
+ * engine's coded errors need the caller's localizer, see tError).
  */
 export async function runUpdateAllSerial(
   items: UpdateAllItem[],
   runOne: (key: string) => Promise<void>,
   readVersionAfter: (key: string) => string | undefined,
   onProgress?: (index: number) => void,
+  describeError: (e: unknown) => string | undefined = errorReason,
 ): Promise<UpdateAllOutcome[]> {
   const outcomes: UpdateAllOutcome[] = []
   for (let i = 0; i < items.length; i++) {
@@ -109,7 +112,7 @@ export async function runUpdateAllSerial(
         from: item.version,
         to: undefined,
         ok: false,
-        reason: errorReason(e),
+        reason: describeError(e),
       })
     }
   }

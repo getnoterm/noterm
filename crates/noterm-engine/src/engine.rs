@@ -1044,6 +1044,34 @@ impl Engine {
             .user_command_for(key, check)
             .ok_or_else(|| CliRunError::bare("user_command_not_configured"))?;
         let is_update = !check;
+        let path = crate::shellenv::shell_path().await;
+        // A custom command names its binary by PATH, and the app's PATH is
+        // the login shell's (shellenv) — a tool left in a previous node
+        // version's global bin after an nvm switch is still listed (the
+        // scan walks every version dir) but /bin/sh exits 127 on it.
+        // Resolve argv[0] first: "update failed" is useless, the missing
+        // name and where the scanned binary actually sits are actionable
+        if let Some(head) = command_head_missing(&cmd, &path) {
+            let kind = if is_update { "update" } else { "check" };
+            let located = self
+                .cli
+                .tools_snapshot()
+                .get(key)
+                .map(|t| t.path.clone())
+                .filter(|p| {
+                    std::path::Path::new(p).file_name().and_then(|n| n.to_str()) == Some(&head)
+                        && std::path::Path::new(p).exists()
+                });
+            let err = match located {
+                Some(p) => CliRunError::with_detail("command_off_path", format!("{head}: {p}")),
+                None => CliRunError::with_detail("command_not_found", head),
+            };
+            self.cli.begin_action_log(key, kind);
+            self.cli
+                .append_action_log(key, &format!("{}\n", err.detail));
+            self.cli.end_action_log(key, false);
+            return Err(err);
+        }
         if is_update
             && !self
                 .cli
@@ -1069,7 +1097,6 @@ impl Engine {
                 Some(s) => self.cli.action_lanes.acquire(s).await,
                 None => None,
             };
-            let path = crate::shellenv::shell_path().await;
             let timeout = if is_update { 300 } else { 30 };
             // Action-output archive and broadcast: even a 30s check is
             // recorded (the full output beats the toast's first line)
@@ -2221,6 +2248,50 @@ impl CliRunError {
     }
 }
 
+/// argv[0] of a one-line shell command that PATH cannot resolve — the
+/// first token after any leading `NAME=value` assignments, quotes
+/// stripped; a token with a slash is checked as a path (`~/` expanded).
+/// Shell builtins and control words are not binaries and pass. None =
+/// resolvable, or not a plain command (then /bin/sh is the judge).
+fn command_head_missing(cmd: &str, path_env: &str) -> Option<String> {
+    const BUILTINS: &[&str] = &[
+        "cd", "export", "if", "for", "while", "set", "source", ".", "(", "{", ":", "eval", "exec",
+        "command", "test", "[",
+    ];
+    let head = cmd
+        .split_whitespace()
+        .find(|tok| !is_env_assignment(tok))?
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string();
+    if head.is_empty() || BUILTINS.contains(&head.as_str()) {
+        return None;
+    }
+    let found = if head.contains('/') {
+        let expanded = match head.strip_prefix("~/") {
+            Some(rest) => std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(rest))
+                .unwrap_or_else(|_| std::path::PathBuf::from(&head)),
+            None => std::path::PathBuf::from(&head),
+        };
+        expanded.is_file()
+    } else {
+        path_env
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .any(|d| std::path::Path::new(d).join(&head).is_file())
+    };
+    (!found).then_some(head)
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((name, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Maps high-confidence network-failure shapes in command output to a
 /// machine-readable cause code. Raw stderr tails are unreadable for regular
 /// users ("keeps failing with no clue why"); the frontend localizes the code
@@ -2311,6 +2382,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         panic!("timed out waiting for status");
+    }
+
+    /// argv[0] resolution mirrors what /bin/sh does with the same PATH:
+    /// leading assignments skipped, quotes stripped, slash paths checked
+    /// directly, builtins never reported
+    #[test]
+    fn command_head_resolution_mirrors_sh() {
+        let path = "/usr/bin:/bin";
+        assert_eq!(command_head_missing("ls -la", path), None);
+        assert_eq!(command_head_missing("FOO=1 BAR=x ls", path), None);
+        assert_eq!(command_head_missing("\"ls\" -1", path), None);
+        assert_eq!(command_head_missing("/bin/ls", path), None);
+        assert_eq!(command_head_missing("cd /tmp && ls", path), None);
+        assert_eq!(command_head_missing("", path), None);
+        assert_eq!(
+            command_head_missing("nt-no-such-bin-xyz upgrade", path).as_deref(),
+            Some("nt-no-such-bin-xyz")
+        );
+        assert_eq!(
+            command_head_missing("/nope/never/bin --flag", path).as_deref(),
+            Some("/nope/never/bin")
+        );
+        assert_eq!(
+            command_head_missing("curl -fsSL 'https://x' | bash", "/nowhere").as_deref(),
+            Some("curl")
+        );
     }
 
     /// Network-failure cause codes: high-confidence shapes of rate
@@ -2647,6 +2744,29 @@ mod tests {
         assert_eq!(e.tool.latest.as_deref(), Some("2.5.0"));
         assert_eq!(e.status, Some(crate::cli::CliStatus::UpdateAvailable));
 
+        // A command whose binary PATH cannot resolve is rejected before
+        // anything runs: the missing name is the error (not "exit code
+        // 127"), the output card records it, nothing stays registered
+        engine.cli_set_user(
+            key,
+            crate::cli::CliUserPatch {
+                update_cmd: Some("nt-no-such-bin-xyz upgrade --yes".into()),
+                ..Default::default()
+            },
+        );
+        let err = engine
+            .clone()
+            .run_cli_user_command(key, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "command_not_found");
+        assert_eq!(err.detail, "nt-no-such-bin-xyz");
+        let log = engine
+            .cli_action_log(key)
+            .expect("preflight failure is archived");
+        assert!(!log.running && log.ok == Some(false) && log.text.contains("nt-no-such-bin-xyz"));
+        assert!(!engine.cli_snapshot().running_actions.contains_key(key));
+
         // Upgrade command: executes successfully (side-effect evidence)
         // + triggers a rescan (the rescan clears real-machine scan
         // results beyond the demo; this tool isn't a demo key and will
@@ -2666,6 +2786,51 @@ mod tests {
             .await
             .unwrap();
         assert!(marker.exists(), "the upgrade command actually ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The scanned binary exists but sits outside the app's PATH (a tool
+    /// left in a previous node version's global bin after an nvm
+    /// switch): the error names the location, so the user learns where
+    /// it went instead of reading "command not found"
+    #[tokio::test]
+    async fn user_command_off_path_names_the_binary_location() {
+        let dir = std::env::temp_dir().join(format!("nt-offpath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("nt-ghostcli");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut p = std::fs::metadata(&bin).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&bin, p).unwrap();
+        }
+        let engine = std::sync::Arc::new(Engine::new(None));
+        let t = crate::cli::CliTool {
+            key: "bin:nt-ghostcli:nt-ghostcli".into(),
+            name: "nt-ghostcli".into(),
+            path: bin.to_string_lossy().to_string(),
+            source: crate::cli::CliSource::Standalone,
+            version: Some("1.0.0".into()),
+            ..mk_min_cli_tool()
+        };
+        let key = t.key.clone();
+        engine.cli.apply_scan(HashMap::from([(key.clone(), t)]));
+        engine.cli_set_user(
+            &key,
+            crate::cli::CliUserPatch {
+                update_cmd: Some("nt-ghostcli upgrade".into()),
+                ..Default::default()
+            },
+        );
+        let err = engine
+            .clone()
+            .run_cli_user_command(&key, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "command_off_path");
+        assert_eq!(err.detail, format!("nt-ghostcli: {}", bin.display()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

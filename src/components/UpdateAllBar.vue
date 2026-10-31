@@ -13,8 +13,14 @@
  * Feedback language (UI-RULES §4): the bar itself is role=status
  * aria-live=polite; success uses zero toasts — the result line takes over;
  * version pairs are selectable for verification (select-text).
+ *
+ * The result line must never be a dead end: a partial result carries
+ * "Retry failed" (re-runs just the failed subset) and both result phases
+ * carry a dismiss — a stuck "1 failed" with nothing to click reads as a
+ * frozen app, and the failed rows' inline ↓ is not discoverable as the
+ * retry entry.
  */
-import { ArrowDownToLine, CircleAlert, CircleCheck, Loader2 } from "@lucide/vue"
+import { ArrowDownToLine, CircleAlert, CircleCheck, Loader2, RotateCw, X } from "@lucide/vue"
 import { computed } from "vue"
 import { locale, t } from "@/lib/i18n"
 
@@ -37,13 +43,14 @@ export interface UpdateAllBarModel {
   total?: number
   /** success */
   pairs?: UpdateAllPair[]
-  /** partial: okCount = updated count, failText = the full "m failed: …" string */
+  /** partial: okCount = updated count, failedCount = how many to retry, failText = the full "m failed: …" string */
   okCount?: number
+  failedCount?: number
   failText?: string
 }
 
 const props = defineProps<{ model: UpdateAllBarModel }>()
-const emit = defineEmits<{ run: [] }>()
+const emit = defineEmits<{ run: []; retry: []; dismiss: [] }>()
 
 /** List/version-pair separator follows locale convention (zh uses the enumeration/fullwidth comma, en uses a comma) */
 const nameJoin = computed(() => (locale.value === "en" ? ", " : "，"))
@@ -91,8 +98,10 @@ const successCount = computed(() => props.model.pairs?.length ?? 0)
       </template>
     </p>
     <!-- Standby = solid-accent primary button (same ruling as the tool
-         detail header's "Update"); running = busy spinner disabled; result
-         phases have no button (the result line is the feedback) -->
+         detail header's "Update"); running = busy spinner disabled; a
+         partial result = secondary "Retry failed" + dismiss; a success
+         result = dismiss only (the result line stays the feedback, the
+         controls just keep it from becoming a dead end) -->
     <button
       v-if="model.phase === 'standby'"
       type="button"
@@ -111,5 +120,25 @@ const successCount = computed(() => props.model.pairs?.length ?? 0)
       <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
       {{ t("cli.updating") }}
     </button>
+    <template v-else>
+      <button
+        v-if="model.phase === 'partial'"
+        type="button"
+        class="btn-secondary shrink-0"
+        @click="emit('retry')"
+      >
+        <RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t("cli.updateAllRetry", { m: model.failedCount ?? 0 }) }}
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        :title="t('common.close')"
+        :aria-label="t('common.close')"
+        @click="emit('dismiss')"
+      >
+        <X class="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </template>
   </div>
 </template>

@@ -7,7 +7,7 @@ import CliToolsPane from "@/components/CliToolsPane.vue"
 import ProjectSidebar from "@/components/ProjectSidebar.vue"
 import type { CliActionLog, CliEntry, CliSnapshot, CliTool } from "@/lib/cliTypes"
 import { api } from "@/lib/commands"
-import { t } from "@/lib/i18n"
+import { t, tError } from "@/lib/i18n"
 import { popupNativeMenu } from "@/lib/nativeMenu"
 import { revealInFinder } from "@/lib/opener"
 import { useCliToolsStore } from "@/stores/clitools"
@@ -525,6 +525,29 @@ describe("CliToolsPane rendering", () => {
     })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).toContain(t("cli.noMatch", { query: "zzz不存在的工具" }))
+  })
+
+  it('view empty with an empty search never renders as matching "": the updatable view says "nothing to update", other views say "no tools in this view" (regression: everything just got updated)', async () => {
+    vi.mocked(api.cliSnapshot).mockResolvedValue({
+      tools: [entry({ status: "up_to_date" })], // lists non-empty, view filters are not
+      seq: 1,
+    } as CliSnapshot)
+    const store = useCliToolsStore()
+    await store.init()
+    const w1 = mount(CliToolsPane, {
+      props: { search: "", filter: "updatable", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(w1.text()).toContain(t("cli.updatableEmpty"))
+    expect(w1.text()).not.toContain('matching ""')
+    w1.unmount()
+    const w2 = mount(CliToolsPane, {
+      props: { search: "", filter: "agents", viewForm: "card" },
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(w2.text()).toContain(t("cli.viewEmpty"))
+    expect(w2.text()).not.toContain('matching ""')
+    w2.unmount()
   })
 })
 
@@ -2241,6 +2264,149 @@ describe("Update all bar", () => {
     expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
     expect(wrapper.text()).toContain("2 个未成功")
     expect(runButton(wrapper)).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  /** The partial row's "Retry failed" button */
+  const retryButton = (wrapper: ReturnType<typeof mount>, m: number) =>
+    bar(wrapper)
+      .findAll("button")
+      .find((b) => b.text().includes(t("cli.updateAllRetry", { m })))
+
+  /** The result row's dismiss (icon-only, aria-label = close) */
+  const dismissButton = (wrapper: ReturnType<typeof mount>) =>
+    bar(wrapper)
+      .findAll("button")
+      .find((b) => b.attributes("aria-label") === t("common.close"))
+
+  it("partial result is not a dead end: 'Retry failed' re-runs only the failed subset without a second confirmation, keeps the earlier successes on the row, and lands on the success row when they all pass", async () => {
+    const snap = updatableSnap()
+    let failAa = true
+    const calls: string[] = []
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      calls.push(key)
+      const idx = snap.tools.findIndex((e) => e.tool.key === key)
+      if (key === "npm:a:a" && failAa) throw new Error("网络超时")
+      snap.tools[idx].tool.version = snap.tools[idx].tool.latest
+      snap.tools[idx].status = "up_to_date"
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    await runButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 2 }))
+    expect(retryButton(wrapper, 1)).toBeDefined()
+    expect(dismissButton(wrapper)).toBeDefined()
+
+    // Retry: only aa fires again, ask is not shown a second time
+    failAa = false
+    vi.mocked(ask).mockClear()
+    await retryButton(wrapper, 1)?.trigger("click")
+    await flushPromises()
+    expect(ask).not.toHaveBeenCalled()
+    expect(calls).toEqual(["npm:demo:demo", "npm:a:a", "npm:b:b", "npm:a:a"])
+    // All three now on the success row: the earlier successes were kept
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 3 }))
+    expect(wrapper.text()).toContain("demo 1.0.0 → 2.0.0")
+    expect(wrapper.text()).toContain("aa 1.0.0 → 1.1.0")
+    expect(wrapper.text()).toContain("bb 2.0.0 → 2.1.0")
+    expect(retryButton(wrapper, 1)).toBeUndefined()
+    expect(dismissButton(wrapper)).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it("dismiss clears the result row: back to standby when ≥2 are still updatable, gone when nothing is left", async () => {
+    const snap = updatableSnap()
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      if (key !== "npm:demo:demo") throw new Error("安装脚本退出 1")
+      snap.tools[0].tool.version = "2.0.0"
+      snap.tools[0].status = "up_to_date"
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    await runButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
+    // Dismiss → the two failed leftovers are a fresh standby set again
+    await dismissButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(t("cli.updateAllPartialLead", { k: 1 }))
+    expect(wrapper.text()).toContain(t("cli.updateAllCount", { n: 2 }))
+    expect(runButton(wrapper)).toBeDefined()
+
+    // A full success then dismissed with nothing updatable left: the bar goes away
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      const idx = snap.tools.findIndex((e) => e.tool.key === key)
+      snap.tools[idx].tool.version = snap.tools[idx].tool.latest
+      snap.tools[idx].status = "up_to_date"
+      snap.seq += 1
+    })
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    await runButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllDoneLead", { n: 2 }))
+    await dismissButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(bar(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it("a failure fixed through the inline ↓ drops off the row by itself; with no failure left the row clears (no stale 'not updated' after a restart-free recovery)", async () => {
+    const snap = updatableSnap()
+    let failAa = true
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      if (key === "npm:a:a" && failAa) throw new Error("网络超时")
+      const idx = snap.tools.findIndex((e) => e.tool.key === key)
+      snap.tools[idx].tool.version = snap.tools[idx].tool.latest
+      snap.tools[idx].status = "up_to_date"
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    await runButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }))
+    // Inline ↓ on aa succeeds this time → aa leaves the updatable set → its failure line is stale
+    failAa = false
+    const aaCard = wrapper.findAll("article").find((a) => a.text().includes("aa"))
+    await aaCard?.findAll(".control-btn")[0]?.trigger("click")
+    await flushPromises()
+    await useCliToolsStore().refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(wrapper.text()).not.toContain(
+      t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }),
+    )
+    // Nothing failed remains and nothing is updatable → the bar is gone, not frozen on an old sentence
+    expect(bar(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it("the engine's coded errors reach the row localized (a binary outside the toolchain names its location instead of 'update failed')", async () => {
+    const snap = updatableSnap()
+    snap.tools[1].update_cmd = "aa upgrade"
+    vi.mocked(api.cliRunUserCommand).mockRejectedValueOnce({
+      code: "command_off_path",
+      detail: "aa: /old/node/bin/aa",
+    })
+    vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
+      const idx = snap.tools.findIndex((e) => e.tool.key === key)
+      snap.tools[idx].tool.version = snap.tools[idx].tool.latest
+      snap.tools[idx].status = "up_to_date"
+      snap.seq += 1
+    })
+    const wrapper = await mountCard()
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    await runButton(wrapper)?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain(
+      t("cli.updateAllFailItem", {
+        name: "aa",
+        reason: tError({ code: "command_off_path", detail: "aa: /old/node/bin/aa" }),
+      }),
+    )
+    expect(wrapper.text()).not.toContain(t("cli.updateAllFailGeneric"))
     wrapper.unmount()
   })
 

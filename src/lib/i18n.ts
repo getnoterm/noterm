@@ -146,8 +146,7 @@ const zh = {
     peak: "峰值 {v}",
     last60s: "最近 60 秒",
     memByProcess: "内存按进程",
-    showTree: "展开进程树",
-    hideTree: "收起进程树",
+    showTree: "显示进程树",
     treeProcess: "进程",
     reachable: "可访问",
     notResponding: "无响应",
@@ -420,6 +419,9 @@ const zh = {
     commandTimeout: "命令执行超时（{detail}）",
     commandSpawnFailed: "无法启动命令（{detail}）",
     commandExitCode: "命令执行失败（{detail}）",
+    commandNotFound: "找不到命令：{detail}——请确认它已安装，或清掉这条自定义命令改用默认方式",
+    commandOffPath:
+      "命令装在当前工具链之外（{detail}），应用找不到它——在当前工具链下重装，或清掉这条自定义命令改用默认方式",
     missingToolUpdate: "{detail} 的程序已不在本机，无法更新；重新安装后此条目会自动恢复",
     missingToolUninstall: "{detail} 的程序已不在本机，无法卸载；重新安装后此条目会自动恢复",
     noPackageSemantics: "该工具没有包语义（独立二进制），请手动处理",
@@ -563,6 +565,8 @@ const zh = {
     binsHint: "含 {n} 个命令",
     viewRegistry: "在 {source} 查看",
     emptyTitle: "PATH 中未发现命令行工具",
+    viewEmpty: "该视图下没有工具",
+    updatableEmpty: "没有待更新的工具",
     attrFixTitle: "修正安装归因",
     attrFixDesc:
       "自动归因来自安装记录推断与 Agent 上报，可能不准。你确认的结果优先，且不会被自动改写。",
@@ -617,6 +621,7 @@ const zh = {
     updateAllFailCount: "{m} 个未成功：{names}",
     updateAllFailItem: "{name}（{reason}）",
     updateAllButton: "全部更新",
+    updateAllRetry: "重试未成功的 {m} 个",
     updateAllFailGeneric: "更新失败",
     updateAllConfirmTitle: "全部更新 {n} 个工具？",
     updateAllConfirmBody:
@@ -839,7 +844,6 @@ const en: Record<MessageKey, string> = {
   "detail.last60s": "Last 60 s",
   "detail.memByProcess": "Memory by process",
   "detail.showTree": "Show process tree",
-  "detail.hideTree": "Hide process tree",
   "detail.treeProcess": "Process",
   "detail.reachable": "Reachable",
   "detail.notResponding": "Not responding",
@@ -999,6 +1003,10 @@ const en: Record<MessageKey, string> = {
   "errors.commandTimeout": "Command timed out ({detail})",
   "errors.commandSpawnFailed": "Failed to start the command ({detail})",
   "errors.commandExitCode": "Command failed ({detail})",
+  "errors.commandNotFound":
+    "Command not found: {detail} — make sure it is installed, or clear this custom command to use the default",
+  "errors.commandOffPath":
+    "The command is installed outside the current toolchain ({detail}) and the app can't reach it — reinstall it under the current toolchain, or clear this custom command to use the default",
   "errors.missingToolUpdate":
     "{detail} is no longer on this machine and cannot be updated; reinstall it and this entry recovers automatically",
   "errors.missingToolUninstall":
@@ -1052,6 +1060,8 @@ const en: Record<MessageKey, string> = {
   "cli.srcUnknown": "Unknown source",
   "cli.noBinaryPackage": "— (standalone binary)",
   "cli.noMatch": 'No tools matching "{query}"',
+  "cli.viewEmpty": "No tools in this view",
+  "cli.updatableEmpty": "Nothing to update",
   "cli.ariaList": "Tool list",
   "cli.statusUpdate": "Update available",
   "cli.statusLatest": "Up to date",
@@ -1196,6 +1206,7 @@ const en: Record<MessageKey, string> = {
   "cli.updateAllFailCount": "{m} not updated: {names}",
   "cli.updateAllFailItem": "{name} ({reason})",
   "cli.updateAllButton": "Update All",
+  "cli.updateAllRetry": "Retry {m} failed",
   "cli.updateAllFailGeneric": "update failed",
   "cli.updateAllConfirmTitle": "Update all {n} tools?",
   "cli.updateAllConfirmBody":
