@@ -1,2 +1,8 @@
 overrides:
   ini: ^1.3.6
+  # Security floors for the dev-only js-beautify chain (@vue/test-utils →
+  # js-beautify → editorconfig/glob): upstream pins glob ^13 / minimatch ~10
+  # with no fixed release; the flagged code paths (CLI file matching) never
+  # run under @vue/test-utils, so flooring is safe
+  glob: ">=14.0.2"
+  minimatch: ">=11.0.1"
