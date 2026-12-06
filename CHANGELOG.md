@@ -6,6 +6,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.5] — 2026-12-06
+
+### Security
+
+- **Dependency updates clearing all fixable Dependabot advisories**:
+  - rustls 0.23.45 → 0.23.46 (the reqwest TLS stack — the one alert family
+    that ships in the binary; four low/medium advisories)
+  - dev tooling: vite 8.2.4, vitest 4.1.12 (fixes the `@vitest/mocker`
+    advisory window), happy-dom 21.0.4 (four advisories incl. two highs;
+    test environment only, never bundled)
+  - glob ≥ 14.0.2 / minimatch ≥ 11.0.1 floored via pnpm overrides for the
+    dev-only `@vue/test-utils → js-beautify` chain, whose upstream pins
+    the old majors; the flagged code paths never run under @vue/test-utils
+  - glib < 0.20 remains open by ruling: pinned by tauri's `gtk ^0.18`
+    constraint, never linked into macOS bundles
+
 ## [0.9.4] — 2026-10-31
 
 ### Fixed

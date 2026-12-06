@@ -2439,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "noterm-app"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "mac-notification-sys",
  "noterm-engine",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "noterm-engine"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "jiff",
  "libc",
@@ -2474,7 +2474,7 @@ dependencies = [
 
 [[package]]
 name = "noterm-mcp"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "noterm-engine",
  "noterm-server",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "noterm-server"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "axum",
  "noterm-engine",
