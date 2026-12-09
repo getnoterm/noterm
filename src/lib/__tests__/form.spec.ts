@@ -7,7 +7,7 @@ describe("parseEnvLines", () => {
   })
 
   it("skips blank lines, comments, and lines without '='; values may contain '='", () => {
-    expect(parseEnvLines("\n# 注释\nBAD\nURL=http://x?a=b")).toEqual({
+    expect(parseEnvLines("\n# comment\nBAD\nURL=http://x?a=b")).toEqual({
       URL: "http://x?a=b",
     })
   })
@@ -19,7 +19,7 @@ describe("parseEnvLines", () => {
 
 describe("parseTags", () => {
   it("separates on ASCII/full-width commas and the enumeration comma; trims and dedupes", () => {
-    expect(parseTags("前端, 官网、api，前端")).toEqual(["前端", "官网", "api"])
+    expect(parseTags("frontend, site、api，frontend")).toEqual(["frontend", "site", "api"])
   })
 
   it("empty input returns an empty array", () => {
@@ -29,8 +29,8 @@ describe("parseTags", () => {
 
 describe("validateForm", () => {
   const base = {
-    name: " 官网 ",
-    note: " tailr 后端服务 ",
+    name: " Website ",
+    note: " tailr backend service ",
     path: " /tmp/site ",
     command: " npm run dev ",
     envRaw: "A=1",
@@ -58,8 +58,8 @@ describe("validateForm", () => {
     const result = validateForm(base)
     if (!("input" in result)) throw new Error("expected a success result")
     expect(result.input).toEqual({
-      name: "官网",
-      note: "tailr 后端服务",
+      name: "Website",
+      note: "tailr backend service",
       path: "/tmp/site",
       command: "npm run dev",
       env: { A: "1" },
@@ -83,7 +83,7 @@ describe("validateForm", () => {
 
 describe("validateForm access tiers (open_with three-tier mapping)", () => {
   const base = {
-    name: "官网",
+    name: "Website",
     note: "",
     path: "/tmp/site",
     command: "npm run dev",

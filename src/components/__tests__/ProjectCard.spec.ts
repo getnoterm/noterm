@@ -30,7 +30,7 @@ function snapshot(overrides: Partial<ServiceSnapshot> = {}): ServiceSnapshot {
   return {
     config: {
       id: "abc123",
-      name: "官网前端",
+      name: "Website Frontend",
       path: "/tmp/site",
       command: "npm run dev",
       env: {},
@@ -57,8 +57,8 @@ beforeEach(() => {
 describe("ProjectCard smoke tests", () => {
   it("renders name and plain-language status; chips absent from the card (dense grids carry no badges)", () => {
     const wrapper = mountCard(snapshot())
-    expect(wrapper.text()).toContain("官网前端")
-    expect(wrapper.text()).toContain("已停止")
+    expect(wrapper.text()).toContain("Website Frontend")
+    expect(wrapper.text()).toContain("Stopped")
     // Stack/tag badges are kept off cards per the anti-pattern; the sidebar groups and detail page carry them
     expect(wrapper.text()).not.toContain("Node.js")
     expect(wrapper.text()).not.toContain("20.11.0")
@@ -82,8 +82,8 @@ describe("ProjectCard smoke tests", () => {
     )
     const buttons = wrapper.findAll("button")
     // The stop button is an icon-only control, located by title; open carries text
-    const stop = buttons.find((b) => b.attributes("title") === "停止")
-    const visit = buttons.find((b) => b.text().includes("打开"))
+    const stop = buttons.find((b) => b.attributes("title") === "Stop")
+    const visit = buttons.find((b) => b.text().includes("Open"))
     expect(stop).toBeTruthy()
     expect(visit).toBeTruthy()
     if (!stop || !visit) throw new Error("stop/open buttons not rendered")

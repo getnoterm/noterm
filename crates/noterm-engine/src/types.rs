@@ -24,10 +24,10 @@ impl ServiceStatus {
     /// 4.2: never expose raw states like running/pid)
     pub fn human_label(self) -> &'static str {
         match self {
-            Self::Starting => "正在启动",
-            Self::Running => "正常运行",
-            Self::Stopped => "已停止",
-            Self::Error => "无法启动",
+            Self::Starting => "Starting",
+            Self::Running => "Running",
+            Self::Stopped => "Stopped",
+            Self::Error => "Failed to start",
         }
     }
 }
@@ -326,10 +326,10 @@ mod tests {
 
     #[test]
     fn human_labels_match_product_copy() {
-        assert_eq!(ServiceStatus::Starting.human_label(), "正在启动");
-        assert_eq!(ServiceStatus::Running.human_label(), "正常运行");
-        assert_eq!(ServiceStatus::Stopped.human_label(), "已停止");
-        assert_eq!(ServiceStatus::Error.human_label(), "无法启动");
+        assert_eq!(ServiceStatus::Starting.human_label(), "Starting");
+        assert_eq!(ServiceStatus::Running.human_label(), "Running");
+        assert_eq!(ServiceStatus::Stopped.human_label(), "Stopped");
+        assert_eq!(ServiceStatus::Error.human_label(), "Failed to start");
     }
 
     #[test]

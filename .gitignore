@@ -5,15 +5,15 @@ dist-ssr
 target
 .DS_Store
 
-# impeccable 设计评审快照与本地配置（过程档案，不入库）
+# Local design review snapshots and config (not committed)
 .impeccable/
 
-# ZCode 本地会话产物
+# Local ZCode session artifacts
 .zcode/
 
-# Playwright E2E 产物（截图基准 e2e/__screenshots__ 是测试资产，需提交）
+# Playwright E2E run artifacts (baseline screenshots under e2e/__screenshots__ are committed)
 e2e/.artifacts/
 src-tauri/binaries/
 
-# workbuddy 本地会话产物
+# Local workbuddy session artifacts
 .workbuddy/

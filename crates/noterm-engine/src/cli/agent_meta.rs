@@ -375,7 +375,7 @@ command = "noterm"
 
 [mcp_servers.exa]
 command = "exa-mcp"
-# 行内表写法不覆盖（局限可接受）：mcp_servers.inline = { command = "x" }
+# Inline table form is intentionally uncovered: mcp_servers.inline = { command = "x" }
 [[mcp_servers.array_form]]
 "#,
         );

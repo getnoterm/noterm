@@ -1,6 +1,5 @@
 # Design spec — macOS-native process manager UI
 
-Reference implementation: `project-list.html`, `project-detail.html`.
 Read this file before generating or editing any screen in this app. Reuse the tokens and patterns below exactly — do not invent new values for things already defined here.
 
 ## 1. Design goal
@@ -83,7 +82,7 @@ Sentence case everywhere. No tracked-out uppercase labels, no `WORD — fragment
 - **Toolbar** spans the full window width, sitting directly under the traffic lights, above both sidebar and content — never split into a separate sidebar header + content header.
 - **Toolbar** holds actions only (buttons, search). Never put stats/text-only info here.
 - **Status bar** holds state/counts only (e.g. "6 projects · 0 running"). Never put actions here.
-- **Sidebar** is for navigation/filtering (categories, groups, stacks) as a list with trailing counts, not a horizontal segmented control. Selected state = subtle background tint (`--selected-bg` / `rgba(0,0,0,.06)`), never a solid black or accent fill.
+- **Sidebar** is for navigation/filtering (categories, groups, stacks) as a list with trailing counts, not a horizontal segmented control. Filter groups form labeled sections (Projects / Tags / Stacks) separated by hairline dividers. Selected state = subtle background tint (`--selected-bg` / `rgba(0,0,0,.06)`), never a solid black or accent fill.
 
 ## 6. Component patterns
 
@@ -91,7 +90,7 @@ Sentence case everywhere. No tracked-out uppercase labels, no `WORD — fragment
 
 **Play/stop button** — 30×30px, `--radius-md`, filled with `--control-bg` (neutral gray), icon in `currentColor`/`--text-primary`, SVG icon (not icon-font glyph — icon fonts can fail to load and disappear silently). This is a single toggle control, not two different buttons: the container color never changes between states — only the icon glyph swaps (triangle for stopped/"can start", rounded square for running/"can stop"). `--control-bg-hover` on hover, `--control-bg-active` (a brief accent tint) on press only. Do not color-code this button by state — the status dot and label next to it already communicate running/stopped, so a color-changing button duplicates that signal and reads as busier than it needs to be.
 
-**Status indicator** — small dot (`6–7px` circle) in `--status-running` / `--status-stopped`, plus text label. Never a solid pill/badge for status in dense list contexts (cards); a pill badge is acceptable on a detail page header where there's more room and it's the single most important piece of state on the page.
+**Status indicator** — small dot (`6–7px` circle) in `--status-running` / `--status-stopped`, plus text label. Never a solid pill/badge for status in dense list contexts (cards); a pill badge is acceptable on a detail page header where there's more room and it's the single most important piece of state on the page. The one navigation-level solid badge is the sidebar Running entry, whose live count renders as an accent badge — status colors stay out of navigation.
 
 **Stack/tag pill** — only on detail pages or sidebar groupings, not repeated on every card in a dense grid. Each stack (Node.js, Rust, …) has one fixed color, reused consistently everywhere it appears — never reuse a color across two different stacks.
 

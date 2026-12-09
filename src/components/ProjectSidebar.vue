@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDownToLine, Bot, LayoutGrid, Tag } from "@lucide/vue"
+import { ArrowDownToLine, Bot, CirclePlay, LayoutGrid, Tag } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { cliSourceMeta } from "@/lib/cliSources"
 import { t } from "@/lib/i18n"
@@ -13,7 +13,12 @@ import { stackColor } from "@/lib/stacks"
  * item = accent text + faint fill (accent stops at text level).
  */
 
-export type SidebarFilter = { group: "all" | "tag" | "stack"; value: string }
+/**
+ * Projects-domain filter. `status` is a live-state filter (the "Running"
+ * entry); `tag` / `stack` are grouping filters. All groups are mutually
+ * exclusive — one entry is selected at a time.
+ */
+export type SidebarFilter = { group: "all" | "status" | "tag" | "stack"; value: string }
 export type SidebarDomain = "projects" | "tools"
 
 const props = defineProps<{
@@ -21,6 +26,8 @@ const props = defineProps<{
   activeDomain: SidebarDomain
   /** Total project count (entry counter) */
   totalCount: number
+  /** Running projects (the "Running" entry counter; same predicate as the status bar count) */
+  runningCount: number
   /** Tag groups (name + count, aggregated and sorted on the App side) */
   tags: { name: string; count: number }[]
   /** Stack groups (name + count) */
@@ -49,6 +56,11 @@ const emit = defineEmits<{
 function isActive(group: SidebarFilter["group"], value: string): boolean {
   return props.filter.group === group && props.filter.value === value
 }
+
+/** The Running entry is live while anything runs: its play icon takes the
+ *  accent and the count becomes a solid accent badge; at zero the entry
+ *  reads like every other one */
+const isLive = computed(() => props.runningCount > 0)
 
 /** Whether a tools-domain entry is selected */
 function toolActive(value: string): boolean {
@@ -104,6 +116,7 @@ const navEntries = computed<NavEntry[]>(() => {
   if (props.activeDomain === "projects") {
     const list: NavEntry[] = [
       { key: "all:all", kind: "project", filter: { group: "all", value: "all" } },
+      { key: "status:running", kind: "project", filter: { group: "status", value: "running" } },
     ]
     for (const tag of props.tags) {
       list.push({
@@ -287,23 +300,52 @@ function onNavKeydown(e: KeyboardEvent) {
           </span>
           <span class="nav-count">{{ totalCount }}</span>
         </button>
+        <!-- Running: live-state filter. While anything runs the play icon
+             takes the accent and the count becomes a solid accent badge
+             (live state readable at a glance); at zero the entry reads like
+             every other one -->
         <button
-          v-for="tag in tags"
-          :key="`tag-${tag.name}`"
           type="button"
           tabindex="-1"
           class="nav-item"
-          :class="{ 'is-active': isActive('tag', tag.name), 'is-cursor': isCursor(`tag:${tag.name}`) }"
-          :aria-current="isActive('tag', tag.name)"
-          :data-nav-key="`tag:${tag.name}`"
-          @click="pick('tag', tag.name, $event)"
+          :class="{
+            'is-active': isActive('status', 'running'),
+            'is-cursor': isCursor('status:running'),
+            'is-live': isLive,
+          }"
+          :aria-current="isActive('status', 'running')"
+          data-nav-key="status:running"
+          @click="pick('status', 'running', $event)"
         >
           <span class="flex min-w-0 items-center gap-2">
-            <Tag class="nav-icon" aria-hidden="true" />
-            <span class="truncate">{{ tag.name }}</span>
+            <CirclePlay class="nav-icon" aria-hidden="true" />
+            <span class="truncate">{{ t("sidebar.running") }}</span>
           </span>
-          <span class="nav-count">{{ tag.count }}</span>
+          <span class="nav-count" :class="{ 'nav-badge': isLive }">{{ runningCount }}</span>
         </button>
+
+        <!-- Tags (grouping filters): their own labeled section behind a
+             hairline, never a continuation of the Projects group -->
+        <template v-if="tags.length > 0">
+          <div class="sidebar-divider sidebar-label">{{ t("sidebar.tags") }}</div>
+          <button
+            v-for="tag in tags"
+            :key="`tag-${tag.name}`"
+            type="button"
+            tabindex="-1"
+            class="nav-item"
+            :class="{ 'is-active': isActive('tag', tag.name), 'is-cursor': isCursor(`tag:${tag.name}`) }"
+            :aria-current="isActive('tag', tag.name)"
+            :data-nav-key="`tag:${tag.name}`"
+            @click="pick('tag', tag.name, $event)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <Tag class="nav-icon" aria-hidden="true" />
+              <span class="truncate">{{ tag.name }}</span>
+            </span>
+            <span class="nav-count">{{ tag.count }}</span>
+          </button>
+        </template>
 
         <!-- Stacks (fixed-color dots) -->
         <template v-if="stacks.length > 0">
@@ -473,7 +515,33 @@ function onNavKeydown(e: KeyboardEvent) {
   font-size: 11px;
   color: var(--nt-ink-muted);
 }
-.nav-item.is-active .nav-count {
+.nav-item.is-active .nav-count:not(.nav-badge) {
+  color: var(--nt-accent);
+}
+/* Live count badge (the Running entry while anything runs): solid accent
+   fill with a centered numeral — the sidebar's one solid badge. The accent
+   is the sidebar's only highlight color (status colors stay out of
+   navigation). The badge owns its colors in every state — selection and
+   window blur recolor text counts only; state changes land instantly like
+   the rest of the sidebar */
+.nav-count.nav-badge {
+  display: inline-flex;
+  min-width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--nt-accent);
+  color: var(--nt-on-accent);
+}
+/* Live Running entry: the play icon takes the accent while anything runs;
+   selected and window-blurred it dims with the selection like every other
+   selected icon */
+.nav-item.is-live .nav-icon {
   color: var(--nt-accent);
 }
 
@@ -488,7 +556,7 @@ function onNavKeydown(e: KeyboardEvent) {
 .nav-blurred .nav-item.is-active .nav-icon {
   color: var(--nt-ink-muted);
 }
-.nav-blurred .nav-item.is-active .nav-count {
+.nav-blurred .nav-item.is-active .nav-count:not(.nav-badge) {
   color: var(--nt-ink-muted);
 }
 </style>

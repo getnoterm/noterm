@@ -5,8 +5,7 @@
 //! 127.0.0.1 / 0.0.0.0 / [::1]); lines carrying framework cue words
 //! (Local / Listening / Running on…) take priority; debugger and doc-server
 //! noise lines are excluded; 0.0.0.0 is normalized to localhost (equivalent
-//! browser semantics, more stable to compare). Accuracy evaluation lives in
-//! docs/research/access-url-detection.md.
+//! browser semantics, more stable to compare).
 
 /// Allowlist of local hosts (lowercased before matching; IPv6 in
 /// bracket-stripped form)

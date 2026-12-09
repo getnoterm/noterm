@@ -5,13 +5,13 @@ dist-ssr
 target
 .DS_Store
 
-# impeccable 设计评审快照与本地配置（过程档案，不入库）
+# Local design review snapshots and config (not committed)
 .impeccable/
 
-# ZCode 本地会话产物
+# Local ZCode session artifacts
 .zcode/
 
-# ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
+# ===== Synced from .gitignore above =====
 .git/
 .hg/
 .svn/
@@ -39,5 +39,4 @@ cdk.out/
 eggs/
 pip-wheel-metadata/
 wheels/
-# ----- ↑ 以上为 ZCode 默认排除规则（自定义规则请写在本行下方，不会被同步/恢复改动）-----
-# 自定义规则写在下方（本行提示可删除）
+# ----- Default ZCode ignore rules above (add custom rules below) -----

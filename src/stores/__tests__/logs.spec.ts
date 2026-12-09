@@ -70,8 +70,8 @@ describe("log line seq dedup (startup backfill × live stream)", () => {
 
   it("system-level notices don't take the seq channel and aren't deduplicated", () => {
     const store = useLogsStore()
-    store.push("a", "error", "系统消息")
-    store.push("a", "error", "系统消息")
+    store.push("a", "error", "system notice")
+    store.push("a", "error", "system notice")
     expect(store.entries).toHaveLength(2)
   })
 })

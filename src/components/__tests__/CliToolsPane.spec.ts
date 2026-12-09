@@ -112,7 +112,7 @@ describe("CliToolsPane rendering", () => {
           entry({
             status: "up_to_date",
             pinned: true,
-            note: "备注",
+            note: "note",
             tool: {
               key: "c:b:b",
               name: "b",
@@ -200,7 +200,7 @@ describe("CliToolsPane rendering", () => {
       .find((b) => b.attributes("title") === t("cli.attribEditHint"))
       ?.trigger("click")
     await new Promise((r) => setTimeout(r, 0))
-    expect(document.body.textContent).toContain("修正安装归因")
+    expect(document.body.textContent).toContain(t("cli.attrFixTitle"))
     wrapper.unmount()
     // Self-cleanup on unmount: the TitleBar doesn't stay stuck in detail state
     const afterUnmount = wrapper.emitted("detail-change")?.at(-1)?.[0]
@@ -253,10 +253,10 @@ describe("CliToolsPane rendering", () => {
     await hint?.trigger("click")
     const input = wrapper.find(`input[placeholder="${t("cli.notePlaceholder")}"]`)
     expect(input.exists()).toBe(true)
-    await input.setValue("公司内部工具")
+    await input.setValue("internal company tool")
     await input.trigger("blur")
     await flushPromises()
-    expect(api.cliSetUser).toHaveBeenCalledWith("npm:demo:demo", { note: "公司内部工具" })
+    expect(api.cliSetUser).toHaveBeenCalledWith("npm:demo:demo", { note: "internal company tool" })
   })
 
   it("card update button: appears before the check button when an update is available; clicking runs the update action", async () => {
@@ -308,7 +308,7 @@ describe("CliToolsPane rendering", () => {
       props: { search: "", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
-    const checkBtn = wrapper.find('[title="检查更新"]')
+    const checkBtn = wrapper.find(`[title="${t("cli.checkUpdates")}"]`)
     expect(checkBtn.exists()).toBe(true)
     await checkBtn.trigger("click")
     await flushPromises()
@@ -521,10 +521,10 @@ describe("CliToolsPane rendering", () => {
     const store = useCliToolsStore()
     await store.init()
     const wrapper = mount(CliToolsPane, {
-      props: { search: "zzz不存在的工具", filter: "all", viewForm: "card" },
+      props: { search: "zzz-nonexistent-tool", filter: "all", viewForm: "card" },
     })
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).toContain(t("cli.noMatch", { query: "zzz不存在的工具" }))
+    expect(wrapper.text()).toContain(t("cli.noMatch", { query: "zzz-nonexistent-tool" }))
   })
 
   it('view empty with an empty search never renders as matching "": the updatable view says "nothing to update", other views say "no tools in this view" (regression: everything just got updated)', async () => {
@@ -656,7 +656,7 @@ describe("CliToolsPane action feedback (nearby hints in the status badge slot)",
     })
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).toContain(t("cli.updating"))
-    const checkBtn = wrapper.find('[title="检查更新"]')
+    const checkBtn = wrapper.find(`[title="${t("cli.checkUpdates")}"]`)
     expect((checkBtn.element as HTMLButtonElement).disabled).toBe(true)
     wrapper.unmount()
   })
@@ -675,7 +675,7 @@ describe("CliToolsPane action feedback (nearby hints in the status badge slot)",
     await new Promise((r) => setTimeout(r, 0))
 
     // Click the card ⟳: the badge slot enters checking
-    await wrapper.find('[title="检查更新"]').trigger("click")
+    await wrapper.find(`[title="${t("cli.checkUpdates")}"]`).trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledWith("npm:demo:demo")
     expect(wrapper.text()).toContain(t("cli.checking"))
@@ -805,11 +805,11 @@ describe("CliToolsPane action feedback (nearby hints in the status badge slot)",
       agentEntry({
         repo_url: undefined,
         tool: {
-          description: "OpenAI 的编程 Agent 命令行",
+          description: "OpenAI coding agent CLI",
           license: "Apache-2.0",
           agent_confidence: "known",
         },
-        note: "备注值",
+        note: "note value",
       }),
     ])
     await wrapper.find("article").trigger("click")
@@ -1052,7 +1052,9 @@ describe("attribution links (same-domain jump to the attributed Agent's detail)"
       }),
     ])
     const ghCard = wrapper.findAll("article").find((a) => a.text().includes("gh"))
-    const link = ghCard?.findAll("button").find((b) => b.text() === "Codex 装的")
+    const link = ghCard
+      ?.findAll("button")
+      .find((b) => b.text() === t("cli.attribAgent", { agent: "Codex" }))
     expect(link).toBeTruthy()
     await link?.trigger("click") // .stop: doesn't trigger the card's own detail-open
     await new Promise((r) => setTimeout(r, 0))
@@ -1065,7 +1067,7 @@ describe("attribution links (same-domain jump to the attributed Agent's detail)"
     const wrapper = await mountWithTools([entry()]) // demo: attribution "Claude Code" has no roster entry
     const card = wrapper.find("article")
     const btn = Array.from(card.element.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Claude Code 装的",
+      (b) => b.textContent?.trim() === t("cli.attribAgent", { agent: "Claude Code" }),
     )
     expect(btn).toBeUndefined()
     wrapper.unmount()
@@ -1114,7 +1116,7 @@ describe("sidebar and roster landing entries (openAgentDetail / openToolDetail)"
     expect(ctx.name).toBe("codex")
     // A name not in the roster: no state changes
     const count = wrapper.emitted("detail-change")?.length ?? 0
-    await vm.openAgentDetail("不存在的名字")
+    await vm.openAgentDetail("nonexistent-name")
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.emitted("detail-change")?.length).toBe(count)
     wrapper.unmount()
@@ -1146,12 +1148,12 @@ describe("tool detail enhanced rows (registry metadata and file facts)", () => {
 
   it("description/License/file size/code signing: rendered when present, absent values take no row", async () => {
     const full = await openDetailWith({
-      description: "OpenAI 的编程 Agent 命令行",
+      description: "OpenAI coding agent CLI",
       license: "Apache-2.0",
       file_size: 18_874_368,
       code_signed: true,
     })
-    expect(full.text()).toContain("OpenAI 的编程 Agent 命令行")
+    expect(full.text()).toContain("OpenAI coding agent CLI")
     expect(full.text()).toContain(t("cli.infoLicense"))
     expect(full.text()).toContain("Apache-2.0")
     expect(full.text()).toContain(t("cli.infoFileSize"))
@@ -1417,6 +1419,7 @@ describe("Agents filter item in the sidebar tools domain", () => {
       props: {
         activeDomain: "tools",
         totalCount: 0,
+        runningCount: 0,
         tags: [],
         stacks: [],
         filter: { group: "all", value: "all" },
@@ -1447,7 +1450,7 @@ describe("Agents filter item in the sidebar tools domain", () => {
   it("Agents replaced the AI-installed slot: old keys and old entries are absent; the keyboard-navigation key order includes tool:agents", async () => {
     const wrapper = mountSidebar({ toolsAgentsCount: 0 })
     await new Promise((r) => setTimeout(r, 0))
-    expect(wrapper.text()).not.toContain("AI 安装")
+    expect(wrapper.text()).not.toContain("AI-installed")
     expect(wrapper.find('[data-nav-key="tool:ai"]').exists()).toBe(false)
     expect(wrapper.find('[data-nav-key^="agent:"]').exists()).toBe(false)
     // The key order includes the Agents filter item (cursor chain unbroken)
@@ -1462,6 +1465,7 @@ describe("sidebar highlight uniqueness (cursor and selected item never both high
       props: {
         activeDomain: "tools",
         totalCount: 0,
+        runningCount: 0,
         tags: [],
         stacks: [],
         filter: { group: "all", value: "all" },
@@ -1533,8 +1537,8 @@ describe("used by projects (Tools×Projects dependency index)", () => {
             key: "npm:esbuild:esbuild",
             name: "esbuild",
             used_by: [
-              { id: "p1", name: "前端项目" },
-              { id: "p2", name: "脚手架" },
+              { id: "p1", name: "Frontend Project" },
+              { id: "p2", name: "Scaffold" },
             ],
           },
         }),
@@ -1550,11 +1554,13 @@ describe("used by projects (Tools×Projects dependency index)", () => {
     await new Promise((r) => setTimeout(r, 0))
     await openTool(wrapper, "esbuild")
     expect(wrapper.text()).toContain(t("cli.usedByTitle"))
-    const row = wrapper.find(`button[title="${t("cli.usedByJump", { name: "前端项目" })}"]`)
+    const row = wrapper.find(`button[title="${t("cli.usedByJump", { name: "Frontend Project" })}"]`)
     expect(row.exists()).toBe(true)
-    expect(row.text()).toContain("前端项目")
+    expect(row.text()).toContain("Frontend Project")
     await row.trigger("click")
-    expect(wrapper.emitted("open-project")?.at(-1)).toEqual([{ id: "p1", name: "前端项目" }])
+    expect(wrapper.emitted("open-project")?.at(-1)).toEqual([
+      { id: "p1", name: "Frontend Project" },
+    ])
     wrapper.unmount()
   })
 
@@ -1780,7 +1786,7 @@ describe("update-source verification loop (verify on bind)", () => {
     await new Promise((r) => setTimeout(r, 0))
 
     // A's manual check (card ⟳): running, not landing
-    await wrapper.find('[title="检查更新"]').trigger("click")
+    await wrapper.find(`[title="${t("cli.checkUpdates")}"]`).trigger("click")
     await flushPromises()
     expect(api.cliCheckUpdates).toHaveBeenCalledTimes(1)
     expect(api.cliCheckUpdates).toHaveBeenLastCalledWith("npm:demo:demo")
@@ -1827,7 +1833,7 @@ describe("update-source verification loop (verify on bind)", () => {
     await new Promise((r) => setTimeout(r, 0))
 
     // Manual check failure: the error toast stays (clicking check must have visible feedback)
-    await wrapper.find('[title="检查更新"]').trigger("click")
+    await wrapper.find(`[title="${t("cli.checkUpdates")}"]`).trigger("click")
     await flushPromises()
     expect(toasts.items).toHaveLength(1)
     expect(toasts.items[0].kind).toBe("error")
@@ -1873,7 +1879,7 @@ describe("update-source verification loop (verify on bind)", () => {
       await flushPromises()
 
       // The manual check doesn't land: 15s fallback stop + error toast
-      await wrapper.find('[title="检查更新"]').trigger("click")
+      await wrapper.find(`[title="${t("cli.checkUpdates")}"]`).trigger("click")
       await flushPromises()
       vi.advanceTimersByTime(15_000)
       await flushPromises()
@@ -2176,8 +2182,8 @@ describe("Update all bar", () => {
     const snap = updatableSnap()
     const toasts = useToastsStore()
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
-      if (key === "npm:a:a") throw new Error("网络超时")
-      if (key === "npm:b:b") throw new Error("安装脚本退出 1")
+      if (key === "npm:a:a") throw new Error("network timeout")
+      if (key === "npm:b:b") throw new Error("install script exited 1")
       if (key === "npm:demo:demo") {
         snap.tools[0].tool.version = "2.0.0"
         snap.tools[0].tool.latest = "2.0.0"
@@ -2194,9 +2200,9 @@ describe("Update all bar", () => {
       t("cli.updateAllFailCount", {
         m: 2,
         names: [
-          t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }),
-          t("cli.updateAllFailItem", { name: "bb", reason: "安装脚本退出 1" }),
-        ].join("、"),
+          t("cli.updateAllFailItem", { name: "aa", reason: "network timeout" }),
+          t("cli.updateAllFailItem", { name: "bb", reason: "install script exited 1" }),
+        ].join(", "),
       }),
     )
     expect(toasts.items).toHaveLength(0)
@@ -2250,7 +2256,7 @@ describe("Update all bar", () => {
   it("failed leftovers don't trigger yielding (the result row doesn't repeat what it just said in place)", async () => {
     const snap = updatableSnap()
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
-      if (key !== "npm:demo:demo") throw new Error("安装脚本退出 1")
+      if (key !== "npm:demo:demo") throw new Error("install script exited 1")
       snap.tools[0].tool.version = "2.0.0"
       snap.tools[0].tool.latest = "2.0.0"
       snap.tools[0].status = "up_to_date"
@@ -2262,7 +2268,7 @@ describe("Update all bar", () => {
     await flushPromises()
     // The post-batch updatable set = the two failed leftovers aa/bb (≥2 but all failures) → no standby bar
     expect(wrapper.text()).toContain(t("cli.updateAllPartialLead", { k: 1 }))
-    expect(wrapper.text()).toContain("2 个未成功")
+    expect(wrapper.text()).toContain("2 not updated")
     expect(runButton(wrapper)).toBeUndefined()
     wrapper.unmount()
   })
@@ -2286,7 +2292,7 @@ describe("Update all bar", () => {
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
       calls.push(key)
       const idx = snap.tools.findIndex((e) => e.tool.key === key)
-      if (key === "npm:a:a" && failAa) throw new Error("网络超时")
+      if (key === "npm:a:a" && failAa) throw new Error("network timeout")
       snap.tools[idx].tool.version = snap.tools[idx].tool.latest
       snap.tools[idx].status = "up_to_date"
       snap.seq += 1
@@ -2319,7 +2325,7 @@ describe("Update all bar", () => {
   it("dismiss clears the result row: back to standby when ≥2 are still updatable, gone when nothing is left", async () => {
     const snap = updatableSnap()
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
-      if (key !== "npm:demo:demo") throw new Error("安装脚本退出 1")
+      if (key !== "npm:demo:demo") throw new Error("install script exited 1")
       snap.tools[0].tool.version = "2.0.0"
       snap.tools[0].status = "up_to_date"
       snap.seq += 1
@@ -2357,7 +2363,7 @@ describe("Update all bar", () => {
     const snap = updatableSnap()
     let failAa = true
     vi.mocked(api.cliRunAction).mockImplementation(async (key: string) => {
-      if (key === "npm:a:a" && failAa) throw new Error("网络超时")
+      if (key === "npm:a:a" && failAa) throw new Error("network timeout")
       const idx = snap.tools.findIndex((e) => e.tool.key === key)
       snap.tools[idx].tool.version = snap.tools[idx].tool.latest
       snap.tools[idx].status = "up_to_date"
@@ -2367,7 +2373,9 @@ describe("Update all bar", () => {
     vi.mocked(ask).mockResolvedValueOnce(true)
     await runButton(wrapper)?.trigger("click")
     await flushPromises()
-    expect(wrapper.text()).toContain(t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }))
+    expect(wrapper.text()).toContain(
+      t("cli.updateAllFailItem", { name: "aa", reason: "network timeout" }),
+    )
     // Inline ↓ on aa succeeds this time → aa leaves the updatable set → its failure line is stale
     failAa = false
     const aaCard = wrapper.findAll("article").find((a) => a.text().includes("aa"))
@@ -2376,7 +2384,7 @@ describe("Update all bar", () => {
     await useCliToolsStore().refresh()
     await new Promise((r) => setTimeout(r, 0))
     expect(wrapper.text()).not.toContain(
-      t("cli.updateAllFailItem", { name: "aa", reason: "网络超时" }),
+      t("cli.updateAllFailItem", { name: "aa", reason: "network timeout" }),
     )
     // Nothing failed remains and nothing is updatable → the bar is gone, not frozen on an old sentence
     expect(bar(wrapper).exists()).toBe(false)

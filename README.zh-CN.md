@@ -139,7 +139,7 @@ crates/noterm-server/  # 本地 HTTP/WS API（axum）——面向 Agent 的接�
 crates/noterm-mcp/     # MCP stdio 二进制——HTTP API 之上的瘦客户端
 src-tauri/             # Tauri 壳（窗口、托盘、通知、菜单）
 src/                   # Vue 3 前端
-docs/design/           # 内部 UI 原型与设计规范
+docs/design/           # UI 设计规范与实现规则
 ```
 
 应用内的唯一 Engine 实例持有全部状态；HTTP API 与 UI 都是同一事实来源的视图。

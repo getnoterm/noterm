@@ -255,7 +255,7 @@ export function installTauriMock(state: MockState): void {
       case "set_locale":
         return null
       case "get_locale":
-        return "zh"
+        return "en"
       case "get_network_settings":
         return {
           config: { mode: "auto", bypass: [], pass_to_services: false },

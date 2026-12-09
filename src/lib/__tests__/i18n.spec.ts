@@ -37,11 +37,8 @@ describe("dictionary integrity", () => {
     }
   })
 
-  it("en copy retains no Chinese beyond zh-specific interpolation", () => {
+  it("en copy retains no Chinese characters", () => {
     for (const [key, value] of Object.entries(__dicts.en)) {
-      // Section titles deliberately show native names in both languages
-      // (语言 / Language, 终端 / Terminal); exempted
-      if (key === "settings.language" || key === "settings.terminal") continue
       expect(/[\u4e00-\u9fff]/.test(value), `en retains Chinese: ${key} = ${value}`).toBe(false)
     }
   })
@@ -134,7 +131,7 @@ describe("tError command error-code localization", () => {
 
   it("unknown codes fall back to detail; string errors pass through as-is", () => {
     expect(tError({ code: "mystery", detail: "boom" })).toBe("boom")
-    expect(tError("旧版字符串错误")).toBe("旧版字符串错误")
+    expect(tError("legacy string error")).toBe("legacy string error")
     expect(tError(undefined)).toBe("undefined")
   })
 })

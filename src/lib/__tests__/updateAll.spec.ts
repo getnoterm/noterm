@@ -97,12 +97,12 @@ describe("runUpdateAllSerial (serial advancement)", () => {
     ]
     const versions: Record<string, string | undefined> = { k1: "1.1.0", k2: "2.0.0" }
     const runOne = vi.fn(async (key: string) => {
-      if (key === "k2") throw new Error("网络超时")
+      if (key === "k2") throw new Error("network timeout")
     })
     const outcomes = await runUpdateAllSerial(items, runOne, (key) => versions[key])
     expect(outcomes).toEqual([
       { key: "k1", name: "a", from: "1.0.0", to: "1.1.0", ok: true },
-      { key: "k2", name: "b", from: "2.0.0", to: undefined, ok: false, reason: "网络超时" },
+      { key: "k2", name: "b", from: "2.0.0", to: undefined, ok: false, reason: "network timeout" },
     ])
   })
 

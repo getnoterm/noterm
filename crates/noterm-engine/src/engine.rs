@@ -3295,10 +3295,10 @@ mod tests {
     async fn cli_remove_trashes_via_finder_end_to_end() {
         if std::env::var("NOTERM_TEST_FINDER").is_err() {
             eprintln!(
-                "skipped: NOTERM_TEST_FINDER 未设置（真跑 Finder 的删除测试需要可交互 \
-                 GUI 会话，CI runner 的步骤进程在 Aqua 外必挂——actions/runner-images\
-                 #7531）。本地复现：NOTERM_TEST_FINDER=1 cargo test -p noterm-engine \
-                 cli_remove"
+                "skipped: NOTERM_TEST_FINDER not set (running Finder trash removal requires an \
+                 interactive GUI session; headless CI steps outside Aqua hang — \
+                 actions/runner-images#7531). Run locally with: \
+                 NOTERM_TEST_FINDER=1 cargo test -p noterm-engine cli_remove"
             );
             return;
         }
@@ -3327,7 +3327,7 @@ mod tests {
         engine.cli_set_user(
             "ok1",
             crate::cli::CliUserPatch {
-                note: Some("删了也会回来".into()),
+                note: Some("survives removal".into()),
                 ..Default::default()
             },
         );
@@ -3425,7 +3425,7 @@ mod tests {
         let e = snap.tools.iter().find(|e| e.tool.key == "ok1").unwrap();
         assert_eq!(
             e.note.as_deref(),
-            Some("删了也会回来"),
+            Some("survives removal"),
             "the manual layer survives deletion"
         );
 

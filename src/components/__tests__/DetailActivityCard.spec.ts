@@ -14,7 +14,7 @@ function ev(
 }
 
 beforeEach(() => {
-  locale.value = "zh"
+  locale.value = "en"
 })
 
 describe("DetailActivityCard (activity card)", () => {
@@ -28,9 +28,9 @@ describe("DetailActivityCard (activity card)", () => {
   it("sorted new → old, grouped by date (today / concrete date), times as HH:mm", () => {
     const w = mount(DetailActivityCard, { props: { events } })
     const text = w.text()
-    expect(text.indexOf("启动")).toBeLessThan(text.indexOf("崩溃"))
-    expect(text).toContain("今天")
-    expect(text).toContain("系统")
+    expect(text.indexOf("Start")).toBeLessThan(text.indexOf("Crashed"))
+    expect(text).toContain("Today")
+    expect(text).toContain("System")
     expect(text).toContain("pgid 8796")
   })
 
@@ -58,15 +58,15 @@ describe("DetailActivityCard (activity card)", () => {
   it('collapsed to 8 by default; the trailing "show N earlier" expands everything', async () => {
     const many = Array.from({ length: 12 }, (_, i) => ev(now - i * 60_000, "gui", "restart"))
     const w = mount(DetailActivityCard, { props: { events: many } })
-    expect(w.text()).toContain("显示更早的 4 条")
+    expect(w.text()).toContain("Show 4 earlier")
     await w.find("button").trigger("click")
     await flushPromises()
     expect(w.find("button").exists()).toBe(false)
-    expect(w.text()).not.toContain("显示更早的")
+    expect(w.text()).not.toContain("Show")
   })
 
   it("empty events = honest empty state (no activity yet)", () => {
     const w = mount(DetailActivityCard, { props: { events: [] } })
-    expect(w.text()).toContain("暂无动态")
+    expect(w.text()).toContain("No activity yet")
   })
 })

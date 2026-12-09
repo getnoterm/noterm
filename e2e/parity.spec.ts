@@ -23,13 +23,13 @@ async function styles(el: Locator, props: string[]) {
 }
 
 async function openProjectDetail(app: MockedApp) {
-  await app.page.getByText("文档站").first().click()
+  await app.page.getByText("Docs Site").first().click()
   await expect(app.page.locator('[data-parity="detail-title"]')).toBeVisible()
 }
 
 async function openCliDetail(app: MockedApp) {
-  await app.page.getByRole("button", { name: "工具", exact: true }).click()
-  await app.page.getByText("全部工具").click()
+  await app.page.getByRole("button", { name: "Tools", exact: true }).click()
+  await app.page.getByText("All tools").click()
   await app.page
     .locator("article")
     .filter({ has: app.page.getByText("gh", { exact: true }) })
@@ -38,7 +38,7 @@ async function openCliDetail(app: MockedApp) {
 }
 
 async function backToGallery(app: MockedApp) {
-  await app.page.getByRole("button", { name: "返回画廊" }).click()
+  await app.page.getByRole("button", { name: "Back to gallery" }).click()
   await expect(app.page.locator('[data-parity="card"]').first()).toBeVisible()
 }
 
@@ -48,8 +48,8 @@ test("Card container and title: same spec in both domains", async ({ app }) => {
   const titleProps = ["font-size", "font-weight", "line-height", "color"]
   const projectCard = await styles(page.locator('[data-parity="card"]'), cardProps)
   const projectTitle = await styles(page.locator('[data-parity="card-title"]'), titleProps)
-  await page.getByRole("button", { name: "工具", exact: true }).click()
-  await page.getByText("全部工具").click()
+  await page.getByRole("button", { name: "Tools", exact: true }).click()
+  await page.getByText("All tools").click()
   const cliCard = await styles(page.locator('[data-parity="card"]'), cardProps)
   const cliTitle = await styles(page.locator('[data-parity="card-title"]'), titleProps)
   expect(cliCard).toEqual(projectCard)
@@ -99,27 +99,29 @@ test("Detail-state interaction contract (v6 action relocation): TitleBar reduced
   await openCliDetail(app)
   // TitleBar in detail state is minimal: back + pin + ⋯; the
   // gallery-context search box steps aside
-  await expect(page.getByRole("button", { name: "返回画廊" })).toBeVisible()
-  await expect(page.getByTitle("置顶")).toBeVisible()
-  await expect(page.getByPlaceholder("搜索")).toBeHidden()
+  await expect(page.getByRole("button", { name: "Back to gallery" })).toBeVisible()
+  await expect(page.getByTitle("Pin")).toBeVisible()
+  await expect(page.getByPlaceholder("Search")).toBeHidden()
   // The sidebar yields to full-width content (aligned with the project
   // detail state)
-  await expect(page.getByText("全部工具")).toBeHidden()
+  await expect(page.getByText("All tools")).toBeHidden()
   // Object-level frequent actions live in the header action row (icon +
   // text double-encoded; gh has a new version → "Update" is present).
   // The Finder frequency swapped homes (v6 relocation): the tools domain
   // keeps it in the ⋯ menu → not in the action row
   const actions = page.locator('[data-parity="detail-actions"]')
-  await expect(actions.getByRole("button", { name: "更新", exact: true })).toBeVisible()
-  await expect(actions.getByRole("button", { name: "检查更新", exact: true })).toBeVisible()
-  await expect(actions.getByRole("button", { name: "在 Finder 中显示" })).toHaveCount(0)
+  await expect(actions.getByRole("button", { name: "Update", exact: true })).toBeVisible()
+  await expect(
+    actions.getByRole("button", { name: "Check for updates", exact: true }),
+  ).toBeVisible()
+  await expect(actions.getByRole("button", { name: "Reveal in Finder" })).toHaveCount(0)
   // The operation group no longer lives in the title bar (the
   // check/update/help icon buttons have moved out)
-  await expect(page.locator("header").getByTitle("检查更新")).toHaveCount(0)
-  await expect(page.locator("header").getByTitle("更新", { exact: true })).toHaveCount(0)
-  await expect(page.locator("header").getByTitle("帮助手册")).toHaveCount(0)
+  await expect(page.locator("header").getByTitle("Check for updates")).toHaveCount(0)
+  await expect(page.locator("header").getByTitle("Update", { exact: true })).toHaveCount(0)
+  await expect(page.locator("header").getByTitle("Help manual")).toHaveCount(0)
   // The action row works: pinning goes through cli_set_user
-  await page.getByTitle("置顶").click()
+  await page.getByTitle("Pin").click()
   const calls = await app.invoked()
   const pinCall = calls.find((c) => c.cmd === "cli_set_user")
   expect(pinCall?.args).toMatchObject({ key: "brew:gh:gh", patch: { pinned: true } })

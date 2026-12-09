@@ -34,10 +34,11 @@ mod item_id {
 }
 
 /// Tray copy (follows the language chosen on the settings page; anything
-/// other than en falls back to Chinese)
+/// other than zh falls back to English)
 pub(crate) struct Labels {
     running: &'static str,
     error: &'static str,
+    error_parens: (&'static str, &'static str),
     open: &'static str,
     quit: &'static str,
     open_entry: &'static str,
@@ -50,6 +51,7 @@ pub(crate) struct Labels {
 const ZH: Labels = Labels {
     running: "正常运行",
     error: "无法启动",
+    error_parens: ("（", "）"),
     open: "打开 NoTerm",
     quit: "退出 NoTerm",
     open_entry: "打开访问入口",
@@ -62,6 +64,7 @@ const ZH: Labels = Labels {
 const EN: Labels = Labels {
     running: "Running",
     error: "Error",
+    error_parens: (" (", ")"),
     open: "Open NoTerm",
     quit: "Quit NoTerm",
     open_entry: "Open URL",
@@ -72,7 +75,7 @@ const EN: Labels = Labels {
 };
 
 pub(crate) fn labels(locale: &str) -> &'static Labels {
-    if locale == "en" { &EN } else { &ZH }
+    if locale == "zh" { &ZH } else { &EN }
 }
 
 /// Row display text for a project: normally just the name (the check
@@ -80,7 +83,7 @@ pub(crate) fn labels(locale: &str) -> &'static Labels {
 /// otherwise an unchecked row makes "failed to start" look like "stopped"
 pub(crate) fn row_title(l: &Labels, name: &str, status: ServiceStatus) -> String {
     if status == ServiceStatus::Error {
-        format!("{name}（{}）", l.error)
+        format!("{name}{}{}{}", l.error_parens.0, l.error, l.error_parens.1)
     } else {
         name.to_string()
     }
@@ -432,15 +435,16 @@ mod tests {
         assert_eq!(row_title(l, "web", ServiceStatus::Running), "web");
         assert_eq!(
             row_title(labels("en"), "web", ServiceStatus::Error),
-            "web（Error）"
+            "web (Error)"
         );
     }
 
     #[test]
-    fn unknown_locale_falls_back_to_chinese() {
+    fn unknown_locale_falls_back_to_english() {
         // Consts get inlined; compare field contents, not addresses
-        assert_eq!(labels("fr").quit, ZH.quit);
+        assert_eq!(labels("fr").quit, EN.quit);
         assert_eq!(labels("en").quit, EN.quit);
+        assert_eq!(labels("zh").quit, ZH.quit);
         assert_ne!(labels("zh").quit, EN.quit);
     }
 }

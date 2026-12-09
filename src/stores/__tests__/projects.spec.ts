@@ -27,7 +27,7 @@ function snapshot(id: string, seq: number, status: ServiceSnapshot["state"]["sta
   return {
     config: {
       id,
-      name: `项目-${id}`,
+      name: `project-${id}`,
       path: "/tmp",
       command: "true",
       env: {},
@@ -102,7 +102,7 @@ describe("nameOf", () => {
   it("project name wins; unknown ids display truncated; system passes through", () => {
     const store = useProjectsStore()
     store.snapshots = [snapshot("abcdef1234567890", 1, "stopped")]
-    expect(store.nameOf("abcdef1234567890")).toBe("项目-abcdef1234567890")
+    expect(store.nameOf("abcdef1234567890")).toBe("project-abcdef1234567890")
     expect(store.nameOf("deadbeef")).toBe("deadbe")
     expect(store.nameOf("system")).toBe("system")
   })

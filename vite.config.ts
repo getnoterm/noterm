@@ -10,8 +10,9 @@ const host = process.env.TAURI_DEV_HOST
 export default defineConfig(async () => ({
   plugins: [vue(), tailwindcss()],
 
-  // 多页入口：主窗口 index.html + 设置独立窗口 settings.html（tauri.conf
-  // 的 settings 窗口 url 指向它；e2e/浏览器直开走 /settings.html）
+  // Multi-page entry points: main window (index.html) + standalone settings
+  // window (settings.html, referenced by tauri.conf and reachable directly at
+  // /settings.html in E2E or a browser).
   build: {
     rollupOptions: {
       input: {
@@ -27,10 +28,10 @@ export default defineConfig(async () => ({
     },
   },
 
-  // 以下为 Tauri 开发定制项（tauri dev / tauri build 时生效）
-  // 1. 避免 Vite 清屏遮挡 rust 报错
+  // Tauri dev/build customizations:
+  // 1. Keep terminal output visible so Rust compiler errors are not cleared.
   clearScreen: false,
-  // 2. tauri 要求固定端口，被占用时直接失败
+  // 2. Tauri expects a fixed dev server port and must fail if it is occupied.
   server: {
     port: 1420,
     strictPort: true,
@@ -43,7 +44,7 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. 忽略 src-tauri 目录
+      // 3. Do not watch Rust sources under src-tauri.
       ignored: ["**/src-tauri/**"],
     },
   },

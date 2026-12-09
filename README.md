@@ -143,7 +143,7 @@ crates/noterm-server/  # local HTTP/WS API (axum) — the agent-facing surface
 crates/noterm-mcp/     # MCP stdio binary — thin client over the HTTP API
 src-tauri/             # Tauri shell (window, tray, notifications, menus)
 src/                   # Vue 3 frontend
-docs/design/           # internal UI prototypes & design specs
+docs/design/           # UI design spec and implementation rules
 ```
 
 One engine instance inside the app owns all state; the HTTP API and the UI are views over the same source of truth.

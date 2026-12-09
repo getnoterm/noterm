@@ -63,6 +63,9 @@
 
   /* Accent and neutral controls (start/stop button material, DESIGN-SPEC §6) */
   --nt-accent: #007aff;
+  /* Numeral on a solid accent fill (the sidebar live count badge); identical
+     in both themes */
+  --nt-on-accent: #ffffff;
   --nt-control: #ebebeb;
   --nt-control-hover: #e0e0e2;
   --nt-control-active: rgba(0, 122, 255, 0.14);

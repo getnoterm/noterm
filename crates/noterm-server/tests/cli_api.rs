@@ -922,7 +922,7 @@ async fn check_latest_once_carries_description_and_license() {
         code_signed: None,
         login_state: None,
         mcp_servers: None,
-        description: Some("旧简介".into()),
+        description: Some("old description".into()),
         license: Some("MIT".into()),
         version_history: None,
         used_by: None,
@@ -951,7 +951,7 @@ async fn check_latest_once_carries_description_and_license() {
     assert_eq!(plain.tool.latest.as_deref(), Some("2.0.0"));
     assert_eq!(
         plain.tool.description.as_deref(),
-        Some("旧简介"),
+        Some("old description"),
         "missing fields must not clear a known description"
     );
     assert_eq!(plain.tool.license.as_deref(), Some("MIT"));

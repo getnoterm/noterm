@@ -133,8 +133,8 @@ watch(activePane, () => {
 
 // ---------- General: language ----------
 const LOCALE_OPTIONS: { value: Locale; label: string }[] = [
-  { value: "zh", label: "中文" },
   { value: "en", label: "English" },
+  { value: "zh", label: "中文" },
 ]
 const localeModel = computed({
   get: () => locale.value,

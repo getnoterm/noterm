@@ -33,7 +33,7 @@ function snapshot(config: ConfigFixture = {}, state: StateFixture = {}): Service
   return {
     config: {
       id: "demo-api",
-      name: "演示 API 服务",
+      name: "Demo API Service",
       path: "/Users/demo/projects/demo-api",
       command: "python -m http.server 8000",
       env: {},
@@ -181,7 +181,7 @@ describe("ServiceDetail context menu (right-click aggregates the page's actions)
   })
 
   it("right-click inside inputs falls through (no emit; the system copy/paste menu owns editable fields)", async () => {
-    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    const wrapper = mountDetail(snapshot({ note: "Demo project for QA" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
     expect(input.exists()).toBe(true)
@@ -242,10 +242,10 @@ describe("ServiceDetail two-column cards", () => {
 
   it("error state: Runtime card error block (plain-language attribution + exit code), selectable plain text (one-click copy retired)", async () => {
     const wrapper = mountDetail(
-      snapshot({}, { status: "error", exit_code: 1, message: "端口 9100 被占用" }),
+      snapshot({}, { status: "error", exit_code: 1, message: "Port 9100 is already in use" }),
     )
     const text = wrapper.text()
-    expect(text).toContain("端口 9100 被占用")
+    expect(text).toContain("Port 9100 is already in use")
     expect(text).toContain("exit 1")
     // One-click copy retired: no CopyValue/copy icon; values are selectable with the info tab's root container
     expect(wrapper.findComponent({ name: "CopyValue" }).exists()).toBe(false)
@@ -262,22 +262,22 @@ describe("ServiceDetail two-column cards", () => {
   })
 
   it("command line is not inline-editable (same policy as Path: redefining fields go through the dialog), stays selectable plain text", async () => {
-    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    const wrapper = mountDetail(snapshot({ note: "Demo project for QA" }))
     // The note is the only inline-edit entry: the clickToEdit hint appears only on the note row
     const editable = wrapper.findAll(`span[title="${t("detail.clickToEdit")}"]`)
     expect(editable).toHaveLength(1)
-    expect(editable[0].text()).toContain("验收用演示项目")
+    expect(editable[0].text()).toContain("Demo project for QA")
     // Command line: clicking doesn't enter edit mode, no input appears
     await wrapper.find("div.select-text.font-mono").trigger("click")
     expect(wrapper.find("input").exists()).toBe(false)
   })
 
   it("note inline edit: click enters edit mode, blur saves via updateProject (full config sent back)", async () => {
-    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    const wrapper = mountDetail(snapshot({ note: "Demo project for QA" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
-    expect(input.element.value).toBe("验收用演示项目")
-    input.element.value = "本地文档演示"
+    expect(input.element.value).toBe("Demo project for QA")
+    input.element.value = "Local docs demo"
     await input.trigger("input")
     await input.trigger("blur")
     await flushPromises()
@@ -286,12 +286,12 @@ describe("ServiceDetail two-column cards", () => {
       note: string
       id: string
     }
-    expect(arg.note).toBe("本地文档演示")
+    expect(arg.note).toBe("Local docs demo")
     expect(arg.id).toBe("demo-api")
   })
 
   it("inline edit: clicking outside the input also commits and exits (fallback for WKWebView clicks on unfocused areas not moving DOM focus, so blur never fires)", async () => {
-    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    const wrapper = mountDetail(snapshot({ note: "Demo project for QA" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     expect(wrapper.find("input").exists()).toBe(true)
     // Simulate clicking elsewhere on the page: capture-phase document pointerdown (value unchanged → exits without persisting)
@@ -302,7 +302,7 @@ describe("ServiceDetail two-column cards", () => {
   })
 
   it("inline edit: clicking inside the input (positioning the cursor/selecting text) doesn't trigger a commit", async () => {
-    const wrapper = mountDetail(snapshot({ note: "验收用演示项目" }))
+    const wrapper = mountDetail(snapshot({ note: "Demo project for QA" }))
     await wrapper.find(`span[title="${t("detail.clickToEdit")}"]`).trigger("click")
     const input = wrapper.find("input")
     input.element.dispatchEvent(new Event("pointerdown", { bubbles: true }))
@@ -315,7 +315,7 @@ describe("local tools (Tools×Projects dependency index, standalone block after 
   it("rendered on hits (monospace name + source text); clicking emits open-tool with the identity key", async () => {
     const clitools = useCliToolsStore()
     clitools.projectTools = [
-      { project_id: "demo-api", project_name: "演示 API 服务", tools: [["brew:gh:gh", "gh"]] },
+      { project_id: "demo-api", project_name: "Demo API Service", tools: [["brew:gh:gh", "gh"]] },
     ]
     clitools.tools = [
       {

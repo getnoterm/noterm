@@ -1,132 +1,135 @@
-# NoTerm UI 实现规则（UI-RULES）
+# NoTerm UI Implementation Rules (UI-RULES)
 
-> **定位**：设计规范（视觉）之下的**实现层规则**——布局骨架、交互约定、
-> 反馈语言、动效、一致性机制。写任何界面前必读。
-> 视觉 token 以当前有效版本的 DESIGN-SPEC 为准（现为 `docs/design/v5/DESIGN-SPEC.md`）；结构、交互、反馈以本文为准；两者冲突时先停下来对齐再动手。
-> **沉淀来源**：2026-09 CLI 工具域五轮真机验收的教训与定案（每条规则背后都是一次翻车）；
-> 2026-09-28 起随 Tools/Agents 域扩展继续演进——本文件移出 v5 目录，**跨版本生效**。
+> **Purpose**: Implementation-layer rules beneath the visual design spec — layout skeleton, interaction conventions, feedback language, motion, and cross-domain consistency guardrails. Read before writing any UI.
+> Visual tokens follow the active `DESIGN-SPEC` (`docs/design/v5/DESIGN-SPEC.md`); structure, interaction, and feedback follow this document. If the two ever conflict, align before coding.
+> Applies across versions and domains (Projects and CLI Tools / Agents).
 
 ---
 
-## 1. 布局骨架（不可变）
+## 1. Layout Skeleton (Immutable)
 
 ```
-┌──────────────────────────────────────────────┐
-│ 全宽 52px 工具条（bg-sidebar-bg + 底 hairline）│
-│ [红绿灯让位 pl-80][侧栏开关][返回键槽 w-7]      │
-│ [域分段控制] ····· 弹性空白 ····· [动作][搜索]  │
-├───────────┬──────────────────────────────────┤
-│ 平铺侧栏    │ 内容区平铺（卡片直接铺底）          │
-│ 190px 可拖  │ 详情态：全屏覆盖侧栏               │
-│ 240~320    │ （bg-card-bg 卡片岛，白底直通工具栏）│
-├───────────┴──────────────────────────────────┤
-│ 26px 状态栏（全宽贴底，bg-sidebar-bg）          │
-└──────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────┐
+│ Full-width 52px toolbar (bg-sidebar-bg + bottom line)  │
+│ [traffic lights pl-80][sidebar toggle][back slot w-7]  │
+│ [domain segment] ···· flex spacer ···· [actions][find] │
+├────────────┬───────────────────────────────────────────┤
+│ Flat       │ Flat content pane (cards sit on surface)  │
+│ sidebar    │ Detail view: covers sidebar full-width    │
+│ 190px      │ (bg-card-bg island seamless with toolbar) │
+│ (240~320)  │                                           │
+├────────────┴───────────────────────────────────────────┤
+│ 26px status bar (full-width bottom, bg-sidebar-bg)     │
+└────────────────────────────────────────────────────────┘
 ```
 
-- **详情态全屏覆盖侧栏**：任一域的详情打开，侧栏宽度归零 + `inert`（防幽灵 Tab 焦点）；返回时还原。详情根容器 `bg-card-bg` 占满内容区，TitleBar 底色切 `border-b-transparent bg-card-bg` 与卡片岛融合。
-- **返回键槽位常驻**（`w-7`，正好一个 icon-btn 宽）：画廊态空置、详情态出现——切换状态时左区任何元素不跳位。
-- **域切换 = 工具栏左区图标分段控制**（Folder=项目 / Wrench=工具）：纯图标、滑块白底浮起、详情态常驻（详情中可直接切域，切走即收详情）。**快捷键 ⌘P/⌘T 直达**（App 全局 keydown，与分段控制同一 `onSwitchDomain` 语义——防默认吃掉 ⌘P 打印/⌘T 新标签，不带 ⌥/⇧ 修饰；两段 `:title` 附快捷键提示）。侧栏**只渲染激活域的筛选组**（单域可见 = 无双激活）。
-- **计数只在状态栏**；工具栏只放动作。画廊态无大标题（身份由侧栏承载）。
-- **菜单按域分流**：项目域 ⋯ = 视图/设置/批量启停；工具域 ⋯ = 视图/设置/重新扫描。**给某个域加菜单项前先问"这个语义属于这个域吗"**（工具域出现过"全部启动"的事故）。
-- **设置 = 独立 OS 窗口**（2026-10-05 自主窗口模态迁移，settings.html 独立 webview）：左 pane 导航（204px，图标芯片 + 标签，选中态遵循侧栏裁定=弱底+accent 文字）+ 右内容列（pane 标题 15px + bg-panel 分组卡）；数据全走 Tauri 命令自取（与主窗口零状态共享），语言切换经 `locale-changed` 事件跨窗口跟随。**平台差异收敛在根元素 `data-os`**（mac=Overlay 标题栏+44px 透明拖拽条让位红绿灯 y=24；Windows=原生标题栏、无拖拽条）——扩展 Windows 时只动 tauri.conf 窗口配置与 `[data-os="win"]` CSS 分支，禁止组件分叉。窗口单例（tauri.conf 静态定义 visible:false + open_settings 置前；关闭走全局 hide 不销毁）。
+- **Detail view covers the sidebar full-width**: When detail opens in any domain, sidebar width collapses to `0` and gets `inert` (preventing ghost Tab focus); closing detail restores it. The detail root (`bg-card-bg`) fills the content area, and `TitleBar` switches to `border-b-transparent bg-card-bg` to blend seamlessly into the card surface.
+- **Permanent back-button slot** (`w-7`, one `icon-btn` width): Empty in gallery view, populated in detail view — left-side toolbar controls never shift horizontally across state changes.
+- **Domain switch = left-toolbar icon segmented control** (Folder = Projects / Wrench = Tools): Icon-only, elevated white thumb, persistent even inside detail views (switching domains while in detail exits detail). **Direct shortcuts `⌘P` / `⌘T`** (App global `keydown`, sharing `onSwitchDomain` — prevents default Print/New Tab, rejects `⌥`/`⇧` modifiers; segment `:title` includes shortcut hint). The sidebar **renders only the active domain's filter groups** (single active domain prevents dual selection).
+- **Counts live only in the status bar**; the toolbar holds actions only. Gallery view has no large page title (identity comes from the sidebar).
+- **Projects sidebar order**: All projects → Running → tags → stacks, in labeled sections (Projects / Tags / Stacks) separated by `0.5px` hairline dividers; an empty tags or stacks group drops its label and divider. Running is a live-state filter (live count = the same predicate as the status-bar count): while anything runs its play icon takes the accent and the count becomes a solid accent badge (white numeral, `--nt-on-accent`) — the sidebar's one solid badge, and status colors stay out of navigation; at zero both fall back to the plain entry look. Like every selected icon it dims with the selection when the window is unfocused; the badge keeps its fill. The sidebar entry is the only entry point — the status bar stays read-only. A status filter that empties live (the last running project stops) names itself in the empty state with a one-click exit — never a search dead end.
+- **Menus are scoped strictly per domain**: Projects `⋯` = view / settings / batch start-stop; Tools `⋯` = view / settings / rescan. Before adding an item to a domain menu, verify the action actually belongs to that domain.
+- **Settings = standalone OS window** (`settings.html` independent webview): Left pane navigation (`204px`, icon chip + label, active state uses soft fill + accent text matching the sidebar) + right content column (`15px` pane title + `bg-panel` grouped cards). Fetches its own data via Tauri commands (zero shared JS store with main window); language switches stay synced via the `locale-changed` event. **Platform differences live under root `data-os`** (macOS: Overlay title bar + `44px` drag strip clearing traffic lights at `y = 24`; Windows: native title bar, no drag strip) — future platform ports touch only `tauri.conf.json` and `[data-os="win"]` CSS, never forked components. Singleton window (statically declared `visible: false` in `tauri.conf.json`, raised via `open_settings`; closing hides instead of destroying).
 
-## 2. 视觉规格速查
+## 2. Visual Spec Quick Reference
 
-| 项 | 规格 |
+| Element | Specification |
 |---|---|
-| 颜色 | 只用语义 token（`bg-card-bg` / `text-ink-secondary` / `border-hairline`…），禁止硬编码色值；需要透明变体在 style.css 定义专用变量，不用 `/alpha` 修饰符 |
-| 边框 | 一律 `0.5px hairline`，hover 加深为 `hairline-strong`；禁 1px 实体灰边 |
-| 圆角 | 五级（2026-09-30 对齐 apple-design）：控件/页签/小徽标 6px、按钮/输入框 8px、**卡片/列表分组容器 10px**、浮层/菜单 12px、**模态窗口/大面板 16px**；同心规则：内层圆角 = 外层 − 内边距档位（16 面板内嵌分组取 10） |
-| 文本 | 基准 `text-[13px]`；层级只用三级 token（ink / ink-secondary / ink-muted）+ 字重，不放大字号、不用全大写字距标签 |
-| 详情页头 | **dheadrow 两列**（2026-09-29 v6 迁移定稿）：左 = 20px 粗体标题 + 状态胶囊 + **紧邻的语境值**（版本/时长跟在胶囊后，不分居两端）+ 简介行；右上 = 动作行（与右栏右缘对齐，形成"右 = 动作与产物"地带） |
-| 详情信息块 | **工具域 = fgrid 两列网格**（`.fgrid`/`.fcell`，style.css 单一实现）：标签（11.5px ink-muted）骑在值（13px ink；机器值 mono 12px）**上方**，每格自成单元，格间只留白（gap 14px 24px）、**无行间分隔线**（避免"同行成组"误读，2026-09-28 用户否决成对行方案）；整块上下 hairline 界定"基础信息"真分组；**长值（路径/命令/URL）`.wide` 跨两列独占一行并收尾**（两列短格 → 一条长尾的节奏）；复合区块（环境变量多行 KV + 眼睛揭示、标签 chips）保持整块/独立 section，不硬塞进格；**信息块不重复页头已说的名称/版本/状态**。**项目域 = drow 行网格**（`.drow`/`.dcard`，2026-10-11 detail-optimization 改造）：标签左（104px）/值右、行间 hairline 的分组卡（Runtime/Configuration 等），与 fgrid 是两种行解剖并存不互替 |
-| 右栏容器 | **整页唯一强调容器** = 操作性短内容卡（常用指令/动作输出，fill 底+圆角）；列表类（MCP 挂载/反向索引）退**无填充发丝线列表**（行间 border-b、图标缩为 16px 小符号位）；长文低频（帮助手册）退**顶部分隔线 + 小标题**、正文直铺页面背景（2026-09-30 detail-fix 裁定：消除灰底套灰底，让强调真正显得重要） |
-| 卡片 | `min-h-[150px]` 等高、hairline 边、静置无阴影；hover 只加阴影 + 加深边，**不上浮位移** |
-| 列表行 | 备忘录式：圆角 hover 填充（`rounded-[8px] hover:bg-fill-active`）、无行间分隔线；**列解剖（2026-09-28 补，权威参照 cli-tools.html）：`14px 状态点槽（纯色点、无文字）→ 名称列 → 事实列`——名称永远是第一信息列，名称文字前置 14px 固定置顶槽 + 6px 间距（有无 pin 图标文字不位移），副行缩进 20px 对齐名称文字，状态文字不占列（由点色 + 版本列 + 忽略行灰显沉底表达）；状态点垂直锚主行名称文字中线，不随双行行高整行居中** |
-| 状态色 | 运行 `#34c759`、错误 `#ff3b30`、警告 `#ff9500`（文字用 `-deep` 变体）、已停止 `#8e8e93`；密集列表用「色点 + 文字」，胶囊徽章只在详情页头 |
-| 启停按钮 | 中性 `--control-bg` 灰底 + currentColor 图标，仅按压透 accent；**禁止按状态着色** |
-| 技术栈/来源色 | 每栈/源一色不复用（`stacks.ts` / `src-*` token）；身份圆点全应用一致 |
+| Colors | Semantic tokens only (`bg-card-bg`, `text-ink-secondary`, `border-hairline`, …). Never hardcode colors; define dedicated CSS variables in `src/style.css` for translucent variants instead of Tailwind `/alpha` modifiers. |
+| Borders | Always `0.5px hairline`, deepening to `hairline-strong` on hover. No `1px` solid gray borders. |
+| Radius | Five tiers: controls/tabs/small badges `6px`, buttons/inputs `8px`, **cards/grouped list containers `10px`**, popovers/menus `12px`, **modals/large panels `16px`**. Concentric rule: inner radius = outer radius minus padding step (grouped cards inside a `16px` panel use `10px`). |
+| Typography | Base `text-[13px]`; express hierarchy with the three text tokens (`ink` / `ink-secondary` / `ink-muted`) and font weight — avoid oversized fonts and uppercase letter-spaced labels. |
+| Detail header | **Two-column `dheadrow`**: Left = `20px` bold title + status pill + **adjacent context value** (version/uptime directly beside the pill, not split to opposite edges) + summary line; top-right = action row aligned with the right rail's right edge ("right = actions & outputs"). |
+| Detail info block | **Tools domain = two-column `fgrid`** (`.fgrid`/`.fcell`, single implementation in `src/style.css`): `11.5px` `ink-muted` label stacked above `13px` `ink` value (`12px` mono for machine values), each cell self-contained with whitespace gap (`14px 24px`) and **no row dividers** (prevents false row-pairing). Top/bottom hairlines frame the basic-info section; **long values (path/command/URL) span two columns via `.wide` at the end**. Composite sections (multi-line env KV with reveal toggle, tag chips) stay standalone sections. **Never repeat title/version/status already shown in the header.** **Projects domain = `.drow`/`.dcard` grouped cards**: `104px` left label / right value with hairline row dividers (Runtime / Configuration, etc.). Both anatomies coexist without replacing each other. |
+| Right rail containers | **Single emphasized container per page** = actionable short-content card (common commands / action output, `fill` background + rounded corners). Lists (MCP mounts / reverse project index) step down to **unfilled hairline lists** (`border-b` dividers, `16px` small icons). Low-frequency prose (help/man output) steps down to **top divider + small heading** directly on the page background (eliminates gray-on-gray nesting). |
+| Cards | Equal height `min-h-[150px]`, hairline border, no resting shadow; hover adds shadow + stronger hairline only (**no vertical lift**). |
+| List rows | Notes-style: rounded hover fill (`rounded-[8px] hover:bg-fill-active`), no inter-row dividers. **Column anatomy**: `14px status-dot slot (dot only, no text) → name column → facts column`. Name is always the first content column, prefixed by a fixed `14px` pin slot + `6px` gap (text never shifts whether pinned or not); secondary line indents `20px` to align with name text; status text does not take a column (conveyed by dot color + version column + dimmed bottom placement for ignored rows). Status dot vertically aligns to the primary name line's midpoint, not the combined two-line row height. |
+| Status colors | Running `#34c759`, error `#ff3b30`, warning `#ff9500` (use `-deep` for text in light mode), stopped `#8e8e93`. Dense lists/cards use dot + text; pill badges appear only in detail headers. |
+| Start/stop controls | Neutral `--control-bg` fill + `currentColor` icon, tinting accent only on press; **never color by status**. |
+| Stack / source colors | One dedicated color per stack/source (`stacks.ts` / `src-*` tokens), never reused; identity dots stay consistent across the entire app. |
 
-## 3. 交互约定
+## 3. Interaction Conventions
 
-### 3.1 动作归位：对象级高频进详情页头动作行（2026-09-29 v6 迁移定稿，取代"命令驻标题栏"旧模型）
+### 3.1 Action Placement: High-Frequency Object Actions Live in the Detail Header Action Row
 
-- **对象级高频动作 → 详情页头右侧动作行**：btn-secondary 形制（fill 底 + hairline + **图标+文字双编码**，12.5px——单图标对普通用户认知负担过重是推翻旧模型的直接裁定），与标题行齐平、与右栏右缘对齐；**条件渲染**：更新仅有新版本或配置了自定义升级命令时出（排首位；后者无新版本也可主动升级）、检查更新仅可查时出（无更新源或自定义检查命令均算可查）、打开仅有访问入口时出、重启仅运行态出。**工具域动作行终 = 更新（accent 主按钮，2026-10-05 裁定）/ 检查更新**；**项目域动作行（2026-10-27 再定稿）= 唯一主按钮随状态切换**（可访问→打开 Globe 图标 accent 主按钮；无响应→重启；停止/异常→启动；No UI 运行态无主按钮）+ 次按钮停止在前/重启/打开（btn-secondary 中性）+ **编辑配置常驻收尾**（任意状态可点，不随服务态增减；2026-10-27 dogfood 裁定：Edit 收 ⋯ 找不到，自 ⋯ 菜单升动作行，⋯ 内条目随之撤销）——主按钮着色是对 v5「启停按钮禁按状态着色」的原型级演进（用户原型定稿优先；该铁律反的是"绿色启动钮"，状态驱动的唯一主按钮是页头的强调位，卡片启停钮仍守中性铁律）。
-- **Info/Logs 页签驻 TitleBar（2026-10-11 裁定）**：项目详情页签随 Finder/终端同期迁移——页头只留对象级动作，TitleBar 详情态 = 返回 / 域分段 / Info/Logs 页签（复用 SegGroup，tablist 模式）/ ⋯。
-- **右栏「常用指令」卡（2026-10-05 detail-fix 定稿）**：label 上 value 下（标签 11px muted、命令行白底 6px 圆角 mono 12px，灰底分组的"留白"行）；**点击命令行 = 框选整行 + 复制**，选区即反馈——不出复制图标、不弹 toast（此卡是 2026-10-12 一键复制全局退役后唯一保留的点击复制，显式行动作）。
-- **Finder 显示两域统一收 ⋯ 菜单（2026-10-11 再对调，取代 2026-09-29 的按域对调）**：项目域页头动作行被状态主按钮占据后没有 Finder 的常驻位，且卡片化详情页里路径已有中段截断单行 + title 兜底承载"这是什么目录"——Finder 降回低频排查动作，与工具域同归 ⋯ 菜单。
-- **TitleBar 详情态只留记录级管理**：返回 / 域分段 / 置顶（工具域）/ Info/Logs 页签（项目域）/ ⋯。工具 ⋯ = 在终端中打开 / 在 Finder 中显示 / 注册表页面 / 忽略更新检查 / Agent 标记（三态各一项）/ `卸载…`；项目 ⋯ = 在终端中打开 / 在 Finder 中显示 / `删除…`（编辑配置在动作行，2026-10-27 升位；路径复制两域均走鼠标框选，不设菜单项）。
-- **右键菜单 = 快捷加速器，不是第二动作面**（2026-10-27 定稿）：卡片/列表行右键（原生菜单）= 启停/重启/打开/日志/终端/**Finder 显示**/编辑/复制路径/删除，多选态收敛为全选有效项；**详情面任意位置右键 = 该页动作聚合菜单**（打开/启停/重启/日志 + 终端/Finder + 编辑 + 删除，分发复用卡片菜单通道）。聚合菜单的条目可见性与可用态**逐条镜像页头动作行**（有访问入口才有打开、运行态才可点；启动中出禁用的启动、无停止/重启；No UI 无打开）——菜单不得提供页面此刻不给的动作。菜单项与常驻按钮的归位规则（§3.1 各条）不变——右键只是把分散在动作行/⋯/页签的动作凑到一次点击可达，编辑类字段（input/textarea）内右键仍归系统复制粘贴菜单。
-- **⋯ 菜单收低频 / 破坏性 / 因状态而异**：菜单内容随条目态变化（忽略↔取消忽略、Agent 标记三态、卸载仅可卸载来源），动作可条件出现或禁用（禁用比消失诚实）；**破坏性动作单入口**（菜单 + 两步确认），轻编辑就地交互（即点即编），复制走鼠标框选（§4），不设"操作区"做第二入口。
-- **需要文字说明才成立的活动点**（空状态 CTA，如独立安装工具的「关联更新来源」）仍在页面内容区——仅此一种情况允许页面内容区出现按钮。
-- 新增动作先问频率：**一周用不到一次的进菜单**。
-- 历史注记：2026-09 项目域曾定"命令驻标题栏"（详情态 TitleBar 外线 icon-btn 操作组），2026-09-28 Tools/Agents 域 PRD 评审推翻——图标可表意性不足，v6 起两域统一为页头动作行。
+- **High-frequency object actions → detail header right action row**: `btn-secondary` chrome (`fill` background + hairline + **icon + text dual encoding**, `12.5px` — icon-only buttons carry too much cognitive load for non-technical users), aligned with the title row and right rail's right edge. **Conditional rendering**: Update appears only when a newer version is available or a custom update command is configured (placed first); Check Updates appears only when checkable (either built-in source or custom check command); Open appears only when an access URL exists; Restart appears only when running.
+  - **Tools action row**: Update (accent primary button) / Check Updates.
+  - **Projects action row**: Single state-driven primary accent button (reachable → Open with Globe icon; unresponsive → Restart; stopped/error → Start; running `No UI` → no primary button) + secondary buttons (Stop first / Restart / Open in neutral `btn-secondary`) + **persistent Edit button at the tail** (always clickable regardless of service state; removed from `⋯`). This single state-driven primary button is an explicit detail-header exception to the neutral start/stop rule; card and list-row start/stop controls remain neutral.
+- **Info / Logs tabs live in `TitleBar`**: Detail headers keep object actions only. Project detail `TitleBar` holds Back / Domain segment / Info–Logs tabs (`SegGroup` in `tablist` mode) / `⋯`.
+- **Right-rail "Common commands" card**: Label above value (`11px` muted label, white `6px`-rounded `12px` mono command line inside a gray grouped card). **Clicking a command line selects the full line and copies it** — the selection itself is the feedback (no copy icon, no toast). This is the sole remaining click-to-copy surface; all other detail values use drag selection.
+- **"Reveal in Finder" lives in `⋯` across both domains**: Path values already appear inline with middle truncation and full-path tooltip, so Reveal in Finder belongs in `⋯` as a lower-frequency inspection action.
+- **Detail `TitleBar` holds record-level management only**: Back / Domain segment / Pin (Tools) / Info–Logs tabs (Projects) / `⋯`.
+  - Tools `⋯`: Open in Terminal / Reveal in Finder / Registry page / Ignore update checks / Agent tag (3 states) / `Uninstall…`
+  - Projects `⋯`: Open in Terminal / Reveal in Finder / `Delete…` (Edit lives in the action row; path copying uses text selection, not a menu item).
+- **Context menus are accelerators, never a second action surface**: Card/list-row native context menu offers Start/Stop / Restart / Open / Logs / Terminal / Reveal in Finder / Edit / Copy Path / Delete (narrowed to valid bulk actions under multi-select). **Right-clicking anywhere on a detail surface opens an aggregated context menu** mirroring the page's exact action visibility and enabled states (Open only when URL exists and enabled only when running; Starting shows disabled Start and hides Stop/Restart; `No UI` hides Open). Context menus must never expose actions the page itself does not currently offer. Right-clicking inside `input`/`textarea` keeps the native OS edit menu.
+- **`⋯` menu absorbs low-frequency, destructive, and state-dependent actions**: Menu contents adapt to item state (Ignore ↔ Unignore, 3-state Agent tag, Uninstall only for uninstallable sources). Prefer disabling over hiding when honest feedback helps. **Destructive actions have a single entry point** (menu + two-step confirmation); lightweight edits happen inline (click to edit); copying uses drag selection (§4) with no duplicate "actions box".
+- **Empty-state CTAs that require prose explanation** (such as linking an update source on a standalone tool) remain in the content area — the only case where buttons belong inside detail body content.
+- Before adding any new action, ask frequency: **used less than once a week → put it in a menu**.
 
-### 3.2 打开/关闭与形变
+### 3.2 Open / Close & View Transition Morphing
 
-- 卡片/列表行点击与 Enter 打开详情，走 **View Transitions 形变**（`withViewTransition`）：锚点类先落 DOM（`nextTick`）再启动过渡；关闭时锚点打到目标卡片上。
-- 形变锚点用**独立命名图层**（`.vt-project-card` / `.vt-cli-card`），同名元素同时存在会配对错乱。
-- **VT 铁律**：切换路径上的元素一律瞬时落位，禁止 CSS/Vue 过渡（快照期在途过渡 = 揭幕硬切/pop）。
-- Esc 关闭详情（备注编辑中先让给备注的 Esc）。
+- Clicking a card/list row or pressing Enter opens Detail via **View Transitions** (`withViewTransition`): apply the anchor class first (`nextTick`), then start the transition; on close, move the anchor back onto the target card.
+- Use **separate named morph layers** (`.vt-project-card` / `.vt-cli-card`) so two elements never collide under the same `view-transition-name`.
+- **VT hard rule**: Every element along the transition path must update instantaneously with zero CSS/Vue transitions (in-flight transitions during snapshot capture cause a reveal pop).
+- `Esc` closes Detail (yielding first to an active inline note editor).
 
-### 3.3 编辑类控件
+### 3.3 Inline Editing Controls
 
-- **备注/轻量文本：即点即编**——点值区直接变 input 并自动 focus，失焦/回车保存，Esc 放弃；不设"保存"按钮。卸载中 input 不派发 blur，但 save 仍要 guard 防双触发。
-- **单选类选项：贴成一组**（共享外框 + hairline 分隔 + 选中淡底），不是几个独立卡片。说明文案收 ⓘ InfoTip，不占版面。
+- **Notes / lightweight text: click-to-edit** — clicking the value turns it directly into an auto-focused input; blur or Enter saves, Esc cancels; no Save button. Guard save handlers against double-firing on blur/Enter.
+- **Radio-style choices: grouped together** (shared border + hairline dividers + subtle active fill), not separate floating cards. Explanatory notes tuck into an `ⓘ` InfoTip instead of consuming layout space.
 
-### 3.4 单元操作只作用于单元
+### 3.4 Per-Item Actions Stay Scoped to That Item
 
-- 卡片/详情上的动作**只操作该对象**（单工具检查只查该工具的 key），全局动作才用全局入口（TitleBar ⟳）。
-- 进行中反馈局部化：per-item spinner，不转全局按钮。
+- Actions on a card or detail view operate **only on that item** (single-tool update check queries only that tool's key). Global actions live in global controls (`TitleBar` refresh).
+- Keep progress feedback local (per-item spinner rather than spinning a global toolbar button).
 
-### 3.5 清单区域键盘模型（项目 / 工具两域共用，2026-10-05 定稿）
+### 3.5 List Region Keyboard Model (Shared by Projects & Tools)
 
-- **区域容器是唯一 Tab 停靠点**：`tabindex="0"` + 域标记（`data-gallery-region` / `data-tools-region`）持在清单外层容器上；卡片/行自身不可聚焦（无 tabindex/role=button），行内按钮 `tabindex="-1"`（点击照常）。键盘路径 = 方向键移动 + Enter 进详情，逐卡自身聚焦是反模式（工具域首版踩过：Tab 停靠点爆炸且无游标/选中态）。
-- **按键面**：方向键移动游标并单选（卡片网格按实际列数折行、列表视图仅上下）、`⌘A` 全选、Enter 进详情；`⌘/⌃` 点击加减选、`⇧` 点击范围选、普通点击进详情、右键未选中的行先重置选择为该行（Finder 惯例）、区域空白点击清空多选（骨架区域不清、转灰保留）。工具域 Delete/Space 不绑键：破坏性动作按 §3.1 只走菜单 + 两步确认单入口，启停类动词无对应物。
-- **选中视觉与失焦转灰**：卡片 `.is-selected`（强调色描边）/ 列表行 `.row-selected`（圆角填充）；窗口失焦（`app-window-blurred`）、区域失活（`gallery-unfocused`）、带选中按压空白（`is-pressing`）三态转灰——类名两域复用同一套 CSS，不自绘第二套。
-- **区域激活态单一信号量纪律**（AGENTS.md 焦点链四坑）：写点仅三处事实信号——document 按压落点、focusin 落点、区域 keydown 到达；禁止 focus-within 派生或加第四写点。焦点恢复（窗口再激活回落区域容器）与 Tab 环绕由 App 统一编排（两域区域容器互斥挂载，选择器二选一）。
-- 进详情即清空多选、游标留在本次行上（返回后 Tab 回区落位到看过的行）；列表视图滚动容器 `role="listbox"` + 行 `role="option"` + `aria-activedescendant` 跟随游标。
+- **The region container is the sole Tab stop**: `tabindex="0"` + domain marker (`data-gallery-region` / `data-tools-region`) live on the outer list container. Cards and rows themselves are not focusable (no `tabindex` or `role="button"`), and inline row buttons carry `tabindex="-1"` (still clickable). Keyboard navigation = Arrow keys to move + Enter to open Detail.
+- **Key bindings**: Arrow keys move cursor and single-select (card grid wraps by actual column count; list view moves up/down), `⌘A` selects all, `Enter` opens Detail; `⌘`/`⌃`-click toggles selection, `⇧`-click selects a range, plain click opens Detail, right-clicking an unselected row resets selection to that row (Finder convention), clicking empty region space clears multi-select (clicking outer chrome grays selection without clearing). Tools view does not bind `Delete` or `Space`: destructive actions remain menu + confirm only (§3.1) and start/stop has no Tools equivalent.
+- **Selection visuals and inactive graying**: Cards use `.is-selected` (accent ring), list rows use `.row-selected` (rounded fill). Window blur (`app-window-blurred`), region inactivity (`gallery-unfocused`), and pressing empty space while holding a selection (`is-pressing`) all turn selection gray using one shared CSS rule set across both domains.
+- **Single-semaphore active-region discipline** (see `AGENTS.md` WKWebView focus pitfalls): exactly three factual write sites (`pointerdown` target, `focusin` target, regional `keydown`). Never derive from `focus-within` or add a fourth write site. `App.vue` orchestrates focus restoration on window reactivation and Tab wrapping across the mutually exclusive domain containers.
+- Entering Detail clears multi-select and preserves the cursor on the opened item (returning and pressing Tab lands back on it). List-view scroll containers use `role="listbox"`, rows use `role="option"`, and `aria-activedescendant` tracks the cursor.
 
-## 4. 反馈语言
+## 4. Feedback Language
 
-- **就近反馈优先，成功不出 toast**：复制 → 选区即所见（见下条）；行消失即结果；对话框关闭 + 数据变化即结果。
-- **复制 = 鼠标框选（2026-10-12 用户裁定，取代 CopyValue 一键复制）**：详情页值（**详情标题（项目名，2026-10-27 补）**/端口/路径/包名/错误等）一律可框选纯文本（详情面 `select-text` + 全局统一弱化蓝 `::selection`），框选 + ⌘C 即复制——可编辑药丸（hover 底）与一键复制（尾部图标）两类 hover 无法统一兼容，CopyValue 组件与 `.copy-item` CSS 已删除；唯一保留的点击复制 = 右栏「常用指令」行（点击框选整行并写剪贴板，选区即反馈）。值行 hover 底只剩一种语义：**可编辑预告**（命令/备注，rounded-6 + bg-fill-hover + 负边距内收，药丸几何=输入框几何）。
-- **失败才打扰**：toast（错误）或项目日志归因；无日志可归因的场景（剪贴板写入失败极罕见）失败静默。
-- **未知留尊严**：「版本未知 / 未检查」直接陈述，不猜、不引导（"点此检查"是禁的——检查动作在按钮上）。
+- **Prefer inline, local feedback; zero toasts on success**: Copying shows the text selection itself; deleting removes the row; saving closes the dialog and updates the data.
+- **Copy = drag selection**: Detail values (project title, port, path, package name, errors, etc.) are plain selectable text (`select-text` on the detail surface + subtle blue `::selection` globally), copied with drag + `⌘C`. Hover background on value rows carries exactly one meaning: **editable affordance** (command / note, `rounded-[6px]` + `bg-fill-hover` + negative inset matching the input geometry). The only click-to-copy exception is the right-rail "Common commands" line (click selects the full line and copies to clipboard).
+- **Interrupt only on failure**: Use error toasts or attribute failures in project logs; silent fallback is acceptable where no log channel applies (rare clipboard failures).
+- **Keep unknowns dignified**: State `"Unknown"` / `"Not checked"` plainly — never guess and never embed unclickable instructions like "Click here to check" (the action belongs on the button).
 
-## 5. tooltip 与动效（有 e2e 契约锁定）
+## 5. Tooltips & Motion (Locked by E2E Contracts)
 
-- **tooltip 两分法**：工具栏/图标按钮 → `:title`（随区域既有约定）；"必须可见的提示"（体检卡、条带格、表单 ⓘ）→ `.nt-tip` + `data-tip`（WKWebView 不渲染原生 title；`.nt-tip` 是可见提示的唯一权威实现）。**加新控件先看紧邻区域怎么做的，不要拿全局规则覆盖局部约定**（分段控制误用 .nt-tip 的事故）。
-- **动效唯一缓动** `--ease-smooth: cubic-bezier(0.2,0.8,0.2,1)`，过渡 0.15–0.3s。滑块类（分段控制指示块）= `transition-transform 200ms ease-smooth`。
-- `e2e/conventions.spec.ts` 锁定：工具栏 :title 约定、滑块参数、**全页过渡曲线白名单**（只允许 ease-smooth 与 Tailwind 默认曲线）——写出别的曲线会红。
+- **Two-track tooltip rule**: Toolbar/icon buttons use `:title` (matching neighboring controls); tips that must always be visible (health cards, strips, form `ⓘ` hints) use `.nt-tip` + `data-tip` (WKWebView does not render native `title` tooltips, so `.nt-tip` is the single authoritative visible tooltip). Always match the immediate neighborhood before applying a global pattern.
+- **Single motion curve**: `--ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1)`, durations `0.15–0.3s`. Segmented control thumbs use `transition-transform 200ms ease-smooth`.
+- `e2e/conventions.spec.ts` enforces toolbar `:title` usage, segmented thumb parameters, and the **page-wide transition timing-function allowlist** (only `ease-smooth` and Tailwind defaults).
 
-## 6. 状态与文案
+## 6. Status & Copy
 
-- **人话状态只描述**（产品不变量 4）："✅ 正常运行 / ❌ 无法启动"、"有新版本 / 已是最新 / 未检查"。
-- **一个域的状态只回答一类问题**：CLI 状态机是**纯版本四态**（update_available / up_to_date / not_checked / ignored）——时间态（刚装好/很少使用）已删：时间态与版本态混排互相干扰，且时间依据不可靠时是撒谎。
-- **数据拿不到的功能整链砍掉**，不留"XX 未知"整列（Spotlight 最近使用：多数机器无数据，列全灰不如不列）。可靠的时间（APFS birthtime 安装时间）可以留。
-- 多 bin 包**按包聚合**为一项（主命令 = 与包名同名者），其余命令挂 `bins`；逐 bin 枚举会撑爆清单。
-- 清单排序：置顶 > 状态优先级 > 新装在前 > 名称序。
+- **Human-readable status is descriptive only** (Product Invariant 4): `"Running"` / `"Failed to start"`, `"Update available"` / `"Up to date"` / `"Not checked"`.
+- **One domain's status answers one question**: The CLI status machine is a pure 4-state version model (`update_available` / `up_to_date` / `not_checked` / `ignored`) — do not mix recency or usage heuristics into version state.
+- **Drop entire data chains that cannot be reliably populated** rather than displaying columns full of `"Unknown"` (e.g. Spotlight last-used timestamps). Reliable metadata such as APFS birthtime install timestamps can stay.
+- **Aggregate multi-bin packages into one entry** (primary command = bin matching package name, secondary commands listed under `bins`) so multi-binary tools don't flood the inventory.
+- List sort order: pinned > status priority > newest installed > name.
 
-## 7. 一致性机制（写新页面时的自检清单）
+## 7. Consistency Checklist (Before Shipping Any New Screen)
 
-新页面上线前逐条过：
+Verify every item before merging a new screen:
 
-1. **找参照**：这个页面在另一域的对应物是什么？视觉规格逐条对齐它（卡片↔卡片、详情↔详情、列表↔列表）。
-2. **data-parity 锚点**：两域对应元素加同名 `data-parity`（card / card-title / detail-title / detail-scroll / detail-actions / detail-fgrid，v6 迁移后动作行与信息块也在保护范围），`e2e/parity.spec.ts` 自动比对 computed style——想受一致性保护 = 加锚点。
-3. **tooltip 分法**（§5）、**动效曲线**（§5）、**反馈语言**（§4）三问。
-4. **截图基准**：新页面关键形态进 `e2e/app.spec.ts`（`toHaveScreenshot`），重建基准 `pnpm test:e2e:base`。
-5. **菜单/动作**：域语义检查（§1）；对象级高频进详情页头动作行、低频/破坏性收 ⋯ 菜单（§3.1）。
-6. **遮罩浮层**：`bg-overlay` + `backdrop-blur-[2px]`（ConfirmDialog 配方）；内容层已实色（2026-09-30 对齐 apple-design：材质只给工具栏/侧栏），但**侧栏与材质层之上仍遵守半透不叠字**——覆盖到侧栏的浮层改互斥渲染。
-7. 全套验证：`pnpm lint && pnpm check:ts && pnpm test:web && pnpm test:e2e`。
+1. **Find the counterpart**: What is this screen's counterpart in the other domain? Align visual specs 1:1 (card ↔ card, detail ↔ detail, list ↔ list).
+2. **`data-parity` anchors**: Add matching `data-parity` attributes (`card`, `card-title`, `detail-title`, `detail-scroll`, `detail-actions`, `detail-fgrid`) so `e2e/parity.spec.ts` compares computed styles automatically.
+3. **Three contract checks**: Tooltip track (§5), motion curve (§5), and feedback language (§4).
+4. **Screenshot baselines**: Add key states to `e2e/app.spec.ts` (`toHaveScreenshot`) and refresh baselines via `pnpm test:e2e:base`.
+5. **Menus & actions**: Domain scope check (§1); high-frequency object actions in the detail header action row, low-frequency/destructive actions in `⋯` (§3.1).
+6. **Overlays & backdrops**: `bg-overlay` + `backdrop-blur-[2px]` (`ConfirmDialog` recipe). Content layers are solid, but **never layer translucent text over the translucent sidebar** — overlays covering the sidebar must render mutually exclusively.
+7. **Full verification**: `pnpm lint && pnpm check:ts && pnpm test:web && pnpm test:e2e`.
 
-## 8. 实现层已知坑（速查，详版见 AGENTS.md）
+## 8. Implementation Pitfalls Quick Reference (Full Details in `AGENTS.md`)
 
-- `.vue` 模板根元素之前不能放 HTML 注释（fragment 破坏事件派发）。
-- 模板引用未导入的组件**静默渲染为空**；对 `.vue` 跑 `lint --write` 后必须 diff 检查 import 行（Biome useImportType）。
-- `view-transition-name` 创建独立 stacking context，容器层级要自己扛。
-- 侧栏键盘导航条目必须带 `data-nav-key`，否则游标断链。
-- 滚动容器顶部 mask 渐隐必须落在 padding 上（`pt-[10px]`），否则静置时吃掉第一行。
-- `--nt-bg-*` 分层：内容/卡片/面板已实色（2026-09-30 起），**bg-sidebar 仍是半透明材质**（材质只给工具栏/侧栏/浮层）——叠在侧栏上的内容必须有实底或互斥渲染。
-- WKWebView：原生 title 不渲染（→ .nt-tip）；鼠标点击按钮不保证落焦（→ 显式 focus）。
+- Never place an HTML comment before the root element of a `.vue` template (fragments break event dispatch).
+- Unimported components in templates silently render empty; always inspect imports after running `biome --write` on `.vue` files.
+- `view-transition-name` creates an independent stacking context — the container must own its own `z-index`.
+- Sidebar keyboard-navigable rows must carry `data-nav-key` or cursor tracking breaks.
+- Scroll-container top fade masks must sit inside padding (`pt-[10px]`) so they don't clip the first row at rest.
+- `--nt-bg-*` layering: content/card/panel are solid, while `bg-sidebar` stays translucent vibrancy — anything stacked over the sidebar needs a solid fill or mutually exclusive rendering.
+- WKWebView quirks: native `title` does not display (use `.nt-tip`); mouse clicks on buttons do not guarantee DOM focus (call `.focus()` explicitly where required).

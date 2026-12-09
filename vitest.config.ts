@@ -2,8 +2,9 @@ import { fileURLToPath, URL } from "node:url"
 import vue from "@vitejs/plugin-vue"
 import { defineConfig } from "vitest/config"
 
-// 前端冒烟测试：纯逻辑（form/utils/i18n）、Pinia store（mock Tauri command）、
-// 组件挂载（happy-dom）。独立于 vite.config.ts，避免加载 Tauri 开发定制项。
+// Frontend unit/smoke tests: pure logic (form/utils/i18n), Pinia stores
+// (mocked Tauri commands), and component mounts (happy-dom). Kept separate
+// from vite.config.ts to avoid loading Tauri dev customizations.
 export default defineConfig({
   plugins: [vue()],
   resolve: {

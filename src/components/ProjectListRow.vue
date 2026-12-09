@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ExternalLink, Loader2, Play, Square } from "@lucide/vue"
 import { computed, ref } from "vue"
-import { failReasonText, statusLabel, t } from "@/lib/i18n"
+import { failReasonText, locale, statusLabel, t } from "@/lib/i18n"
 import { openExternal } from "@/lib/opener"
 import type { ServiceSnapshot } from "@/lib/types"
 import { useNow } from "@/lib/useNow"
@@ -142,7 +142,7 @@ async function openUrl() {
       transitioning ? 'vt-project-card' : '',
       selected ? 'row-selected' : '',
     ]"
-    :aria-label="`${snapshot.config.name}，${statusLabel(snapshot.state.status)}`"
+    :aria-label="`${snapshot.config.name}${locale === 'en' ? ', ' : '，'}${statusLabel(snapshot.state.status)}`"
     @click="onClick"
     @contextmenu.prevent.stop="emit('menu', { x: $event.clientX, y: $event.clientY })"
   >

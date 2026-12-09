@@ -58,7 +58,7 @@ pub(crate) fn quarantine(path: &Path) {
 /// down any main flow)
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
-        .map_err(|e| std::io::Error::other(format!("序列化失败: {e}")))?;
+        .map_err(|e| std::io::Error::other(format!("serialization failed: {e}")))?;
     let tmp = path.with_extension("json.tmp");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -175,7 +175,7 @@ mod tests {
                 "name": "esbuild",
                 "path": "/bin/esbuild",
                 "source": "npm",
-                "used_by": ["旧档项目", {"id": "p2", "name": "新档项目"}]
+                "used_by": ["legacy-project", {"id": "p2", "name": "modern-project"}]
             }]
         }"#;
         let cache: CliCacheFile = serde_json::from_str(json).unwrap();
@@ -183,17 +183,17 @@ mod tests {
         assert_eq!(
             cache.tools[0].used_by,
             Some(vec![
-                crate::cli::UsedByProject::Name("旧档项目".into()),
+                crate::cli::UsedByProject::Name("legacy-project".into()),
                 crate::cli::UsedByProject::Project {
                     id: "p2".into(),
-                    name: "新档项目".into()
+                    name: "modern-project".into()
                 },
             ]),
             "legacy name strings land in the Name variant, new objects in Project, mixed in one batch"
         );
         assert_eq!(
             cache.tools[0].used_by.as_deref().unwrap()[0].name(),
-            "旧档项目"
+            "legacy-project"
         );
     }
 }

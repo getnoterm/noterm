@@ -22,9 +22,9 @@ async function typeDraft(wrapper: ReturnType<typeof mount>, text: string) {
 describe("TagInput", () => {
   it("Enter confirms the draft: emits after splitting/normalizing, draft cleared", async () => {
     const wrapper = await mountWith()
-    await typeDraft(wrapper, "前端, 官网、api")
+    await typeDraft(wrapper, "frontend, site、api")
     await input(wrapper).trigger("keydown", { key: "Enter" })
-    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([["前端", "官网", "api"]])
+    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([["frontend", "site", "api"]])
     expect(input(wrapper).element.value).toBe("")
   })
 
@@ -37,11 +37,11 @@ describe("TagInput", () => {
   it("Enter during IME composition is character selection, not confirmation; commits only when composition ends with a separator", async () => {
     const wrapper = await mountWith()
     await input(wrapper).trigger("compositionstart")
-    await typeDraft(wrapper, "前端,")
+    await typeDraft(wrapper, "frontend,")
     await input(wrapper).trigger("keydown", { key: "Enter", isComposing: true })
     expect(wrapper.emitted("update:modelValue")).toBeUndefined()
     await input(wrapper).trigger("compositionend")
-    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([["前端"]])
+    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([["frontend"]])
   })
 
   it("duplicate tags are rejected; Backspace on empty input deletes the last tag, does nothing with a draft", async () => {

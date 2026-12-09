@@ -188,7 +188,7 @@ mod tests {
             "flag-shaped ids are rejected"
         );
         assert_eq!(normalize(""), "Terminal");
-        assert_eq!(normalize("不存在"), "Terminal");
+        assert_eq!(normalize("nonexistent"), "Terminal");
         assert_eq!(
             normalize("terminal"),
             "Terminal",

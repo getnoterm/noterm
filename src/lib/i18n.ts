@@ -21,7 +21,7 @@ function stored(): Locale {
   } catch {
     /* Storage unavailable (private mode, etc.) — fall back to the default */
   }
-  return "zh"
+  return "en"
 }
 
 /** Current language (reading via t() in templates/computeds establishes the reactive dependency) */
@@ -77,6 +77,8 @@ const zh = {
   sidebar: {
     nav: "项目导航",
     projects: "项目",
+    running: "运行中",
+    tags: "标签",
     domainSwitch: "切换内容域",
     stacks: "技术栈",
     toggle: "显示或隐藏边栏",
@@ -96,6 +98,8 @@ const zh = {
     addProject: "添加项目",
     templates: "常用模板",
     noMatch: "没有匹配「{query}」的项目",
+    noRunning: "没有运行中的项目",
+    showAllProjects: "显示全部项目",
     dropHint: "松开以添加项目文件夹",
     actionFailed: "{action}失败：{error}",
     batchDone: "已{action} {ok}/{total} 个项目",
@@ -666,6 +670,8 @@ const en: Record<MessageKey, string> = {
   "title.batchStop": "Stopping {done}/{total}",
   "sidebar.nav": "Project navigation",
   "sidebar.projects": "Projects",
+  "sidebar.running": "Running",
+  "sidebar.tags": "Tags",
   "sidebar.domainSwitch": "Switch domain",
   "sidebar.stacks": "Stacks",
   "sidebar.toggle": "Toggle sidebar",
@@ -681,6 +687,8 @@ const en: Record<MessageKey, string> = {
   "app.addProject": "Add project",
   "app.templates": "Common templates",
   "app.noMatch": 'No projects matching "{query}"',
+  "app.noRunning": "No running projects",
+  "app.showAllProjects": "Show all projects",
   "app.dropHint": "Drop to add a project folder",
   "app.actionFailed": "{action} failed: {error}",
   "app.batchDone": "{action} {ok}/{total} projects",

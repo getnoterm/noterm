@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn parse_skips_unparseable() {
-        assert!(parse_line("随便什么乱七八糟").is_none());
+        assert!(parse_line("not a valid log line").is_none());
         assert!(parse_line("2026-09-17 [MAYBE] x").is_none());
     }
 

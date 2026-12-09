@@ -20,7 +20,7 @@ import ToastHost from "@/components/ToastHost.vue"
 import { CLI_SOURCE_GROUP_ORDER, cliSourceMeta } from "@/lib/cliSources"
 import { api } from "@/lib/commands"
 import { validateForm } from "@/lib/form"
-import { initI18n, t, tError } from "@/lib/i18n"
+import { initI18n, locale, t, tError } from "@/lib/i18n"
 import { type NativeMenuEntry, popupNativeMenu } from "@/lib/nativeMenu"
 import { openExternal, revealInFinder } from "@/lib/opener"
 import type { ProjectConfig, ServiceSnapshot, SubprojectCandidate } from "@/lib/types"
@@ -214,8 +214,12 @@ const allRunning = computed(
     projects.snapshots.length > 0 && projects.snapshots.every((s) => s.state.status === "running"),
 )
 
-/** Sidebar filter: all / tag / stack (stacked on top of search filtering) */
+/** Sidebar filter: all / status / tag / stack (stacked on top of search filtering) */
 const sidebarFilter = ref<SidebarFilter>({ group: "all", value: "all" })
+const ALL_FILTER: SidebarFilter = { group: "all", value: "all" }
+const runningActive = computed(
+  () => sidebarFilter.value.group === "status" && sidebarFilter.value.value === "running",
+)
 
 /** Tag group counts (trailing numbers in the sidebar) */
 const tagCounts = computed(() => {
@@ -244,6 +248,18 @@ const stackCounts = computed(() => {
  *  sidebar entry or the pill again to exit). No click-to-sort (low-frequency,
  *  low-value); row order = registration order, drag reordering deferred */
 const errorsOnly = ref(false)
+
+/** Leave the Running view for all projects (the empty-state exit) */
+function exitRunning() {
+  sidebarFilter.value = ALL_FILTER
+}
+
+/** A project is never both running and failed: errors-only turned on
+ *  from under the Running view would only produce an empty list */
+function toggleErrorsOnly() {
+  errorsOnly.value = !errorsOnly.value
+  if (errorsOnly.value && runningActive.value) sidebarFilter.value = ALL_FILTER
+}
 
 /** CLI source groups (candidate order and labels come from the authoritative table in cliSources.ts; counts come from the engine snapshot) */
 const cliSourceGroups = computed(() => {
@@ -327,6 +343,10 @@ const filteredSnapshots = computed(() => {
   } else if (sidebarFilter.value.group === "stack") {
     const stack = sidebarFilter.value.value
     list = list.filter((s) => s.config.stacks?.some((st) => st.name === stack))
+  } else if (sidebarFilter.value.group === "status") {
+    // Same predicate as the store's runningCount: the sidebar badge, the
+    // status bar count and this filter must always agree
+    list = list.filter((s) => s.state.status === "running" || s.state.status === "starting")
   }
   if (errorsOnly.value) list = list.filter((s) => s.state.status === "error")
   const q = search.value.trim().toLowerCase()
@@ -348,7 +368,9 @@ const liveAnnouncement = computed(() => {
       ? `#${sidebarFilter.value.value}`
       : sidebarFilter.value.group === "stack"
         ? sidebarFilter.value.value
-        : t("title.allProjects")
+        : runningActive.value
+          ? t("sidebar.running")
+          : t("title.allProjects")
   return `${scope} · ${filteredSnapshots.value.length}`
 })
 
@@ -1071,7 +1093,7 @@ const stopAllNames = computed(() =>
   projects.snapshots
     .filter((s) => s.state.status === "running" || s.state.status === "starting")
     .map((s) => s.config.name)
-    .join("、"),
+    .join(locale.value === "en" ? ", " : "、"),
 )
 
 /** Batch start/stop: run one by one; projects already in the target state are skipped */
@@ -1423,6 +1445,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
         <ProjectSidebar
           :active-domain="domain"
           :total-count="projects.snapshots.length"
+          :running-count="projects.runningCount"
           :tags="tagCounts"
           :stacks="stackCounts"
           :filter="sidebarFilter"
@@ -1494,13 +1517,25 @@ function isBlankArea(el: HTMLElement | null): boolean {
                 </div>
               </div>
 
-              <!-- Projects exist but search has no results: offer a one-click clear exit, no dead end -->
+              <!-- Projects exist but search has no results: offer a one-click clear exit, no dead end.
+                   The Running view empties live (the last running project stopped): it names
+                   itself and offers its own exit -->
               <div v-else-if="filteredSnapshots.length === 0" class="flex flex-1 items-center justify-center p-8">
                 <div class="flex flex-col items-center gap-3">
-                  <div class="text-[13px] text-ink-secondary">{{ t("app.noMatch", { query: search }) }}</div>
-                  <button type="button" class="btn-secondary" @click="search = ''">
-                    {{ t("app.clearSearch") }}
-                  </button>
+                  <template v-if="!search.trim() && runningActive">
+                    <div class="text-[13px] text-ink-secondary">{{ t("app.noRunning") }}</div>
+                    <button type="button" class="btn-secondary" @click="exitRunning()">
+                      {{ t("app.showAllProjects") }}
+                    </button>
+                  </template>
+                  <template v-else>
+                    <div class="text-[13px] text-ink-secondary">
+                      {{ t("app.noMatch", { query: search }) }}
+                    </div>
+                    <button type="button" class="btn-secondary" @click="search = ''">
+                      {{ t("app.clearSearch") }}
+                    </button>
+                  </template>
                 </div>
               </div>
 
@@ -1661,7 +1696,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
             : 'text-status-error-deep hover:text-status-error'
         "
         :title="errorsOnly ? t('list.showAll') : t('list.errorsOnlyHint')"
-        @click="errorsOnly = !errorsOnly"
+        @click="toggleErrorsOnly"
       >
         · {{ t("title.errorCount", { n: errorCount }) }}{{ errorsOnly ? ` · ${t("list.showAll")}` : "" }}
       </button>

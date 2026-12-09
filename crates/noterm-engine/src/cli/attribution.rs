@@ -66,13 +66,13 @@ fn from_evidence(e: &Evidence) -> Attribution {
         Evidence::History { command, at_ms } => Attribution {
             kind: super::AttributionKind::Inferred,
             agent: None,
-            evidence: Some(format!("据安装记录推断（{command}）")),
+            evidence: Some(format!("Inferred from install history ({command})")),
             at_ms: *at_ms,
         },
         Evidence::NpmLog { at_ms } => Attribution {
             kind: super::AttributionKind::Inferred,
             agent: None,
-            evidence: Some("npm 安装记录（无交互历史）".to_string()),
+            evidence: Some("npm install log (no interactive history)".to_string()),
             at_ms: *at_ms,
         },
     }

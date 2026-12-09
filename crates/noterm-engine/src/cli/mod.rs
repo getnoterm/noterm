@@ -9,7 +9,7 @@
 //! - `cli-user.json`: the manual layer (notes/attribution corrections/
 //!   ignore/pin), keyed by identity, never rebuilt.
 //!
-//! Hard rules (see the knowledge base "CLI管理-架构设计.md"):
+//! Hard rules:
 //! - single authoritative state source: this module's snapshot is the one
 //!   dataset for all three consumers (GUI/HTTP/MCP);
 //! - network only at the edge: latest-version lookups are pulled by the
@@ -2043,7 +2043,7 @@ mod tests {
         let ok = state.set_user(
             "bin:x:x",
             CliUserPatch {
-                note: Some("内部工具".into()),
+                note: Some("internal tool".into()),
                 attribution: Some(ManualAttribution::Mine),
                 clear_attribution: None,
                 ignored: Some(true),
@@ -2061,7 +2061,7 @@ mod tests {
         assert_eq!(snap.tools.len(), 1);
         let e = &snap.tools[0];
         assert_eq!(e.tool.attribution.kind, AttributionKind::Manual);
-        assert_eq!(e.note.as_deref(), Some("内部工具"));
+        assert_eq!(e.note.as_deref(), Some("internal tool"));
         assert_eq!(e.status, Some(CliStatus::Ignored));
 
         // Rebuild the instance (simulating cache clear + rescan): the
@@ -2442,7 +2442,7 @@ mod tests {
         state.set_user(
             "bin:x:x",
             CliUserPatch {
-                note: Some("内部工具".into()),
+                note: Some("internal tool".into()),
                 attribution: Some(ManualAttribution::Mine),
                 ..Default::default()
             },
@@ -2538,7 +2538,7 @@ mod tests {
         state.set_user(
             &stub_key,
             CliUserPatch {
-                note: Some("装了玩玩".into()),
+                note: Some("installed for testing".into()),
                 check_cmd: Some("hello --check".into()),
                 ..Default::default()
             },
@@ -2553,7 +2553,7 @@ mod tests {
         assert_eq!(snap.tools.len(), 1);
         assert_eq!(
             snap.tools[0].note.as_deref(),
-            Some("装了玩玩"),
+            Some("installed for testing"),
             "note migrates with adoption"
         );
         assert_eq!(snap.tools[0].check_cmd.as_deref(), Some("hello --check"));
@@ -2711,14 +2711,14 @@ mod tests {
         assert!(state.set_user(
             "demo:brew:gh:gh",
             CliUserPatch {
-                note: Some("假数据".into()),
+                note: Some("fake entry".into()),
                 ..Default::default()
             },
         ));
         assert!(state.set_user(
             "brew:gh",
             CliUserPatch {
-                note: Some("真工具".into()),
+                note: Some("real tool".into()),
                 ..Default::default()
             },
         ));
@@ -2988,7 +2988,7 @@ mod tests {
         let mut t = tool("npm:a:a", "a");
         t.source = CliSource::Npm;
         t.package = Some("a".into());
-        t.description = Some("旧简介".into());
+        t.description = Some("old description".into());
         t.license = Some("MIT".into());
         state.apply_scan(HashMap::from([("npm:a:a".into(), t)]));
 
@@ -2997,14 +2997,17 @@ mod tests {
             "npm:a:a".to_string(),
             CliRegistryMeta {
                 latest: Some("2.0.0".into()),
-                description: Some("新简介".into()),
+                description: Some("new description".into()),
                 license: Some("Apache-2.0".into()),
                 ..Default::default()
             },
         )]));
         let snap = state.snapshot();
         assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.0.0"));
-        assert_eq!(snap.tools[0].tool.description.as_deref(), Some("新简介"));
+        assert_eq!(
+            snap.tools[0].tool.description.as_deref(),
+            Some("new description")
+        );
         assert_eq!(snap.tools[0].tool.license.as_deref(), Some("Apache-2.0"));
         assert!(snap.tools[0].tool.checked_at_ms.is_some());
         assert_eq!(snap.tools[0].status, Some(CliStatus::UpdateAvailable));
@@ -3024,7 +3027,7 @@ mod tests {
         assert_eq!(snap.tools[0].tool.latest.as_deref(), Some("2.1.0"));
         assert_eq!(
             snap.tools[0].tool.description.as_deref(),
-            Some("新简介"),
+            Some("new description"),
             "a missing field doesn't clear the known description"
         );
         assert_eq!(snap.tools[0].tool.license.as_deref(), Some("Apache-2.0"));
@@ -3309,7 +3312,7 @@ mod tests {
                     "key": "npm:a:a", "name": "a", "path": "/opt/homebrew/bin/a",
                     "source": "npm", "package": "a", "version": "1.0.0",
                     "version_history": [
-                        {"version": "2.0.0", "iso_time": "2026-09-20T00:00:00.000Z", "summary": "旧档摘要"}
+                        {"version": "2.0.0", "iso_time": "2026-09-20T00:00:00.000Z", "summary": "legacy summary"}
                     ],
                     "attribution": {"kind": "unknown"}
                 }]
@@ -3344,12 +3347,12 @@ mod tests {
         let projects = vec![
             (
                 "p1".to_string(),
-                "前端项目".to_string(),
+                "Frontend Project".to_string(),
                 "/x/p1".to_string(),
             ),
             (
                 "p2".to_string(),
-                "Rust 项目".to_string(),
+                "Rust Project".to_string(),
                 "/x/p2".to_string(),
             ),
         ];
@@ -3376,11 +3379,11 @@ mod tests {
         let index = HashMap::from([
             (
                 "esbuild".to_string(),
-                vec![("p1".to_string(), "前端项目".to_string())],
+                vec![("p1".to_string(), "Frontend Project".to_string())],
             ),
             (
                 "ripgrep".to_string(),
-                vec![("p2".to_string(), "Rust 项目".to_string())],
+                vec![("p2".to_string(), "Rust Project".to_string())],
             ),
         ]);
         dep_index::mount_used_by(&mut fresh2, &index);
@@ -3402,7 +3405,7 @@ mod tests {
             Some(
                 &[UsedByProject::Project {
                     id: "p1".into(),
-                    name: "前端项目".into()
+                    name: "Frontend Project".into()
                 }][..]
             ),
             "used_by is mounted on the tool (id is the jump key + name is display-only)"
@@ -3413,7 +3416,7 @@ mod tests {
             Some(
                 &[UsedByProject::Project {
                     id: "p2".into(),
-                    name: "Rust 项目".into()
+                    name: "Rust Project".into()
                 }][..]
             )
         );
@@ -3423,7 +3426,7 @@ mod tests {
             .iter()
             .find(|p| p.project_id == "p1")
             .unwrap();
-        assert_eq!(p1.project_name, "前端项目");
+        assert_eq!(p1.project_name, "Frontend Project");
         assert_eq!(
             p1.tools,
             vec![("npm:esbuild:esbuild".to_string(), "esbuild".to_string())]

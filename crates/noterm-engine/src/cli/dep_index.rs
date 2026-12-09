@@ -402,10 +402,10 @@ mod tests {
         test_symlink(&bin, "weird", "./plain");
 
         let mut index = DepIndex::new();
-        collect_bin_links(&bin, "p1", "项目一", &mut index);
+        collect_bin_links(&bin, "p1", "Project One", &mut index);
         assert_eq!(
             index.get("esbuild").map(|v| v.as_slice()),
-            Some(&[("p1".to_string(), "项目一".to_string())][..])
+            Some(&[("p1".to_string(), "Project One".to_string())][..])
         );
         assert!(index.contains_key("@anthropic-ai/claude-code"));
         assert!(
@@ -436,7 +436,7 @@ version = "0.1.0"
 [dependencies]
 ripgrep = "14.1"
 tauri = { version = "2", features = ["macos-private-api"] }
-alias = { version = "1", package = "real-name" } # rename 依赖
+alias = { version = "1", package = "real-name" } # renamed dependency
 
 [dev-dependencies]
 pretty_assertions = "1"
@@ -447,7 +447,7 @@ members = []
         )
         .unwrap();
         let mut index = DepIndex::new();
-        collect_cargo_deps(&dir.join("Cargo.toml"), "p2", "Rust 项目", &mut index);
+        collect_cargo_deps(&dir.join("Cargo.toml"), "p2", "Rust Project", &mut index);
         for pkg in ["ripgrep", "tauri", "real-name", "pretty_assertions"] {
             assert!(index.contains_key(pkg), "missing {pkg}");
         }
@@ -488,7 +488,12 @@ pretty_assertions = { version = "1",
         )
         .unwrap();
         let mut index = DepIndex::new();
-        collect_cargo_deps(&dir.join("Cargo.toml"), "p3", "跨行项目", &mut index);
+        collect_cargo_deps(
+            &dir.join("Cargo.toml"),
+            "p3",
+            "Multiline Project",
+            &mut index,
+        );
         for pkg in ["serde", "tauri", "clap", "pretty_assertions"] {
             assert!(index.contains_key(pkg), "missing {pkg}");
         }
@@ -506,7 +511,11 @@ pretty_assertions = { version = "1",
     #[test]
     fn build_skips_projects_without_evidence() {
         let dir = temp_project("empty");
-        let index = build(&[("p".into(), "空".into(), dir.to_string_lossy().to_string())]);
+        let index = build(&[(
+            "p".into(),
+            "Empty".into(),
+            dir.to_string_lossy().to_string(),
+        )]);
         assert!(index.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -550,12 +559,12 @@ pretty_assertions = { version = "1",
         let projects = vec![
             (
                 "web".into(),
-                "前端".into(),
+                "Frontend".into(),
                 web.to_string_lossy().to_string(),
             ),
             (
                 "rust".into(),
-                "后端".into(),
+                "Server".into(),
                 rust.to_string_lossy().to_string(),
             ),
         ];
@@ -565,8 +574,8 @@ pretty_assertions = { version = "1",
         // list; esbuild only in the frontend one
         let rg = index.get("ripgrep").unwrap();
         assert_eq!(rg.len(), 2);
-        assert!(rg.contains(&("web".into(), "前端".into())));
-        assert!(rg.contains(&("rust".into(), "后端".into())));
+        assert!(rg.contains(&("web".into(), "Frontend".into())));
+        assert!(rg.contains(&("rust".into(), "Server".into())));
         assert_eq!(index.get("esbuild").unwrap().len(), 1);
 
         let mut tools = HashMap::from([(
@@ -582,11 +591,11 @@ pretty_assertions = { version = "1",
             Some(vec![
                 UsedByProject::Project {
                     id: "web".into(),
-                    name: "前端".into()
+                    name: "Frontend".into()
                 },
                 UsedByProject::Project {
                     id: "rust".into(),
-                    name: "后端".into()
+                    name: "Server".into()
                 },
             ]),
             "used_by in name order (code-point order — determinism over locale sorting), carrying the stable id"

@@ -19,7 +19,7 @@ The project uses `NOTERM_SEED_DEMO=1 pnpm tauri:dev` to seed a demo project for 
 - `pnpm check:all` and `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo test --workspace` and `pnpm exec vitest run` pass.
 - New UI follows the design spec (`docs/design/v5/DESIGN-SPEC.md` + `docs/design/UI-RULES.md`) — semantic color tokens only, no hardcoded colors.
 - Commit messages in English, imperative mood (e.g. `fix(engine): ...`).
-- User-facing copy is written in Chinese in code (project convention) and localized via `src/lib/i18n.ts`.
+- English-first: code, comments, tests and docs are written in English; UI copy is bilingual via `src/lib/i18n.ts` (`en` is the default locale, `zh` is available in Settings).
 
 ## Scope note
 

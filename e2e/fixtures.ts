@@ -19,8 +19,8 @@ export function projectFixtures(): ServiceSnapshot[] {
     {
       config: {
         id: "demo-api",
-        name: "演示 API 服务",
-        note: "验收用演示项目",
+        name: "Demo API Service",
+        note: "Demo project for QA",
         path: "/Users/demo/projects/demo-api",
         command: "python -m http.server 8000",
         env: {},
@@ -33,8 +33,8 @@ export function projectFixtures(): ServiceSnapshot[] {
     {
       config: {
         id: "docs-site",
-        name: "文档站",
-        note: "vite 起的本地文档",
+        name: "Docs Site",
+        note: "Local docs served by Vite",
         path: "/Users/demo/projects/docs-site",
         command: "pnpm dev",
         env: {},
@@ -45,12 +45,12 @@ export function projectFixtures(): ServiceSnapshot[] {
     {
       config: {
         id: "legacy-worker",
-        name: "旧版 worker",
+        name: "Legacy Worker",
         path: "/Users/demo/projects/legacy-worker",
         command: "node worker.js",
         env: {},
       },
-      state: { status: "error", exit_code: 1, message: "端口 9100 被占用", seq: 7 },
+      state: { status: "error", exit_code: 1, message: "Port 9100 is already in use", seq: 7 },
     },
   ]
 }
@@ -70,12 +70,12 @@ export function cliToolFixtures(): CliEntry[] {
         latest: "2.98.0",
         installed_at_ms: now - 40 * 24 * HOUR,
         attribution: { kind: "agent", agent: "Claude Code", at_ms: now - 40 * 24 * HOUR },
-        description: "GitHub 官方命令行工具",
+        description: "Official GitHub CLI",
         license: "MIT",
         // Tools×Projects dependency index (tool side): used by the demo
         // project (id is the jump key, same identity as demo-api in
         // projectToolsFixtures)
-        used_by: [{ id: "demo-api", name: "演示 API 服务" }],
+        used_by: [{ id: "demo-api", name: "Demo API Service" }],
         // Version history (server-side shape capped at 8; the installed
         // 2.97.0 sits second)
         version_history: [
@@ -113,7 +113,7 @@ export function cliToolFixtures(): CliEntry[] {
       },
       status: "up_to_date",
       checkable: true,
-      note: "主力 Agent CLI",
+      note: "Primary Agent CLI",
       pinned: true,
     },
     {
@@ -165,7 +165,7 @@ export function cliToolFixtures(): CliEntry[] {
         package: "ripgrep",
         version: "14.1.1",
         installed_at_ms: now - 200 * 24 * HOUR,
-        attribution: { kind: "inferred", evidence: "brew install rg · 时间吻合" },
+        attribution: { kind: "inferred", evidence: "brew install rg · timestamp match" },
       },
       status: "up_to_date",
       checkable: true,
@@ -207,7 +207,7 @@ export function cliToolFixtures(): CliEntry[] {
       },
       status: null,
       checkable: false,
-      note: "同事写的发布工具",
+      note: "Release tool from teammate",
       pinned: false,
       check_cmd: "dws self check",
       update_cmd: "dws self update",
@@ -258,7 +258,7 @@ export function projectToolsFixtures(): ProjectLocalTools[] {
   return [
     {
       project_id: "demo-api",
-      project_name: "演示 API 服务",
+      project_name: "Demo API Service",
       tools: [["brew:gh:gh", "gh"]],
     },
   ]
@@ -307,7 +307,7 @@ async function makeApp(browser: Browser, freeze: boolean, use: (v: MockedApp) =>
   // landed. Without it, a closely following emit (menu-action etc.) can
   // land before listeners register and be silently dropped by the mock —
   // flaky screenshot failures
-  await page.getByText("演示 API 服务").first().waitFor({ state: "visible" })
+  await page.getByText("Demo API Service").first().waitFor({ state: "visible" })
   if (freeze) {
     // Screenshot stability: disable CSS transitions/animations
     // (reducedMotion governs media queries and View Transitions)

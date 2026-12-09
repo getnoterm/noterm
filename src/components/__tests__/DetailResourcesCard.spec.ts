@@ -5,14 +5,14 @@ import { locale } from "@/lib/i18n"
 import type { LiveDetail, ServiceSnapshot } from "@/lib/types"
 
 beforeEach(() => {
-  locale.value = "zh"
+  locale.value = "en"
 })
 
 function snapshot(): ServiceSnapshot {
   return {
     config: {
       id: "demo-api",
-      name: "演示 API 服务",
+      name: "Demo API Service",
       path: "/Users/demo/projects/demo-api",
       command: "python -m http.server 8000",
       env: {},
@@ -43,10 +43,9 @@ describe("DetailResourcesCard process-tree switch", () => {
     const row = w.find('[role="switch"]')
     expect(row.exists()).toBe(true)
     expect(row.attributes("aria-checked")).toBe("false")
-    expect(row.text()).toContain("显示进程树")
-    // The label is constant — the switch carries the on/off (the old
-    // 展开/收起 text swap is retired with it)
-    expect(row.text()).not.toContain("展开进程树")
+    expect(row.text()).toContain("Show process tree")
+    // The label stays constant while the switch carries the on/off state
+    expect(row.text()).not.toContain("Expand")
     // Tree closed: the process appears only in the memory legend
     expect(nameSpans(w)).toHaveLength(1)
     // Off track carries no accent (the neutral fill lives in the stylesheet)

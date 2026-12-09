@@ -2223,7 +2223,7 @@ pub(crate) async fn run_child_streaming(
                 stderr,
             })
         }
-        Ok(None) => ChildRun::SpawnFailed("等待子进程退出失败".into()),
+        Ok(None) => ChildRun::SpawnFailed("failed to wait for child process exit".into()),
         Err(_) => {
             // Timeout: killpg clears the whole group; the reader tasks
             // wrap up on pipe EOF (an extra abort as backup)
@@ -3421,7 +3421,7 @@ mod tests {
         }];
         tool.attribution = None;
         let b = forensics(&tool, &[], &logs).unwrap();
-        assert!(b.evidence.as_deref().unwrap().contains("npm 安装记录"));
+        assert!(b.evidence.as_deref().unwrap().contains("npm install log"));
         assert!(forensics(&tool, &[], &[]).is_none());
     }
 }

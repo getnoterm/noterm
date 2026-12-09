@@ -25,7 +25,7 @@ use cli_commands::{
 
 /// Default UI language for tray menu copy (follows the frontend settings
 /// page; persisted to a locale file in the app data dir)
-pub const DEFAULT_LOCALE: &str = "zh";
+pub const DEFAULT_LOCALE: &str = "en";
 
 /// Managed app state. Command entry points clone the Arc and release the
 /// lock before awaiting, so no guard is ever held across an await.
@@ -328,8 +328,7 @@ fn mcp_info(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> 
 }
 
 /// Destination path of the staged copy (app data dir bin/noterm-mcp — a
-/// distribution-contract path that must not change once published; see
-/// the vault iteration doc "noterm-mcp分发-规划")
+/// distribution-contract path that must not change once published)
 fn mcp_staged_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     app.path()
         .app_data_dir()
@@ -429,8 +428,8 @@ fn set_locale(
     state: tauri::State<'_, Mutex<AppState>>,
     locale: String,
 ) -> CmdResult<()> {
-    // Only zh/en exist today; unknown values normalize to zh
-    let locale = if locale == "en" { "en" } else { "zh" }.to_string();
+    // Only zh/en exist today; unknown values normalize to en
+    let locale = if locale == "zh" { "zh" } else { "en" }.to_string();
     let data_dir = app
         .path()
         .app_data_dir()
@@ -849,11 +848,11 @@ pub fn run() {
             let engine = Arc::new(Engine::load_with_logs(store_path, data_dir.join("logs")));
 
             // UI language: restored from the app data dir (persisted by
-            // set_locale); defaults to zh
+            // set_locale); defaults to en
             let locale = std::fs::read_to_string(data_dir.join("locale"))
                 .map(|l| l.trim().to_string())
                 .unwrap_or_default();
-            let locale = if locale == "en" { "en" } else { "zh" }.to_string();
+            let locale = if locale == "zh" { "zh" } else { "en" }.to_string();
 
             // Default terminal: persisted the same bare-file way (written
             // by terminal_set_default); the persisted terminal may be
@@ -1123,8 +1122,8 @@ pub fn run() {
                             // (the Rust-side locale is the single authority)
                             let en = notify_handle
                                 .try_state::<Mutex<AppState>>()
-                                .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).locale == "en")
-                                .unwrap_or(false);
+                                .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).locale != "zh")
+                                .unwrap_or(true);
                             let (title, body) = match (kind, en) {
                                 (Kind::Started, false) => (
                                     format!("NoTerm · {name} 已启动"),

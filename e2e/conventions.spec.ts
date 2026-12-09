@@ -90,9 +90,9 @@ test.describe("Motion consistency", () => {
       h: el.getBoundingClientRect().height,
     }))
     expect(dims.w).toBe(dims.h)
-    await page.getByRole("button", { name: "工具", exact: true }).click()
+    await page.getByRole("button", { name: "Tools", exact: true }).click()
     await expect(thumb).toHaveCSS("transform", "matrix(1, 0, 0, 1, 30, 0)")
-    await page.getByRole("button", { name: "项目", exact: true }).click()
+    await page.getByRole("button", { name: "Projects", exact: true }).click()
     await expect(thumb).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)")
   })
 
@@ -171,11 +171,11 @@ test.describe("Dark-mode semantic color contract", () => {
     await context.addInitScript(installTauriMock, state)
     const page = await context.newPage()
     await page.goto("/")
-    await page.getByText("演示 API 服务").first().waitFor({ state: "visible" })
+    await page.getByText("Demo API Service").first().waitFor({ state: "visible" })
 
     // Form field: focused state in the dialog
     await page.keyboard.press("Meta+n")
-    await page.getByText("访问方式").waitFor({ state: "visible" })
+    await page.getByText("Open with").waitFor({ state: "visible" })
     const nameInput = page.locator("#np-name")
     await nameInput.click()
     const formBg = await nameInput.evaluate((el) => getComputedStyle(el).backgroundColor)
@@ -187,9 +187,9 @@ test.describe("Dark-mode semantic color contract", () => {
     // Inline-edit input (the detail page's note row transforms on click —
     // commands/paths moved to dialogs; the note is the only inline edit)
     await page.keyboard.press("Escape")
-    await page.getByText("演示 API 服务").first().click()
-    await page.getByText("备注").waitFor({ state: "visible" })
-    await page.locator(`span[title="点击编辑，Enter 保存 / Esc 取消"]`).first().click()
+    await page.getByText("Demo API Service").first().click()
+    await page.getByText("Note", { exact: true }).waitFor({ state: "visible" })
+    await page.locator(`span[title="Click to edit — Enter saves, Esc cancels"]`).first().click()
     const editInput = page.locator('input[spellcheck="false"]')
     await expect(editInput).toBeVisible()
     const editBg = await editInput.evaluate((el) => getComputedStyle(el).backgroundColor)
