@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Update-all bar (visual authority:
- * docs/design/v5/cli-updateall-install.html): a batch-update strip at the
+ * the archived cli-updateall-install prototype): a batch-update strip at the
  * top of the list — standby (N tools have updates + accent "Update all") →
  * running ("updating X… (i/n)", button busy) → a persistent result line
  * (successes aggregated from → to; partial failures aggregate the failures

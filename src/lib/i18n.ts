@@ -325,7 +325,7 @@ const zh = {
     languageFt: "NoTerm 的窗口和菜单将使用此语言。",
     terminal: "终端",
     terminalFt: "在终端中打开服务时使用。会自动检测已安装的终端。",
-    // ---------- Network (copy aligned with the docs/design/settings-native.html prototype) ----------
+    // ---------- Network (copy aligned with the archived settings-native prototype) ----------
     proxy: "代理",
     mode: "模式",
     proxyAuto: "自动",

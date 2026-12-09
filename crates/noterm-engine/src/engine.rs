@@ -2990,16 +2990,28 @@ mod tests {
     }
 
     /// Same-origin serial queue: npm and brew share no directory
-    /// family — the two actions must run in parallel (total time far
-    /// below the serial lower bound)
+    /// family — the two actions must run in parallel. Measured against
+    /// a single action instead of a fixed wall clock: every action pays
+    /// the uncached proxy-resolution shell dump before its command runs,
+    /// and that latency depends on the machine's interactive shell
     #[tokio::test]
     async fn cli_action_cross_lane_runs_in_parallel() {
         let engine = std::sync::Arc::new(Engine::new(None));
+        // Warm the PATH cache: the first shell probe takes up to 8s,
+        // which must not count toward the timing assertions
         let _ = crate::shellenv::shell_path().await;
         let cmd = crate::cli::action::ActionCommand {
             program: "/bin/sleep".into(),
             args: vec!["0.8".into()],
         };
+        // Baseline: one action on its own (shell dump + command)
+        let single_started = Instant::now();
+        let (_, base_result) = engine
+            .run_queued_cli_action(crate::cli::CliSource::Npm, "npm:base", "update", &cmd, 30)
+            .await;
+        assert!(base_result.is_ok());
+        let single = single_started.elapsed();
+
         let (a_engine, b_engine) = (engine.clone(), engine.clone());
         let started = Instant::now();
         let (ra, rb) = tokio::join!(
@@ -3014,11 +3026,11 @@ mod tests {
         );
         let elapsed = started.elapsed();
         assert!(ra.1.is_ok() && rb.1.is_ok());
-        // Parallel upper bound: two 0.8s actions in parallel ≈ 0.9s;
-        // wrongly serialized would be ≥ 1.6s
+        // Parallel costs about one action's time; wrongly serialized it
+        // would add the second command's full 0.8s on top of the baseline
         assert!(
-            elapsed < Duration::from_millis(1400),
-            "cross-family actions must not block each other (serial lower bound 1.6s): {elapsed:?}"
+            elapsed < single + Duration::from_millis(500),
+            "cross-family actions must not block each other (one action {single:?}, two in parallel {elapsed:?})"
         );
     }
 

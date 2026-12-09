@@ -19,7 +19,7 @@
  * View Transitions morphing (same orchestration contract as the project
  * gallery; the anchor class .vt-cli-card is in style.css).
  *
- * v6 detail page mode (see docs/design/v6/tools-agents.html): the dheadrow
+ * v6 detail page mode (archived tools-agents prototype): the dheadrow
  * header puts identity on the left and the action row at top right
  * (object-level high frequency: update/check/Finder, icon + text dual
  * encoding); the fgrid info block (two-column grid, label above value,
@@ -1921,9 +1921,9 @@ defineExpose({
           </div>
           <!-- Action row (object-level high frequency): Update (only with a
                new version, first position, **accent solid primary button**
-               per detail-fix.html's .btn.pri; geometry stays identical to
-               the other buttons — no self-promoted sizing) → Check for
-               updates (omitted for tools without an update source).
+               per the archived detail-fix prototype; geometry stays
+               identical to the other buttons — no self-promoted sizing) →
+               Check for updates (omitted for tools without an update source).
                Revealing in Finder is a low-frequency triage action in the
                tools domain → lives in the TitleBar ⋯ menu;
                low-frequency/destructive actions likewise live in the ⋯
@@ -2617,7 +2617,7 @@ defineExpose({
                 {{ t(busyLabel(entry.tool.key) ?? "cli.checking") }}
               </span>
               <!-- Missing state: a warn badge replaces the four version
-                   states (the cli-tools.html v2 recipe: warning dot +
+                   states (the archived cli-tools v2 prototype: warning dot +
                    warning-deep text, the dot + text language for dense
                    areas) -->
               <span

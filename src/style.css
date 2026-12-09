@@ -268,7 +268,7 @@
   /* Segmented-control thumb shadow (ultra-light in light mode; heavier in dark mode to stay readable) */
   --nt-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.06);
 
-  /* Pulsing ring for the running status dot in list view (project-list-view.html pulse-dot) */
+  /* Pulsing ring for the running status dot in list view (archived project-list-view prototype pulse-dot) */
   --animate-pulse-ring: pulse-ring 2s ease-out infinite;
 }
 
@@ -343,7 +343,7 @@
     @apply flex h-8 cursor-pointer items-center justify-center gap-[5px] rounded-[8px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:opacity-90 disabled:pointer-events-none disabled:opacity-40;
   }
 
-  /* Detail info block fgrid (see docs/design/v6/tools-agents.html): a
+  /* Detail info block fgrid (archived tools-agents prototype): a
      two-column grid with labels riding above their values — each cell is its
      own unit (a label belongs only to the value directly beneath it), cells
      are separated by whitespace only (gap 14px 24px) with no row separators
@@ -549,7 +549,7 @@
   ::selection {
     background: rgb(59 130 246 / 0.25);
   }
-  /* List-view six-column grid (project-list-view.html + action column):
+  /* List-view six-column grid (archived project-list-view prototype + action column):
      status dot / name / path / port / uptime / actions. Column widths are
      capped: name narrow, path wide (2:3.2); the 92px uptime column must fit
      the longest "99h 59m 59s", otherwise nowrap text overflows right against

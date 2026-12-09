@@ -3,6 +3,10 @@ overrides:
   # Security floors for the dev-only js-beautify chain (@vue/test-utils →
   # js-beautify → editorconfig/glob): upstream pins glob ^13 / minimatch ~10
   # with no fixed release; the flagged code paths (CLI file matching) never
-  # run under @vue/test-utils, so flooring is safe
-  glob: ">=14.0.2"
-  minimatch: ">=11.0.1"
+  # run under @vue/test-utils, so flooring is safe. Caret ranges keep the
+  # floor inside the major upstream targets (a newer major is not a drop-in)
+  glob: "^14.0.6"
+  minimatch: "^11.0.8"
+  # Security floor for the test environment (happy-dom → ws); the range
+  # already admits the fix, the floor keeps it from regressing on re-resolution
+  ws: "^8.23.0"

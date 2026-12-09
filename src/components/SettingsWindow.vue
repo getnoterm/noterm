@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Standalone settings window (root component of settings.html). Styled after
- * macOS System Settings (docs/design/settings-native.html): left sidebar
+ * macOS System Settings (archived settings-native prototype): left sidebar
  * (colored rounded-square icons + system-accent selection state) + right
  * content column (52px title toolbar, separator line appears after
  * scrolling) + native grouped form (white rounded groups, in-row "label
@@ -53,8 +53,8 @@ type Pane = "general" | "terminal" | "network" | "ai"
 // Pane icons map by semantics (System Settings style colored rounded
 // squares): general=sliders (gray), terminal=terminal frame (graphite),
 // network=Wi-Fi (blue), MCP access=plug (orange) — gradient values come
-// from the settings-native.html prototype; the icon type is anchored on
-// SlidersVertical (the other icons are only used in the template/PANES
+// from the archived settings-native prototype; the icon type is anchored
+// on SlidersVertical (the other icons are only used in the template/PANES
 // data, so anchoring there avoids the "type-only usage" misjudgment)
 const PANES: {
   id: Pane

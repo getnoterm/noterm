@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
        Note: view-transition-name makes this container its own stacking
        context; it must carry its own z-order (relative z-40). -->
   <div class="vt-header relative z-40">
-    <!-- Full-width toolbar row (project-list.html): traffic lights hang at
+    <!-- Full-width toolbar row (archived project-list prototype): traffic lights hang at
          the top left (16..68, pl-80 yields), the sidebar toggle right after;
          (detail state) the back button; right-side actions/search stay put -->
     <header

@@ -8,6 +8,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.6] — 2026-12-09
 
+### Security
+
+- **Dependency updates clearing the fixable Dependabot advisories**:
+  - `cookie` 0.18.2 → 0.18.3 (pulled in by Tauri and linked into the app
+    binary; private cookie nonces could repeat in processes that fork)
+  - dev tooling: `ws` 8.23.1 (happy-dom test environment), `glob` 14.0.8 and
+    `minimatch` 11.0.11 through the pnpm security floors (test-only chains,
+    never bundled)
+  - `glib` stays open by ruling: pinned by tauri's `gtk ^0.18` constraint,
+    never linked into macOS bundles
+
 ### Added
 
 - **Sidebar: "Running" view** — a live-state filter between All projects
@@ -38,6 +49,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Archived HTML mockups and superseded design and research notes are no
   longer tracked in the repository (they live in the maintainer's
   knowledge base); `docs/design/` keeps the design spec and the UI rules.
+
+### Fixed
+
+- **The app bundle states the real minimum system version**: the bundle
+  metadata (`LSMinimumSystemVersion`) and the app binary's deployment target
+  say macOS 13, matching the documented requirement — previously the bundle
+  claimed 10.13 while the binary targeted 11.0.
 
 ## [0.9.5] — 2026-12-06
 

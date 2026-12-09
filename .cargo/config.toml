@@ -1,3 +1,8 @@
-# Minimum supported macOS version is 13; Tauri reads this into LSMinimumSystemVersion.
+# Minimum supported macOS version is 13. Plain cargo builds (the MCP
+# binary) take their deployment target from this variable; `tauri build`
+# starts cargo with its own environment and takes it from
+# bundle.macOS.minimumSystemVersion in src-tauri/tauri.conf.json, which is
+# also what writes LSMinimumSystemVersion into the app bundle — keep both
+# in sync.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"

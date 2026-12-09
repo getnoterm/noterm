@@ -1387,7 +1387,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
 </script>
 
 <template>
-  <!-- Native structure (project-list.html): full-width 52px toolbar (traffic
+  <!-- Native structure (archived project-list prototype): full-width 52px toolbar (traffic
        lights + collapse on the left, actions/search on the right) → flat
        sidebar (bg-sidebar + right hairline) + flat content area → bottom
        status bar flush at the bottom -->
@@ -1583,7 +1583,7 @@ function isBlankArea(el: HTMLElement | null): boolean {
                     />
                   </div>
                 </div>
-                <!-- List form (project-list-view.html): the header stays out
+                <!-- List form (archived project-list-view prototype): the header stays out
                      of the scroll area, pinned at the top (doesn't scroll away
                      with the content and escapes the fade mask); the scroll
                      area is a listbox — rows are options,
