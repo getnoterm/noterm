@@ -6,6 +6,39 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.6] — 2026-12-09
+
+### Added
+
+- **Sidebar: "Running" view** — a live-state filter between All projects
+  and the grouping filters that shows only running (and starting)
+  projects. Its count is live on the same predicate as the status bar;
+  while anything runs the entry's play icon and count take the accent as
+  a solid badge, and at zero the entry reads like every other one. A
+  Running view that empties live (the last running project stops) names
+  itself and offers a one-click exit instead of the search dead end, and
+  turning on "errors only" from it leaves the view (a project is never
+  both running and failed).
+- **Sidebar sections** — Tags and Stacks get their own labeled sections
+  behind hairline dividers instead of running on directly under the
+  Projects group.
+
+### Changed
+
+- **English is the default UI language** on first launch; Chinese remains
+  available in Settings. Unknown locale values, the tray menu and
+  notifications now fall back to English, and engine status labels,
+  attribution evidence and error messages are English.
+- **English-first repository** — code comments, tests, dev logs, agent
+  instructions and design docs are written in English; UI copy stays
+  bilingual via `src/lib/i18n.ts`.
+
+### Removed
+
+- Archived HTML mockups and superseded design and research notes are no
+  longer tracked in the repository (they live in the maintainer's
+  knowledge base); `docs/design/` keeps the design spec and the UI rules.
+
 ## [0.9.5] — 2026-12-06
 
 ### Security
