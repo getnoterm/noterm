@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.7] — 2026-12-13
+
 ### Added
 
 - **Homebrew install** — `brew install --cask wunamesst/tap/noterm`, upgraded
