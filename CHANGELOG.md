@@ -6,6 +6,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Homebrew install** — `brew install --cask wunamesst/tap/noterm`, upgraded
+  with `brew upgrade --cask noterm`; the GitHub Releases `.dmg` stays
+  available as before
+
+### Fixed
+
+- **First launch no longer needs a Terminal command** — the macOS app bundle
+  is now fully ad-hoc signed. Builds up to 0.9.6 carried only the linker's
+  signature, so Gatekeeper reported a downloaded copy as *damaged* and left
+  `xattr` as the only way in. macOS now treats it as an ordinary un-notarized
+  app: dismiss the dialog and click **Open Anyway** in System Settings →
+  Privacy & Security. Notarization still waits on an Apple Developer ID, so
+  the dialog itself remains.
+
 ## [0.9.6] — 2026-12-09
 
 ### Security

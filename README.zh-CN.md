@@ -20,6 +20,33 @@ AI Agent 每天都在启动本地服务——dev server、隧道、worker——�
 
 ![NoTerm — 项目画廊](docs/assets/screenshot-gallery.png)
 
+## 安装
+
+```bash
+brew install --cask wunamesst/tap/noterm
+```
+
+或者从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg`，把 NoTerm 拖入 Applications。
+
+> NoTerm 要求 macOS 13+（Apple Silicon）。Windows/Linux 暂不支持，后续版本会适配。
+
+<details>
+<summary><strong>首次打开被 macOS 拦截？</strong> 在系统设置里放行即可，不需要终端</summary>
+
+<br>
+
+NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID，下载副本因此没有公证）。所以 macOS 会拦住首次打开的副本——无论它是下载的还是通过 Homebrew 安装的——并建议把它「移到废纸篓」。
+
+不要点「移到废纸篓」。关掉弹窗后，打开**系统设置 → 隐私与安全性**，点**仍要打开**。
+
+0.9.6 及更早的版本签名不完整，macOS 会提示「已损坏」，也不提供「仍要打开」。升级即可解决；如果必须留在旧版本，在终端执行一次 `xattr -cr /Applications/NoTerm.app`。
+
+随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
+
+</details>
+
+> **0.x 数据提示**：NoTerm 的全部数据存放在 `~/Library/Application Support/run.noterm.desktop/`。1.0 之前，升级可能变更落盘格式——跨版本升级前建议备份该目录（降级不保证能读取新数据）。
+
 ## 功能特性
 
 - **人话状态**——每个项目一张卡片，用大白话描述状态（运行中 / 启动中 / 已停止 / 无法启动），附端口、路径与运行时长。详情一步可达，但绝不逼你看。
@@ -75,31 +102,6 @@ MCP 服务器是瘦客户端：全部状态都在运行中的 NoTerm 应用里�
 
 安全：API 只绑定 `127.0.0.1`，要求持有令牌（设置页展示），并拒绝跨站请求。
 
-## 安装
-
-> NoTerm 要求 macOS 13+。Windows/Linux 暂不支持，后续版本会适配。
-
-1. **下载**：从 [GitHub Releases](https://github.com/getnoterm/noterm/releases) 获取最新 `.dmg` 并打开。
-2. **把 NoTerm 拖入 Applications。**
-3. **首次打开。** NoTerm 是免费开源应用，采用 **ad-hoc 签名**（未购买 Apple Developer ID，下载副本因此没有公证），macOS 可能以下两种提示拦截首次启动：
-   - **「无法打开，因为无法验证开发者」**——在「应用程序」里右键 NoTerm 选**打开**；或打开**系统设置 → 隐私与安全性**，下滑点击**仍要打开**；
-   - **「已损坏，无法打开」**——在终端执行 `xattr -cr /Applications/NoTerm.app`，之后正常打开即可。
-
-   `xattr` 移除的是 macOS 给下载文件附加的隔离（quarantine）标记，只需执行一次。
-4. **完成。** 随包分发的 MCP 组件（`noterm-mcp`）由应用自身写出、不带隔离标记，Agent 可直接执行，无需额外放行。
-
-> **0.x 数据提示**：NoTerm 的全部数据存放在 `~/Library/Application Support/run.noterm.desktop/`。1.0 之前，升级可能变更落盘格式——跨版本升级前建议备份该目录（降级不保证能读取新数据）。
-
-### 从源码构建
-
-```bash
-# 前置：Rust (stable)、pnpm、Xcode Command Line Tools
-pnpm install
-pnpm tauri:build        # 产物在 target/release/bundle/ 下的 .app / .dmg
-```
-
-本地构建的副本无需任何额外步骤（不会被隔离）。
-
 ## 开发
 
 技术栈：Tauri 2 + Rust + TypeScript + Vue 3 + Vite + Pinia + Tailwind CSS v4。
@@ -130,6 +132,16 @@ NOTERM_SEED_DEMO=1 pnpm tauri:dev   # 注入演示项目并自启
 - `NOTERM_GITHUB_TOKEN` — CLI 工具域名（git 托管工具）用的 GitHub 个人访问令牌。把未认证的 GitHub API 配额（60 次/时，由版本检查与发布摘要共享）提升到 5,000 次/时；追踪较多 git 托管工具时有用。公开仓库无需任何 scope。
 - `NOTERM_API_PORT` — 覆盖本地 API 端口（默认 `19858`）。
 - `NOTERM_API_TOKEN` — MCP 客户端可从此环境变量读取 API 令牌（优先于落盘的令牌文件）。
+
+### 从源码构建
+
+```bash
+# 前置：Rust (stable)、pnpm、Xcode Command Line Tools
+pnpm install
+pnpm tauri:build        # 产物在 target/release/bundle/ 下的 .app / .dmg
+```
+
+本地构建的副本无需任何额外步骤（不会被隔离）。
 
 ## 架构
 

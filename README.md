@@ -20,6 +20,33 @@ It is **agent-first**: an MCP server lets Claude Code, Codex and other agents se
 
 ![NoTerm — project gallery](docs/assets/screenshot-gallery.png)
 
+## Install
+
+```bash
+brew install --cask wunamesst/tap/noterm
+```
+
+Or download the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases) and drag NoTerm into Applications.
+
+> NoTerm requires macOS 13+ on Apple Silicon. Windows/Linux support is planned for a future release.
+
+<details>
+<summary><strong>macOS blocks the first launch?</strong> Open it from System Settings — no Terminal needed</summary>
+
+<br>
+
+NoTerm is a free open-source app. It is **ad-hoc signed** — there is no paid Apple Developer ID, so downloads are not notarized — and macOS therefore refuses to open a downloaded or Homebrew-installed copy on first launch, offering to move it to the Trash.
+
+Leave that dialog without choosing *Move to Trash*, then open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+Builds up to 0.9.6 were not fully signed, so macOS called them *damaged* and offered no *Open Anyway*. Updating fixes that; if you have to stay on one of those builds, run `xattr -cr /Applications/NoTerm.app` in Terminal once instead.
+
+The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
+
+</details>
+
+> **Pre-1.0 data note:** everything NoTerm stores lives under `~/Library/Application Support/run.noterm.desktop/`. Until 1.0, upgrades may change on-disk formats — back that folder up before crossing versions (downgrades are not guaranteed to read newer data).
+
 ## Features
 
 - **Human-readable status** — every project is a card with a plain-language state (running / starting / stopped / failed), port, path and uptime. Details stay one click away, not in your face.
@@ -75,31 +102,6 @@ The MCP server is a thin client: all state lives in the running NoTerm app, so w
 
 Security: the API binds to `127.0.0.1` only, requires a bearer token (shown in Settings), and rejects cross-site requests.
 
-## Install
-
-> NoTerm requires macOS 13+. Windows/Linux support is planned for a future release.
-
-1. **Download** the latest `.dmg` from [GitHub Releases](https://github.com/getnoterm/noterm/releases) and open it.
-2. **Drag NoTerm into Applications.**
-3. **Open it.** NoTerm is a free open-source app and is **ad-hoc signed** (no paid Apple Developer ID, so downloads carry no notarization). macOS may therefore block the first launch of a downloaded copy with one of two warnings:
-   - *"NoTerm can't be opened because it is from an unidentified developer"* — right-click NoTerm in Applications and choose **Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**;
-   - *"NoTerm is damaged and can't be opened"* — run `xattr -cr /Applications/NoTerm.app` in Terminal, then open it normally.
-
-   The `xattr` command removes the quarantine attribute macOS attaches to downloaded files; it only needs to be done once.
-4. **Done.** The bundled MCP component (`noterm-mcp`) is written out by the app itself and carries no quarantine attribute, so agents can exec it with no extra Gatekeeper steps.
-
-> **Pre-1.0 data note:** everything NoTerm stores lives under `~/Library/Application Support/run.noterm.desktop/`. Until 1.0, upgrades may change on-disk formats — back that folder up before crossing versions (downgrades are not guaranteed to read newer data).
-
-### Build from source
-
-```bash
-# prerequisites: Rust (stable), pnpm, Xcode Command Line Tools
-pnpm install
-pnpm tauri:build        # produces .app / .dmg under target/release/bundle/
-```
-
-Locally built copies run without any extra steps (nothing is quarantined).
-
 ## Development
 
 Tech stack: Tauri 2 + Rust + TypeScript + Vue 3 + Vite + Pinia + Tailwind CSS v4.
@@ -134,6 +136,15 @@ Optional environment variables:
 - `NOTERM_API_PORT` — override the local API port (default `19858`).
 - `NOTERM_API_TOKEN` — MCP clients can read the API token from this variable instead of the on-disk token file (takes precedence).
 
+### Build from source
+
+```bash
+# prerequisites: Rust (stable), pnpm, Xcode Command Line Tools
+pnpm install
+pnpm tauri:build        # produces .app / .dmg under target/release/bundle/
+```
+
+Locally built copies run without any extra steps (nothing is quarantined).
 
 ## Architecture
 
