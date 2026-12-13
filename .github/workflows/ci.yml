@@ -87,7 +87,7 @@ jobs:
 
   # Identity guard: personal and work identities stay separate — no company
   # email may ever appear in commit author/committer fields. The repo
-  # publishes under the maintainer's GitHub noreply address; a fresh clone
+  # publishes under the maintainer's personal address; a fresh clone
   # falls back to the machine's global git config, so this CI gate is the
   # durable backstop (a repo-local git config only protects existing
   # clones).
@@ -102,7 +102,7 @@ jobs:
       - name: Author/committer emails carry no company domain
         run: |
           if git log --all --format='%ae%n%ce' | grep -iE '@(51talk|talk51)\.com$'; then
-            echo "::error::company email found in commit identities — this repo uses the GitHub noreply address only (set it via git config user.email before committing)"
+            echo "::error::company email found in commit identities — commit under a personal address instead (set it via git config user.name and git config user.email before committing)"
             exit 1
           fi
 
